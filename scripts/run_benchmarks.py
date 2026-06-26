@@ -54,10 +54,14 @@ def _sampler_name(sampler) -> str:
     if not isinstance(sampler, dict):
         return "—"
     tk, t = sampler.get("top_k"), sampler.get("temperature")
-    if tk == 64:
+    rp = sampler.get("repetition_penalty") or 1.0
+    if tk == 64 and t == 1.0:
         return "GEMMA_CODING"
     if tk == 20 and t == 0.6:
-        return "THINKING_CODING"
+        # ORNITH_CODING == THINKING_CODING + repetition_penalty 1.05 (loop breaker).
+        return "ORNITH_CODING" if rp > 1.0 else "THINKING_CODING"
+    if tk == 20 and t == 1.0:
+        return "VIBETHINKER_CODING"
     return f"temp={t}/top_k={tk}"
 
 
@@ -183,6 +187,20 @@ def detect_setup() -> dict[str, str]:
 # --------------------------------------------------------------------------- #
 # Charts (house style: COLORS, dpi 150, value labels)
 # --------------------------------------------------------------------------- #
+def _set_xticklabels(ax, labels, fontsize=10):
+    """Set x-tick labels, rotating long ones (e.g. model ids) to avoid overlap.
+
+    Short labels (domain/level names) stay horizontal; long labels (model ids like
+    ``gemma4-26b-a4b-qat-mtp-q4``) are angled so adjacent labels don't collide.
+    """
+    if any(len(str(lbl)) > 10 for lbl in labels):
+        ax.set_xticklabels(
+            labels, fontsize=fontsize, rotation=20, ha="right", rotation_mode="anchor"
+        )
+    else:
+        ax.set_xticklabels(labels, fontsize=fontsize)
+
+
 def _grouped_bar(ax, categories, series_by_model, model_names, ylabel, ylim=None):
     x = np.arange(len(categories))
     n = max(len(model_names), 1)
@@ -191,7 +209,7 @@ def _grouped_bar(ax, categories, series_by_model, model_names, ylabel, ylim=None
         offset = x + i * width - 0.4 + width / 2
         ax.bar(offset, vals, width, label=name, color=COLORS[i % len(COLORS)])
     ax.set_xticks(x)
-    ax.set_xticklabels(categories, fontsize=10)
+    _set_xticklabels(ax, categories)
     ax.set_ylabel(ylabel)
     if ylim:
         ax.set_ylim(*ylim)
@@ -267,7 +285,7 @@ def chart_tps(results, path):
         width=0.6,
     )
     ax.set_xticks(np.arange(len(names)))
-    ax.set_xticklabels(names, fontsize=10)
+    _set_xticklabels(ax, names)
     ax.set_ylabel("Gen tok/s")
     ax.set_title("Generation throughput", fontweight="bold")
     for b, v in zip(bars, tps, strict=True):
@@ -323,7 +341,17 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--output-dir", required=True, type=Path)
     p.add_argument("--title", default="Unified benchmark — coding + AgentWorldBench")
-    p.add_argument("--caveat", nargs="*", default=[], help="extra methodology caveats")
+    # action="append" (NOT nargs="*"): each `--caveat "..."` adds one bullet.
+    # nargs="*" silently DROPS all but the last when the flag is repeated.
+    p.add_argument(
+        "--caveat", action="append", default=None, help="extra methodology caveat (repeatable)"
+    )
+    p.add_argument(
+        "--verdict",
+        action="append",
+        default=None,
+        help="per-model verdict for the TL;DR column as 'model_id=text' (repeatable)",
+    )
     p.add_argument("--no-setup", action="store_true", help="skip Setup auto-detection")
     return p.parse_args()
 
@@ -342,12 +370,26 @@ def _coverage_caveats(results) -> list[str]:
     return out
 
 
+def _attach_verdicts(results: list[dict], verdicts: list[str] | None) -> None:
+    """Attach ``--verdict model_id=text`` strings to the matching result's TL;DR cell.
+
+    Items without a ``=`` separator are ignored; the id and text are stripped.
+    """
+    for item in verdicts or []:
+        mid, sep, text = item.partition("=")
+        if sep:
+            for r in results:
+                if r["model_name"] == mid.strip():
+                    r["verdict"] = text.strip()
+
+
 def main() -> int:
     args = parse_args()
     results = merge(args.coding, args.agentworld)
     if not results:
         print("No result files given (--coding / --agentworld).")
         return 1
+    _attach_verdicts(results, args.verdict)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     print(f"Models: {[r['model_name'] for r in results]}")
     chart_refs = generate_charts(results, args.output_dir / "charts")

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 from gpumod.benchmarks.coding.sampler_config import (
     GEMMA_CODING,
+    ORNITH_CODING,
     THINKING_CODING,
     VIBETHINKER_CODING,
     SamplerConfig,
@@ -194,6 +195,23 @@ REGISTRY: dict[str, ModelSpec] = {
         service_id="gemma4-12b-q8",
         sampler=GEMMA_CODING,
     ),
+    # gpumod-zbxn: QAT + MTP Gemma 4 12B — the model chosen for the hermes-vibe-2x
+    # mode (gemma4-12b-qat-mtp-q4-multi2 preset). QAT UD-Q4_K_XL (6.72 GB,
+    # near-bf16 at 4-bit, lighter than Q5_K_M) + MTP speculative decoding (faster,
+    # quality-neutral). Benchmarked single-slot here in place of the plain
+    # gemma4-12b-q5. GEMMA_CODING sampler (temp 1.0/top_p 0.95/top_k 64 + rep_pen
+    # 1.05), same as the other Gemma arms.
+    "gemma4-12b-qat-mtp-q4": ModelSpec(
+        id="gemma4-12b-qat-mtp-q4",
+        name="Gemma 4 12B IT QAT UD-Q4_K_XL + MTP",
+        architecture="dense-12B+mtp",
+        repo="unsloth/gemma-4-12B-it-qat-GGUF",
+        quant="QAT UD-Q4_K_XL",
+        file="gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
+        port=7107,
+        service_id="gemma4-12b-qat-mtp-q4",
+        sampler=GEMMA_CODING,
+    ),
     "gemma4-26b-a4b-q4": ModelSpec(
         id="gemma4-26b-a4b-q4",
         name="Gemma 4 26B-A4B IT UD-IQ4_XS",
@@ -278,5 +296,42 @@ REGISTRY: dict[str, ModelSpec] = {
         port=7115,
         service_id="vibethinker-3b-q8",
         sampler=VIBETHINKER_CODING,
+    ),
+    # gpumod-y2l8: Ornith-1.0 (deepreinforce-ai) agentic-coding family. Both arms
+    # use ORNITH_CODING (Ornith card sampler 0.6/0.95/20 PLUS repetition_penalty
+    # 1.05 — the card omits a rep penalty but the 9B looped on the coding suite;
+    # 1.05 breaks it and matches the gemma baseline's loop protection) and
+    # normalizer=None. Both arms route reasoning to the API reasoning_content field
+    # (verified at smoke; the <reasoning_content>/<content> tags in artifacts are the
+    # runner's wrapper, not model output); CodeAnswerNormalizer/TextAnswerNormalizer
+    # extract from content and fall back to reasoning_content. GGUF headers
+    # (gguf-dump): 9B = arch qwen35 (dense, 32 blocks, head_count_kv=4); 35B = arch
+    # qwen35moe (256 experts/8 used, 40 blocks, head_count_kv=2, no nextn/MTP). Both
+    # 262144 native ctx; presets cap ctx (9B 131072, 35B 65536).
+    # id/service_id use "ornith1" (no dot): systemd unit names forbid dots
+    # (_SAFE_UNIT_NAME_RE = [a-zA-Z0-9_-]). Matches the repo convention of folding
+    # the version into the prefix (siq1, qwen36, gemma4). The display name keeps
+    # the real "Ornith-1.0" version.
+    "ornith1-9b-q8": ModelSpec(
+        id="ornith1-9b-q8",
+        name="Ornith-1.0-9B Q8_0",
+        architecture="dense-9B",
+        repo="deepreinforce-ai/Ornith-1.0-9B-GGUF",
+        quant="Q8_0",
+        file="ornith-1.0-9b-Q8_0.gguf",
+        port=7116,
+        service_id="ornith1-9b-q8",
+        sampler=ORNITH_CODING,
+    ),
+    "ornith1-35b-q4km": ModelSpec(
+        id="ornith1-35b-q4km",
+        name="Ornith-1.0-35B Q4_K_M",
+        architecture="moe-35B-A3B",
+        repo="deepreinforce-ai/Ornith-1.0-35B-GGUF",
+        quant="Q4_K_M",
+        file="ornith-1.0-35b-Q4_K_M.gguf",
+        port=7117,
+        service_id="ornith1-35b-q4km",
+        sampler=ORNITH_CODING,
     ),
 }

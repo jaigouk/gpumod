@@ -222,6 +222,7 @@ class TestProductionModes:
             "nemotron",
             "hermes-agent",
             "hermes-vibe",  # gpumod-4rbc (VibeThinker 4-role daily driver)
+            "hermes-vibe-2x",  # gpumod-zbxn (2 deep Gemma QAT+MTP slots + 2 VibeThinker slots)
             "agentworld-poc",  # gpumod-6fku (AgentWorld sim + Gemma agent co-host PoC)
             "multi-agent-gpt-oss",
             "multi-agent-qwen3-coder",

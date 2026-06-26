@@ -11,6 +11,7 @@ import pytest
 from gpumod.benchmarks.coding.sampler_config import (
     GEMMA_CODING,
     NON_THINKING,
+    ORNITH_CODING,
     THINKING_CODING,
     get_config,
 )
@@ -82,6 +83,30 @@ class TestSamplerConfigValues:
         # without measurably suppressing legitimate code repetition.
         assert GEMMA_CODING.repetition_penalty == 1.05
 
+    # gpumod-y2l8: ORNITH_CODING is the Ornith-1.0 card sampler (temp 0.6 /
+    # top_p 0.95 / top_k 20, == THINKING_CODING) PLUS repetition_penalty 1.05.
+    # The card omits a repetition penalty, but a 9B run looped on iter 2 L1
+    # (15K+ tokens for a ~250-token task, grinding to the max_tokens cap), the
+    # same degeneration failure GEMMA_CODING's 1.05 fixes. 1.05 also restores
+    # parity with the reused gemma baseline (which is loop-protected at 1.05).
+    def test_ornith_coding_temperature(self) -> None:
+        assert ORNITH_CODING.temperature == 0.6
+
+    def test_ornith_coding_top_p(self) -> None:
+        assert ORNITH_CODING.top_p == 0.95
+
+    def test_ornith_coding_top_k(self) -> None:
+        assert ORNITH_CODING.top_k == 20
+
+    def test_ornith_coding_min_p(self) -> None:
+        assert ORNITH_CODING.min_p == 0.0
+
+    def test_ornith_coding_presence_penalty(self) -> None:
+        assert ORNITH_CODING.presence_penalty == 0.0
+
+    def test_ornith_coding_repetition_penalty(self) -> None:
+        assert ORNITH_CODING.repetition_penalty == 1.05
+
 
 class TestSamplerConfigModel:
     """Test SamplerConfig dataclass behavior."""
@@ -118,6 +143,10 @@ class TestGetConfig:
     def test_get_gemma_coding(self) -> None:
         config = get_config("gemma_coding")
         assert config == GEMMA_CODING
+
+    def test_get_ornith_coding(self) -> None:
+        config = get_config("ornith_coding")
+        assert config == ORNITH_CODING
 
     def test_get_invalid_raises(self) -> None:
         with pytest.raises(ValueError, match="Unknown config"):

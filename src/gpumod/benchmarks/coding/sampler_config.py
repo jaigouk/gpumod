@@ -98,12 +98,32 @@ VIBETHINKER_CODING = SamplerConfig(
     repetition_penalty=1.0,
 )
 
+# Ornith-1.0 settings (gpumod-y2l8). The deepreinforce-ai/Ornith-1.0 cards
+# recommend temp 0.6 / top_p 0.95 / top_k 20 (identical to THINKING_CODING) and
+# do NOT specify a repetition penalty. We add repetition_penalty=1.05 because the
+# 9B Q8 arm fell into a degeneration loop on the coding suite (iter 2 L1 generated
+# 15K+ tokens for a ~250-token task, grinding to the max_tokens cap at ~88 t/s) —
+# the same runaway-repetition failure GEMMA_CODING's 1.05 was added to break
+# (gpumod-eods). 1.05 is the lowest value that breaks the loop without measurably
+# suppressing legitimate code repetition. It also restores parity with the reused
+# gemma baseline (gemma4-26b-a4b-qat-mtp-q4, GEMMA_CODING, already loop-protected
+# at 1.05), so the Ornith-vs-gemma comparison is apples-to-apples on this axis.
+ORNITH_CODING = SamplerConfig(
+    temperature=0.6,
+    top_p=0.95,
+    top_k=20,
+    min_p=0.0,
+    presence_penalty=0.0,
+    repetition_penalty=1.05,
+)
+
 # Registry of available configs
 _CONFIGS: dict[str, SamplerConfig] = {
     "thinking_coding": THINKING_CODING,
     "non_thinking": NON_THINKING,
     "gemma_coding": GEMMA_CODING,
     "vibethinker_coding": VIBETHINKER_CODING,
+    "ornith_coding": ORNITH_CODING,
 }
 
 

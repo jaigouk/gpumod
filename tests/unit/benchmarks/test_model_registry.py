@@ -17,6 +17,7 @@ import pytest
 
 from gpumod.benchmarks.coding.sampler_config import (
     GEMMA_CODING,
+    ORNITH_CODING,
     THINKING_CODING,
     VIBETHINKER_CODING,
 )
@@ -56,6 +57,7 @@ EXPECTED_IDS = {
     "gemma4-e2b-qat-q4",
     "gemma4-12b-q4",
     "gemma4-12b-q5",
+    "gemma4-12b-qat-mtp-q4",
     "gemma4-12b-q8",
     "gemma4-26b-a4b-q4",
     "gemma4-26b-a4b-qat-q4",
@@ -63,6 +65,8 @@ EXPECTED_IDS = {
     "siq1-35b-q4km",
     "agentworld-35b-a3b-q4",
     "vibethinker-3b-q8",
+    "ornith1-9b-q8",
+    "ornith1-35b-q4km",
 }
 
 
@@ -77,7 +81,7 @@ class TestRegistryShape:
         for key, spec in REGISTRY.items():
             assert key == spec.id
 
-    def test_all_19_ids_present(self) -> None:
+    def test_all_22_ids_present(self) -> None:
         assert set(REGISTRY) == EXPECTED_IDS
 
     def test_key_models_present(self) -> None:
@@ -109,6 +113,10 @@ class TestModelSpecContract:
 
     def test_vibethinker_uses_vibethinker_sampler(self) -> None:
         assert REGISTRY["vibethinker-3b-q8"].sampler == VIBETHINKER_CODING
+
+    def test_ornith_entries_use_ornith_sampler(self) -> None:
+        assert REGISTRY["ornith1-9b-q8"].sampler == ORNITH_CODING
+        assert REGISTRY["ornith1-35b-q4km"].sampler == ORNITH_CODING
 
     def test_all_current_models_have_no_normalizer(self) -> None:
         assert all(spec.normalizer is None for spec in REGISTRY.values())
