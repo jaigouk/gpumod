@@ -178,6 +178,47 @@ client-side. See [docs/research/20260606_embedding_llamacpp_vs_vllm/FINDINGS.md]
 for the full reasoning (b4t RAM constraint, measured RSS/VRAM/cold-start
 deltas, caller audit, what we kept and what we gave up).
 
+## Gemma 4 (Unsloth QAT + MTP) — run the OFFICIAL recipe, do not improvise
+
+**Always start from the Unsloth docs, not from flag experiments.**
+- QAT recipe: <https://unsloth.ai/docs/models/gemma-4/qat>
+- MTP recipe: <https://unsloth.ai/docs/models/mtp>
+
+**Official Gemma 4 QAT command is MINIMAL** — sampler + thinking only:
+
+```bash
+llama-server --model <...>-qat-UD-Q4_K_XL.gguf \
+    --temp 1.0 --top-p 0.95 --top-k 64 \
+    --chat-template-kwargs '{"enable_thinking":true}'
+```
+
+There is **NO `--flash-attn`, NO `--cache-type-k/v`, NO `--parallel`, NO
+`--ctx-size` override** in the recipe. Do **not** add them. Forcing FA on +
+q8 KV + `--parallel 1` collapsed 12B decode to ~4 t/s on the eGPU host
+(2026-07-17) — the bare recipe is what Unsloth ships and what performs.
+
+**MTP (multi-token prediction)** adds exactly two flags to the above:
+`--spec-type draft-mtp --spec-draft-n-max <N>` (start 2, test 1–6 — optimal is
+hardware-dependent). The MTP drafter file ships **inside the GGUF package**
+(`MTP/` subfolder) and auto-loads with `-hf`; with a local `--model` use
+`--model-draft <that MTP file>`. Budget ~2 GB extra VRAM. Expected 1.5–2.2×.
+
+**The QAT GGUFs received a Google chat-template / tool-calling fix (2026-07).**
+Before debugging garbage output (`<unused49>` etc.), **re-download and verify by
+HF commit date + LFS sha256** — stale pre-fix blobs produce garbage. Timestamps
+lie about content; hashes don't.
+
+**Process lessons from the 2026-07-17 12B slowdown investigation (a wasted day):**
+1. **Read the doc FIRST.** The whole detour happened because the Unsloth QAT/MTP
+   pages were not read before changing arguments.
+2. **Follow the previously-working setup.** A proven benchmark config existed
+   (the primary benchmark host, 100% L1–L5); reproduce it verbatim before
+   improvising new flags.
+3. **Do not blame hardware.** eGPU / PCIe gen / driver / CUDA-toolkit were all
+   chased and all wrong. The GPU setup was fine; the cause was (a) stale GGUFs
+   and (b) over-configured flags.
+4. **Change one variable at a time** — confounded A/B swaps produce false fixes.
+
 ## Template-Touching Tickets (mandatory acceptance step)
 
 For any ticket that modifies a file under `src/gpumod/templates/`, the acceptance criteria MUST include:
