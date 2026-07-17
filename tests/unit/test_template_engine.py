@@ -685,6 +685,40 @@ class TestRenderLlamacppUnit:
         assert "--model /models/code.gguf" in result
         assert "--port 8080" in result
 
+    def test_unit_vars_llamacpp_bin_overrides_settings(
+        self, llamacpp_service: Service, default_settings: dict[str, str]
+    ) -> None:
+        """unit_vars.llamacpp_bin takes precedence over settings.llamacpp_bin.
+
+        Mirrors the vllm_bin override (gpumod-pv4): a service may need a
+        different llama-server binary than the global one — e.g. a custom fork
+        build for a model whose quant/kernels aren't in the stock binary.
+        Per-preset executable path.
+        """
+        from gpumod.templates.engine import TemplateEngine
+
+        engine = TemplateEngine()
+        settings = {**default_settings, "llamacpp_bin": "/usr/local/bin/llama-server"}
+        unit_vars: dict[str, Any] = {
+            "model_path": "/models/code.gguf",
+            "llamacpp_bin": "/opt/fork/build/bin/llama-server",
+        }
+        result = engine.render_service_unit(llamacpp_service, settings, unit_vars=unit_vars)
+        assert "ExecStart=/opt/fork/build/bin/llama-server" in result
+        assert "ExecStart=/usr/local/bin/llama-server" not in result
+
+    def test_falls_back_to_settings_llamacpp_bin_when_unit_vars_absent(
+        self, llamacpp_service: Service, default_settings: dict[str, str]
+    ) -> None:
+        """No per-service override → fall back to global settings.llamacpp_bin."""
+        from gpumod.templates.engine import TemplateEngine
+
+        engine = TemplateEngine()
+        settings = {**default_settings, "llamacpp_bin": "/usr/local/bin/llama-server"}
+        unit_vars: dict[str, Any] = {"model_path": "/models/code.gguf"}
+        result = engine.render_service_unit(llamacpp_service, settings, unit_vars=unit_vars)
+        assert "ExecStart=/usr/local/bin/llama-server" in result
+
     def test_context_size_default(
         self, llamacpp_service: Service, default_settings: dict[str, str]
     ) -> None:
@@ -709,9 +743,10 @@ class TestRenderLlamacppUnit:
         )
         assert "--n-gpu-layers -1" in result
 
-    def test_ggml_cuda_no_pinned_unconditional(
+    def test_ggml_cuda_no_pinned_default_on(
         self, llamacpp_service: Service, default_settings: dict[str, str]
     ) -> None:
+        # Default (no_pinned unset) keeps the anti-freeze env var — back-compat.
         from gpumod.templates.engine import TemplateEngine
 
         engine = TemplateEngine()
@@ -720,6 +755,142 @@ class TestRenderLlamacppUnit:
             llamacpp_service, default_settings, unit_vars=unit_vars
         )
         assert 'Environment="GGML_CUDA_NO_PINNED=1"' in result
+
+    def test_ggml_cuda_no_pinned_opt_out(
+        self, llamacpp_service: Service, default_settings: dict[str, str]
+    ) -> None:
+        # no_pinned: false opts OUT (omits the env var) — pinned memory allowed.
+        # Needed on some eGPU hosts where pageable transfers cripple decode
+        # (finding 2026-07-17: NO_PINNED=1 halves TPS + causes decay).
+        from gpumod.templates.engine import TemplateEngine
+
+        engine = TemplateEngine()
+        unit_vars: dict[str, Any] = {"model_path": "/models/code.gguf", "no_pinned": False}
+        result = engine.render_service_unit(
+            llamacpp_service, default_settings, unit_vars=unit_vars
+        )
+        assert "GGML_CUDA_NO_PINNED" not in result
+
+    def test_vulkan_backend_pins_igpu_device(
+        self, llamacpp_service: Service, default_settings: dict[str, str]
+    ) -> None:
+        # gpumod-u4u0: backend == 'vulkan' pins the Radeon 780M iGPU. Emit
+        # GGML_VK_VISIBLE_DEVICES=0 + --device Vulkan0 (Vulkan1 = RTX 4090,
+        # never target it). Verified in spike gpumod-vkig.
+        from gpumod.templates.engine import TemplateEngine
+
+        engine = TemplateEngine()
+        unit_vars: dict[str, Any] = {"model_path": "/models/embed.gguf", "backend": "vulkan"}
+        result = engine.render_service_unit(
+            llamacpp_service, default_settings, unit_vars=unit_vars
+        )
+        assert 'Environment="GGML_VK_VISIBLE_DEVICES=0"' in result
+        assert "--device Vulkan0" in result
+
+    def test_vulkan_device_is_overridable_not_fixed_to_one_igpu(
+        self, llamacpp_service: Service, default_settings: dict[str, str]
+    ) -> None:
+        # gpumod-u4u0: the Vulkan DEVICE is parametrised, not hardwired to the
+        # first device. Vulkan enumeration order is host/driver-specific, so an
+        # operator must be able to target any Vulkan device without editing the
+        # template. Defaults ('0' / 'Vulkan0') stay backwards compatible.
+        from gpumod.templates.engine import TemplateEngine
+
+        engine = TemplateEngine()
+        unit_vars: dict[str, Any] = {
+            "model_path": "/models/embed.gguf",
+            "backend": "vulkan",
+            "vulkan_visible_devices": "1",
+            "vulkan_device": "Vulkan0",
+        }
+        result = engine.render_service_unit(
+            llamacpp_service, default_settings, unit_vars=unit_vars
+        )
+        assert 'Environment="GGML_VK_VISIBLE_DEVICES=1"' in result
+        assert 'Environment="GGML_VK_VISIBLE_DEVICES=0"' not in result
+
+    def test_vulkan_backend_uses_vulkan_bin_setting(
+        self, llamacpp_service: Service, default_settings: dict[str, str]
+    ) -> None:
+        # gpumod-u4u0: the Vulkan build lives at a different path than the CUDA
+        # build. When backend == 'vulkan', ExecStart resolves settings
+        # .llamacpp_vulkan_bin (env GPUMOD_LLAMACPP_VULKAN_BIN) so the committed
+        # preset never has to hardcode a host-specific home path.
+        from gpumod.templates.engine import TemplateEngine
+
+        engine = TemplateEngine()
+        settings = {
+            **default_settings,
+            "llamacpp_bin": "/usr/bin/llama-server",
+            "llamacpp_vulkan_bin": "/opt/vulkan-llama/build/bin/llama-server",
+        }
+        unit_vars: dict[str, Any] = {"model_path": "/models/embed.gguf", "backend": "vulkan"}
+        result = engine.render_service_unit(llamacpp_service, settings, unit_vars=unit_vars)
+        assert "ExecStart=/opt/vulkan-llama/build/bin/llama-server" in result
+        assert "ExecStart=/usr/bin/llama-server" not in result
+
+    def test_vulkan_backend_falls_back_to_llamacpp_bin_when_no_vulkan_bin(
+        self, llamacpp_service: Service, default_settings: dict[str, str]
+    ) -> None:
+        # If no Vulkan-specific binary is configured, fall back to the generic
+        # llamacpp_bin (a single build may serve both backends).
+        from gpumod.templates.engine import TemplateEngine
+
+        engine = TemplateEngine()
+        settings = {**default_settings, "llamacpp_bin": "/usr/bin/llama-server"}
+        unit_vars: dict[str, Any] = {"model_path": "/models/embed.gguf", "backend": "vulkan"}
+        result = engine.render_service_unit(llamacpp_service, settings, unit_vars=unit_vars)
+        assert "ExecStart=/usr/bin/llama-server" in result
+
+    def test_cuda_backend_ignores_vulkan_bin_setting(
+        self, llamacpp_service: Service, default_settings: dict[str, str]
+    ) -> None:
+        # The CUDA path must never pick up the Vulkan binary (Open/Closed).
+        from gpumod.templates.engine import TemplateEngine
+
+        engine = TemplateEngine()
+        settings = {
+            **default_settings,
+            "llamacpp_bin": "/usr/bin/llama-server",
+            "llamacpp_vulkan_bin": "/opt/vulkan-llama/build/bin/llama-server",
+        }
+        unit_vars: dict[str, Any] = {"model_path": "/models/code.gguf"}
+        result = engine.render_service_unit(llamacpp_service, settings, unit_vars=unit_vars)
+        assert "ExecStart=/usr/bin/llama-server" in result
+        assert "vulkan-llama" not in result
+
+    def test_vulkan_backend_drops_cuda_only_lines(
+        self, llamacpp_service: Service, default_settings: dict[str, str]
+    ) -> None:
+        # The CUDA-only env lines are inert under Vulkan and must be dropped:
+        # CUDA_VISIBLE_DEVICES selects an NVIDIA device (none here) and
+        # GGML_CUDA_NO_PINNED only affects the CUDA backend.
+        from gpumod.templates.engine import TemplateEngine
+
+        engine = TemplateEngine()
+        unit_vars: dict[str, Any] = {"model_path": "/models/embed.gguf", "backend": "vulkan"}
+        result = engine.render_service_unit(
+            llamacpp_service, default_settings, unit_vars=unit_vars
+        )
+        assert "CUDA_VISIBLE_DEVICES" not in result
+        assert "GGML_CUDA_NO_PINNED" not in result
+
+    def test_cuda_backend_unchanged_when_backend_not_vulkan(
+        self, llamacpp_service: Service, default_settings: dict[str, str]
+    ) -> None:
+        # Open/Closed: the default (CUDA/dGPU) path is untouched — no Vulkan
+        # env var or device flag leaks in when backend is absent.
+        from gpumod.templates.engine import TemplateEngine
+
+        engine = TemplateEngine()
+        unit_vars: dict[str, Any] = {"model_path": "/models/code.gguf"}
+        result = engine.render_service_unit(
+            llamacpp_service, default_settings, unit_vars=unit_vars
+        )
+        assert 'Environment="CUDA_VISIBLE_DEVICES=0"' in result
+        assert 'Environment="GGML_CUDA_NO_PINNED=1"' in result
+        assert "GGML_VK_VISIBLE_DEVICES" not in result
+        assert "--device Vulkan0" not in result
 
     def test_flash_attn_enabled_renders_on_value(
         self, llamacpp_service: Service, default_settings: dict[str, str]

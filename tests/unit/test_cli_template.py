@@ -458,6 +458,24 @@ class TestTemplateInstallAll:
 class TestBuildSettings:
     """Tests for _build_settings binary auto-detection."""
 
+    @pytest.fixture(autouse=True)
+    def _clear_binary_env_vars(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Isolate from the ambient environment.
+
+        _build_settings now honours GPUMOD_<KEY> env vars at top precedence, so a
+        machine that exports one (e.g. GPUMOD_LLAMACPP_BIN — exactly this feature's
+        users) would otherwise leak into the auto-detect/DB tests. Tests that need
+        an env var set it explicitly via monkeypatch after this clears the slate.
+        """
+        for key in (
+            "GPUMOD_VLLM_BIN",
+            "GPUMOD_LLAMACPP_BIN",
+            "GPUMOD_LLAMACPP_VULKAN_BIN",
+            "GPUMOD_UVICORN_BIN",
+            "GPUMOD_GPUMOD_BIN",
+        ):
+            monkeypatch.delenv(key, raising=False)
+
     @pytest.fixture
     def mock_ctx(self) -> MagicMock:
         ctx = MagicMock()
@@ -509,3 +527,54 @@ class TestBuildSettings:
         assert "vllm_bin" not in settings
         assert "llamacpp_bin" not in settings
         assert "uvicorn_bin" not in settings
+
+    async def test_env_var_overrides_llamacpp_bin(
+        self, mock_ctx: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """GPUMOD_LLAMACPP_BIN env var takes precedence over shutil.which.
+
+        NVIDIA and AMD/Vulkan builds live at different, host-specific paths that
+        cannot be committed to a public preset — the operator points at them via
+        env var (gpumod-u4u0).
+        """
+        monkeypatch.setenv("GPUMOD_LLAMACPP_BIN", "/opt/cuda-llama/llama-server")
+        with patch("shutil.which", return_value="/usr/bin/llama-server"):
+            settings = await _build_settings(mock_ctx)
+        assert settings["llamacpp_bin"] == "/opt/cuda-llama/llama-server"
+
+    async def test_env_var_sets_llamacpp_vulkan_bin(
+        self, mock_ctx: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """GPUMOD_LLAMACPP_VULKAN_BIN provides the Vulkan/AMD build path.
+
+        There is no PATH fallback for the Vulkan build (it is a separate build
+        dir, not a distinctly-named binary), so it comes only from env or DB.
+        """
+        monkeypatch.setenv(
+            "GPUMOD_LLAMACPP_VULKAN_BIN", "/opt/vulkan-llama/build/bin/llama-server"
+        )
+        with patch("shutil.which", return_value=None):
+            settings = await _build_settings(mock_ctx)
+        assert settings["llamacpp_vulkan_bin"] == "/opt/vulkan-llama/build/bin/llama-server"
+
+    async def test_env_var_beats_db_setting(
+        self, mock_ctx: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Env var wins over an explicit DB setting for the same key."""
+
+        async def _get_setting(key: str) -> str | None:
+            if key == "llamacpp_bin":
+                return "/db/path/llama-server"
+            return None
+
+        mock_ctx.db.get_setting = AsyncMock(side_effect=_get_setting)
+        monkeypatch.setenv("GPUMOD_LLAMACPP_BIN", "/env/path/llama-server")
+        with patch("shutil.which", return_value=None):
+            settings = await _build_settings(mock_ctx)
+        assert settings["llamacpp_bin"] == "/env/path/llama-server"
+
+    async def test_llamacpp_vulkan_bin_omitted_when_unset(self, mock_ctx: MagicMock) -> None:
+        """No env var, no DB setting, no PATH fallback → key absent (not 'llama-server')."""
+        with patch("shutil.which", return_value=None):
+            settings = await _build_settings(mock_ctx)
+        assert "llamacpp_vulkan_bin" not in settings

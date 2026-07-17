@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -89,23 +90,35 @@ async def _build_settings(ctx: Any) -> dict[str, str]:
         if val is not None:
             settings[key] = val
 
-    # Auto-detect binary paths when not explicitly configured.
-    _binary_keys = {
+    # Resolve binary paths. Precedence, highest first:
+    #   1. GPUMOD_<KEY> environment variable (host-specific override; e.g. NVIDIA
+    #      and AMD/Vulkan llama.cpp builds live at different, non-committable paths)
+    #   2. explicit DB setting
+    #   3. shutil.which(<PATH name>) auto-detection (only when a PATH name exists)
+    # ``llamacpp_vulkan_bin`` has no PATH name: the Vulkan build is a separate
+    # build dir, not a distinctly-named binary, so it comes only from env/DB
+    # (gpumod-u4u0). This keeps host paths out of committed public presets.
+    _binary_keys: dict[str, str | None] = {
         "vllm_bin": "vllm",
         "llamacpp_bin": "llama-server",
+        "llamacpp_vulkan_bin": None,
         "uvicorn_bin": "uvicorn",
         # gpumod-ecr: needed by systemd ExecStartPre hooks to call back into
         # `gpumod preflight ram --service-id <id>` for direct-start safety.
         "gpumod_bin": "gpumod",
     }
     for setting_key, binary_name in _binary_keys.items():
+        env_val = os.environ.get(f"GPUMOD_{setting_key.upper()}")
+        if env_val:
+            settings[setting_key] = env_val
+            continue
         val = await ctx.db.get_setting(setting_key)
-        if val is None:
+        if val is not None:
+            settings[setting_key] = val
+        elif binary_name is not None:
             resolved = shutil.which(binary_name)
             if resolved:
                 settings[setting_key] = resolved
-        else:
-            settings[setting_key] = val
 
     return settings
 
