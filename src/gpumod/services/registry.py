@@ -14,6 +14,7 @@ from gpumod.services.drivers.docker import DockerDriver
 from gpumod.services.drivers.fastapi import FastAPIDriver
 from gpumod.services.drivers.llamacpp import LlamaCppDriver
 from gpumod.services.drivers.vllm import VLLMDriver
+from gpumod.services.drivers.whisper import WhisperDriver
 
 if TYPE_CHECKING:
     from gpumod.db import Database
@@ -43,6 +44,7 @@ class ServiceRegistry:
             DriverType.LLAMACPP: LlamaCppDriver(),
             DriverType.FASTAPI: FastAPIDriver(),
             DriverType.DOCKER: DockerDriver(),
+            DriverType.WHISPER: WhisperDriver(),
         }
         if custom_drivers:
             self._drivers.update(custom_drivers)

@@ -21,6 +21,7 @@ _DRIVER_TEMPLATE_MAP: dict[str, str] = {
     "vllm": "vllm.service.j2",
     "llamacpp": "llamacpp.service.j2",
     "fastapi": "fastapi.service.j2",
+    "whisper": "whisper.service.j2",
 }
 
 # Pattern for validating template names: only allow simple filenames.

@@ -102,6 +102,7 @@ async def _build_settings(ctx: Any) -> dict[str, str]:
         "vllm_bin": "vllm",
         "llamacpp_bin": "llama-server",
         "llamacpp_vulkan_bin": None,
+        "whisper_bin": "whisper-server",
         "uvicorn_bin": "uvicorn",
         # gpumod-ecr: needed by systemd ExecStartPre hooks to call back into
         # `gpumod preflight ram --service-id <id>` for direct-start safety.

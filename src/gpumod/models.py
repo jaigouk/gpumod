@@ -36,6 +36,7 @@ class DriverType(StrEnum):
     LLAMACPP = "llamacpp"
     FASTAPI = "fastapi"
     DOCKER = "docker"
+    WHISPER = "whisper"
 
 
 class SleepMode(StrEnum):

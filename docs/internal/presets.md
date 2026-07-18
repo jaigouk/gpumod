@@ -292,6 +292,26 @@ On the reference host: `Vulkan0` = Radeon 780M iGPU, `Vulkan1` = RTX 4090.
 
 See also: `presets/embedding/gguf-embedding-code-igpu.yaml` (first consumer).
 
+## FastAPI audio sidecar apps
+
+`fastapi`-driver presets that wrap audio model servers (TTS, STT) ship an ASGI
+app under `src/gpumod/audio_apps/`. Their runtime deps (onnxruntime,
+kokoro_onnx, espeakng_loader, etc.) are NOT declared in `pyproject.toml` —
+they live in a separate operator-managed venv. The app module uses conditional
+imports + lifespan-load-error handling so `gpumod template install-all` renders
+the unit cleanly even when the venv mismatches; `systemctl start` then fails
+fast with a clear /health=503 error rather than a binary crash.
+
+Operator setup (one-time):
+```bash
+python -m venv ~/bin/audio-venv
+~/bin/audio-venv/bin/pip install kokoro_onnx onnxruntime espeakng_loader fastapi uvicorn
+# Tell gpumod to use this venv's uvicorn (env > DB):
+export GPUMOD_UVICORN_BIN=$HOME/bin/audio-venv/bin/uvicorn
+```
+
+See presets/speech/kokoro-tts.yaml for the first consumer.
+
 ## Example: FastAPI embedding preset
 
 ```yaml

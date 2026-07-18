@@ -93,12 +93,12 @@ class TestAvailableTemplates:
         assert "llamacpp.service.j2" in templates
         assert "fastapi.service.j2" in templates
 
-    def test_returns_exactly_four_templates(self) -> None:
+    def test_returns_exactly_five_templates(self) -> None:
         from gpumod.templates.engine import TemplateEngine
 
         engine = TemplateEngine()
         templates = engine.available_templates()
-        assert len(templates) == 4
+        assert len(templates) == 5
 
 
 # ── render_service_unit for vllm ────────────────────────────────────────
