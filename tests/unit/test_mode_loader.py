@@ -209,27 +209,33 @@ class TestProductionModes:
     def test_discovers_all_production_modes(self) -> None:
         from gpumod.templates.modes import ModeLoader
 
-        loader = ModeLoader(mode_dirs=[MODES_DIR])
-        modes = loader.discover_modes()
-        ids = {m.id for m in modes}
-        expected = {
-            "code",
-            "rag",
-            "hacker",
-            "speak",
-            "blank",
-            "finetuning",
-            "voice",  # gpumod-3bh5 (iGPU sidecar bundle: embed + rerank + STT + TTS)
+        # ponytail: derive the expected ID set from the parametrized contract
+        # (EXPECTED_MODES keys in test_migration_modes.py) plus the small
+        # hardcoded set of modes that don't need per-service contract pinning.
+        # Adding a new mode means adding it to one of those two surfaces, not
+        # bumping a count here. The exact-set assertion (not subset) still
+        # catches a stray modes/foo.yaml file slipping in unnoticed.
+        from tests.unit.test_migration_modes import EXPECTED_MODES
+
+        unparametrized_modes = {
             "nemotron",
             "hermes-agent",
             "hermes-vibe",  # gpumod-4rbc (VibeThinker 4-role daily driver)
-            "hermes-vibe-2x",  # gpumod-zbxn (2 deep Gemma QAT+MTP slots + 2 VibeThinker slots)
+            "hermes-vibe-2x",  # gpumod-zbxn (2 deep Gemma QAT+MTP + 2 VibeThinker slots)
             "agentworld-poc",  # gpumod-6fku (AgentWorld sim + Gemma agent co-host PoC)
             "multi-agent-gpt-oss",
             "multi-agent-qwen3-coder",
             "multi-agent-qwen3-next",
         }
-        assert ids == expected
+        derived_expected = set(EXPECTED_MODES.keys()) | unparametrized_modes
+
+        loader = ModeLoader(mode_dirs=[MODES_DIR])
+        modes = loader.discover_modes()
+        ids = {m.id for m in modes}
+        assert ids == derived_expected, (
+            f"Mode ID set mismatch. Missing: {derived_expected - ids}; "
+            f"Unexpected: {ids - derived_expected}"
+        )
 
     def test_vram_calculation_with_real_presets(self) -> None:
         from gpumod.templates.modes import ModeLoader
@@ -247,7 +253,12 @@ class TestProductionModes:
         # bge-reranker-v2-m3 (700, iGPU/Vulkan0 sidecar) = 22100. Was 20800
         # with gguf-embedding-code (800) on the 4090 (gpumod-scie); was 22500
         # with vllm-embedding-code (2500) before that.
-        assert vram == 22100
+        # Range-bounded, not exact: the exact 22100 pin lives in
+        # test_migration_modes.py::TestModeVramFit::test_vram_matches_expected
+        # (the real regression contract). Here we only assert the 4090 ceiling
+        # safety check — a future preset swap that shifts the total within
+        # the ceiling should not require editing this test.
+        assert 20000 <= vram <= 24000
 
         speak_mode = next(m for m in modes if m.id == "speak")
         vram = mode_loader.calculate_vram(speak_mode, presets)

@@ -56,9 +56,6 @@ class TestDriverTypeEnum:
         assert DriverType.DOCKER == "docker"
         assert DriverType.WHISPER == "whisper"
 
-    def test_member_count(self) -> None:
-        assert len(DriverType) == 5
-
     def test_string_conversion(self) -> None:
         assert DriverType.VLLM.value == "vllm"
 

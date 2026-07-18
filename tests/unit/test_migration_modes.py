@@ -104,14 +104,6 @@ class TestModeFilesExist:
     def test_mode_file_exists(self, filename: str) -> None:
         assert (MODES_DIR / filename).exists(), f"Missing mode: {filename}"
 
-    def test_exactly_15_modes(self) -> None:
-        # gpumod-6fku: 11 -> 13 after hermes-vibe (gpumod-4rbc) and agentworld-poc.
-        # gpumod-zbxn: 13 -> 14 after hermes-vibe-2x (2-deep-slot Gemma+VibeThinker
-        # co-tenant mode). All committed, discoverable production modes.
-        # gpumod-3bh5: 14 -> 15 after voice mode (iGPU sidecar bundle).
-        yamls = list(MODES_DIR.glob("*.yaml")) + list(MODES_DIR.glob("*.yml"))
-        assert len(yamls) == 15, f"Expected 15 mode files, found {len(yamls)}"
-
 
 class TestModeServiceLists:
     """Each mode must have the correct service list."""
