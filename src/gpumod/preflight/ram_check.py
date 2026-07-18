@@ -119,43 +119,51 @@ class RAMCheck:
         # gpumod-lgt: prefer model-file-size aware check when the file
         # exists. Falls through to threshold check on missing path / file.
         model_path, model_size_mb = self._get_model_file_size_mb(service)
-        if model_size_mb is not None:
-            factor = self._resolve_overhead_factor(service)
-            required_mb = int(model_size_mb * factor)
-            required_with_floor = required_mb + self._min_free_mb
-            if mem_available_mb < required_with_floor:
-                deficit = required_with_floor - mem_available_mb
-                model_name = Path(model_path).name if model_path else "model file"
-                return CheckResult(
-                    passed=False,
-                    severity="error",
-                    message=(
-                        f"System RAM insufficient to mmap {model_size_mb} MB "
-                        f"model: {mem_available_mb} MB available, "
-                        f"{required_with_floor} MB required "
-                        f"({model_size_mb} * {factor} "
-                        f"overhead + {self._min_free_mb} MB floor) "
-                        f"— short by {deficit} MB"
-                    ),
-                    remediation=(
-                        f"Model file: {model_name} ({model_size_mb} MB)\n"
-                        f"  MemAvailable: {mem_available_mb} MB "
-                        f"(of {mem_total_mb} MB total)\n"
-                        f"  Required: {required_with_floor} MB "
-                        f"(mmap overhead factor {factor})\n"
-                        f"  Deficit: {deficit} MB\n"
-                        f"\n"
-                        f"Suggestions:\n"
-                        f"  1. Stop other gpumod services to free RAM "
-                        f"(see `gpumod service list`)\n"
-                        f"  2. Close memory-hungry desktop apps "
-                        f"(browser, IDE, code-server)\n"
-                        f"  3. Use a smaller model quantization\n"
-                        f"  4. See "
-                        f"docs/research/20260525_oom_protection_findings/FINDINGS.md "
-                        f"for the broader pinned-memory freeze class"
-                    ),
-                )
+        # gpumod-paso: model_file_size RAM (s9lm Vulcan-aware) + audio-sidecar RSS
+        # floor (CPU-only audio services have no model file but DO have RSS — the
+        # kokoro-onnx + onnxruntime + espeakng_loader stack is ~547 MB by itself).
+        factor = self._resolve_overhead_factor(service)
+        model_required_mb = int(model_size_mb * factor) if model_size_mb is not None else 0
+        host_rss_mb = self._extract_unit_var_int(service, "host_ram_mb", default=0)
+        required_mb = model_required_mb + host_rss_mb
+        required_with_floor = required_mb + self._min_free_mb
+        # gpumod-paso: the new condition lets host_ram_mb alone trigger the
+        # explicit error message (without it, CPU audio services would fall
+        # through to threshold-only check).
+        if (
+            model_size_mb is not None or host_rss_mb > 0
+        ) and mem_available_mb < required_with_floor:
+            deficit = required_with_floor - mem_available_mb
+            model_name = Path(model_path).name if model_path else "model file"
+            return CheckResult(
+                passed=False,
+                severity="error",
+                message=(
+                    f"System RAM insufficient: {mem_available_mb} MB available, "
+                    f"{required_with_floor} MB required "
+                    f"(model {model_size_mb} MB * {factor}"
+                    + (f" + host_rss {host_rss_mb} MB" if host_rss_mb else "")
+                    + f" + {self._min_free_mb} MB floor) — short by {deficit} MB"
+                ),
+                remediation=(
+                    f"Model file: {model_name} ({model_size_mb} MB)\n"
+                    f"  MemAvailable: {mem_available_mb} MB "
+                    f"(of {mem_total_mb} MB total)\n"
+                    f"  Required: {required_with_floor} MB "
+                    f"(mmap overhead factor {factor})\n"
+                    f"  Deficit: {deficit} MB\n"
+                    f"\n"
+                    f"Suggestions:\n"
+                    f"  1. Stop other gpumod services to free RAM "
+                    f"(see `gpumod service list`)\n"
+                    f"  2. Close memory-hungry desktop apps "
+                    f"(browser, IDE, code-server)\n"
+                    f"  3. Use a smaller model quantization\n"
+                    f"  4. See "
+                    f"docs/research/20260525_oom_protection_findings/FINDINGS.md "
+                    f"for the broader pinned-memory freeze class"
+                ),
+            )
 
         # Critical: below minimum threshold
         if mem_available_mb < self._min_free_mb:
@@ -238,6 +246,25 @@ class RAMCheck:
         if isinstance(unit_vars, dict) and unit_vars.get("backend") == "vulkan":
             return 1.0
         return self._mmap_overhead_factor
+
+    def _extract_unit_var_int(self, service: Service, key: str, default: int = 0) -> int:
+        """Read an integer from ``service.extra_config["unit_vars"][key]``.
+
+        Returns ``default`` when the key is missing, the value is not an int
+        (PresetLoader won't coerce; operators may type it as a YAML string), or
+        ``extra_config`` is not a dict. Survives malformed service mocks.
+        """
+        try:
+            unit_vars: Any = service.extra_config.get("unit_vars", {})
+        except AttributeError:
+            return default
+        if not isinstance(unit_vars, dict):
+            return default
+        raw = unit_vars.get(key, default)
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return default
 
     def _read_meminfo(self) -> tuple[int | None, int | None]:
         """Read MemAvailable and MemTotal from /proc/meminfo.
