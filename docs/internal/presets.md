@@ -266,6 +266,32 @@ unit_vars:
   served_model_name: Qwen/Qwen3-Embedding-0.6B
 ```
 
+## Vulkan / iGPU binary
+
+Presets with `unit_vars.backend: vulkan` render via the Vulkan branch of
+`llamacpp.service.j2` (gpumod-u4u0): they emit
+`Environment="GGML_VK_VISIBLE_DEVICES=<n>"` and pass `--device Vulkan<N>` to
+`llama-server`, dropping the CUDA-only `CUDA_VISIBLE_DEVICES` /
+`GGML_CUDA_NO_PINNED` lines.
+
+The Vulkan `llama-server` build lives at a host-specific path that **must not**
+be committed to public presets. Set it via the env var (or DB setting):
+
+```bash
+export GPUMOD_LLAMACPP_VULKAN_BIN=$HOME/bin/vulkan-llama/build/bin/llama-server
+```
+
+Precedence (highest first): env `GPUMOD_LLAMACPP_VULKAN_BIN` → DB setting
+`llamacpp_vulkan_bin` → fallback to generic `llamacpp_bin` (single-build
+hosts serving both backends).
+
+Device pinning defaults to `Vulkan0` / index `0`; both are overridable per
+preset via `unit_vars.vulkan_device` and `unit_vars.vulkan_visible_devices`
+because Vulkan enumeration order is host/driver-specific and not guaranteed.
+On the reference host: `Vulkan0` = Radeon 780M iGPU, `Vulkan1` = RTX 4090.
+
+See also: `presets/embedding/gguf-embedding-code-igpu.yaml` (first consumer).
+
 ## Example: FastAPI embedding preset
 
 ```yaml
