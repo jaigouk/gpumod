@@ -25,7 +25,7 @@ RTX_4090_VRAM_MB = 24000
 
 EXPECTED_MODES: dict[str, dict[str, object]] = {
     "code": {
-        "services": ["gguf-embedding-code", "gemma4-26b-a4b-q4-multi"],
+        "services": ["gguf-embedding-code-igpu", "bge-reranker-v2-m3", "gemma4-26b-a4b-q4-multi"],
         # Description is a long YAML folded-scalar — not a single line. We
         # assert structural properties instead in TestModeDescriptions.
         "description": None,
@@ -47,8 +47,20 @@ EXPECTED_MODES: dict[str, dict[str, object]] = {
         "description": "Empty mode with no services (for benchmarking)",
     },
     "finetuning": {
-        "services": ["gguf-embedding-code"],
-        "description": "Finetuning mode - minimal VRAM footprint",
+        "services": ["gguf-embedding-code-igpu"],
+        "description": (
+            "Finetuning mode — minimal VRAM footprint. "
+            "Embedding sidecar offloaded to iGPU/Vulkan0 (gpumod-oxf5)."
+        ),
+    },
+    "voice": {
+        "services": [
+            "gguf-embedding-code-igpu",
+            "bge-reranker-v2-m3",
+            "whisper-vulkan",
+            "kokoro-tts",
+        ],
+        "description": None,  # long folded-scalar, like 'code' mode
     },
 }
 
@@ -85,18 +97,20 @@ class TestModeFilesExist:
         "speak.yaml",
         "blank.yaml",
         "finetuning.yaml",
+        "voice.yaml",
     ]
 
     @pytest.mark.parametrize("filename", EXPECTED_FILES)
     def test_mode_file_exists(self, filename: str) -> None:
         assert (MODES_DIR / filename).exists(), f"Missing mode: {filename}"
 
-    def test_exactly_14_modes(self) -> None:
+    def test_exactly_15_modes(self) -> None:
         # gpumod-6fku: 11 -> 13 after hermes-vibe (gpumod-4rbc) and agentworld-poc.
         # gpumod-zbxn: 13 -> 14 after hermes-vibe-2x (2-deep-slot Gemma+VibeThinker
         # co-tenant mode). All committed, discoverable production modes.
+        # gpumod-3bh5: 14 -> 15 after voice mode (iGPU sidecar bundle).
         yamls = list(MODES_DIR.glob("*.yaml")) + list(MODES_DIR.glob("*.yml"))
-        assert len(yamls) == 14, f"Expected 14 mode files, found {len(yamls)}"
+        assert len(yamls) == 15, f"Expected 15 mode files, found {len(yamls)}"
 
 
 class TestModeServiceLists:
@@ -154,16 +168,21 @@ class TestModeVramFit:
         )
 
     EXPECTED_VRAM: dict[str, int] = {
-        # 'code' is gemma4-26b-a4b-q4-multi (20000) + gguf-embedding-code (800)
-        # = 20800 after gpumod-scie swapped the embedding driver from vLLM to
-        # llama.cpp --embedding. Was 22500 with vllm-embedding-code (2500) and
-        # 20500 with the single-slot gemma before gpumod-8xaq.
-        "code": 20800,
+        # 22100 after gpumod-oxf5 offloaded embed to iGPU + added bge rerank
+        # sidecar; 4090 actually only sees the 20000 multi since iGPU/GTT are
+        # separate hardware, but the test sums the declared vram_mb field.
+        # Was 20800 with gguf-embedding-code (800) on the 4090 (gpumod-scie).
+        "code": 22100,
         "rag": 7500,
         "hacker": 22500,
         "speak": 22000,
         "blank": 0,
-        "finetuning": 800,
+        "finetuning": 1400,
+        # 'voice' is gguf-embedding-code-igpu (1400) + bge-reranker-v2-m3 (700) +
+        # whisper-vulkan (900) + kokoro-tts (0, CPU-only) = 3000 after gpumod-3bh5
+        # bundled the 4 sidecars. The 4090 actually sees 0 MB (3 are iGPU/GTT, 1 is
+        # CPU); proper accounting is ticket gpumod-paso (P3, after s9lm).
+        "voice": 3000,
     }
 
     @pytest.mark.parametrize("mode_id", list(EXPECTED_VRAM.keys()))

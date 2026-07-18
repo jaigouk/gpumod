@@ -219,6 +219,7 @@ class TestProductionModes:
             "speak",
             "blank",
             "finetuning",
+            "voice",  # gpumod-3bh5 (iGPU sidecar bundle: embed + rerank + STT + TTS)
             "nemotron",
             "hermes-agent",
             "hermes-vibe",  # gpumod-4rbc (VibeThinker 4-role daily driver)
@@ -241,11 +242,12 @@ class TestProductionModes:
 
         code_mode = next(m for m in modes if m.id == "code")
         vram = mode_loader.calculate_vram(code_mode, presets)
-        # gpumod-scie: code mode uses gemma4-26b-a4b-q4-multi (20000) +
-        # gguf-embedding-code (800, llama.cpp --embedding). Was 22500 with
-        # vllm-embedding-code (2500) and 20500 with the single-slot gemma
-        # before gpumod-8xaq.
-        assert vram == 20800
+        # gpumod-oxf5: code mode uses gemma4-26b-a4b-q4-multi (20000) +
+        # gguf-embedding-code-igpu (1400, iGPU/Vulkan0 sidecar) +
+        # bge-reranker-v2-m3 (700, iGPU/Vulkan0 sidecar) = 22100. Was 20800
+        # with gguf-embedding-code (800) on the 4090 (gpumod-scie); was 22500
+        # with vllm-embedding-code (2500) before that.
+        assert vram == 22100
 
         speak_mode = next(m for m in modes if m.id == "speak")
         vram = mode_loader.calculate_vram(speak_mode, presets)
