@@ -54,7 +54,7 @@ def _make_mock_service(model_path: str | None = None):
     if model_path is not None:
         service.extra_config = {"unit_vars": {"model_path": model_path}}
     else:
-        service.extra_config = {}
+        service.extra_config = {"unit_vars": {}}
     return service
 
 
@@ -479,3 +479,88 @@ class TestRAMCheckIgpuVulkanBackend:
         result = await check.check(svc)
         # Should pass with CUDA 0.9 factor (25000 > 18000*0.9+1024=17224).
         assert result.passed is True
+
+
+# ---------------------------------------------------------------------------
+# gpumod-paso: audio sidecar CPU-RSS floor (unit_vars.host_ram_mb)
+# ---------------------------------------------------------------------------
+
+
+class TestRAMCheckAudioSidecarRss:
+    """gpumod-paso: audio sidecars with `unit_vars.host_ram_mb` declare an
+    additive CPU-RSS floor that RAMCheck adds to the required RAM. For
+    CPU-only audio services (Kokoro, Piper) with no model file, this is the
+    ONLY substantive check beyond the bare min_free threshold.
+    """
+
+    @pytest.mark.asyncio
+    async def test_cpu_audio_with_host_ram_passes_when_room(self, tmp_path: Path) -> None:
+        """CPU audio (no model file) + host_ram_mb=547, MemAvailable=2500,
+        min_free=1024 — passes (547 + 1024 = 1571 < 2500)."""
+        meminfo = tmp_path / "meminfo"
+        _write_meminfo(meminfo, mem_available_mb=2500)
+        check = RAMCheck(meminfo_path=meminfo)
+        svc = _make_mock_service()  # no model_path
+        svc.extra_config["unit_vars"]["host_ram_mb"] = 547
+        result = await check.check(svc)
+        assert result.passed is True
+
+    @pytest.mark.asyncio
+    async def test_cpu_audio_with_host_ram_fails_below_floor(self, tmp_path: Path) -> None:
+        """CPU audio + host_ram_mb=547, MemAvailable=1500, min_free=1024.
+        Required = 547 + 1024 = 1571; 1500 < 1571 → fail."""
+        meminfo = tmp_path / "meminfo"
+        _write_meminfo(meminfo, mem_available_mb=1500)
+        check = RAMCheck(meminfo_path=meminfo)
+        svc = _make_mock_service()
+        svc.extra_config["unit_vars"]["host_ram_mb"] = 547
+        result = await check.check(svc)
+        assert result.passed is False
+        assert result.severity == "error"
+        assert "547" in result.message  # error surfaces the host_rss term
+
+    @pytest.mark.asyncio
+    async def test_igpu_service_adds_model_plus_host_rss(self, tmp_path: Path) -> None:
+        """whisper-vulkan: model 600 MB * 1.0 (vulkan) + host_ram_mb=220 +
+        min_free 1024 = 1824. MemAvailable 1823 → fail."""
+        meminfo = tmp_path / "meminfo"
+        _write_meminfo(meminfo, mem_available_mb=1823)
+        gguf = _make_gguf(tmp_path / "whisper.gguf", size_mb=600)
+        # CUDA default; s9lm dispatch overrides via unit_vars
+        check = RAMCheck(meminfo_path=meminfo, mmap_overhead_factor=0.9)
+        svc = _make_mock_service(model_path=str(gguf))
+        svc.extra_config["unit_vars"]["backend"] = "vulkan"
+        svc.extra_config["unit_vars"]["host_ram_mb"] = 220
+        result = await check.check(svc)
+        assert result.passed is False
+        # Error should mention BOTH the model and the host_rss term
+        assert "600" in result.message  # model size
+        assert "1.0" in result.message  # resolved factor (vulkan)
+        assert "220" in result.message  # host_rss term
+
+    @pytest.mark.asyncio
+    async def test_host_ram_mb_missing_falls_through_silently(self, tmp_path: Path) -> None:
+        """If host_ram_mb is not set, behaves exactly as before (s9lm path)."""
+        meminfo = tmp_path / "meminfo"
+        _write_meminfo(meminfo, mem_available_mb=25000)
+        gguf = _make_gguf(tmp_path / "model.gguf", size_mb=18000)
+        check = RAMCheck(meminfo_path=meminfo, mmap_overhead_factor=0.9)
+        svc = _make_mock_service(model_path=str(gguf))
+        svc.extra_config["unit_vars"]["backend"] = "vulkan"
+        # No host_ram_mb key — falls through to s9lm-only behavior
+        result = await check.check(svc)
+        # 18000 * 1.0 + 0 + 1024 = 19024; 25000 > 19024 ✓
+        assert result.passed is True
+
+    @pytest.mark.asyncio
+    async def test_host_ram_mb_non_int_falls_through_silently(self, tmp_path: Path) -> None:
+        """If host_ram_mb is a non-int (string '547'), the accessor returns 0
+        and the check falls through — no false-refuse on malformed presets.
+        """
+        meminfo = tmp_path / "meminfo"
+        _write_meminfo(meminfo, mem_available_mb=25000)
+        check = RAMCheck(meminfo_path=meminfo)
+        svc = _make_mock_service()
+        svc.extra_config["unit_vars"]["host_ram_mb"] = "547"  # type: ignore[arg-type]
+        result = await check.check(svc)
+        assert result.passed is True  # host_ram_mb refused to coerce; falls through
