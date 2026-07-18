@@ -120,7 +120,8 @@ class RAMCheck:
         # exists. Falls through to threshold check on missing path / file.
         model_path, model_size_mb = self._get_model_file_size_mb(service)
         if model_size_mb is not None:
-            required_mb = int(model_size_mb * self._mmap_overhead_factor)
+            factor = self._resolve_overhead_factor(service)
+            required_mb = int(model_size_mb * factor)
             required_with_floor = required_mb + self._min_free_mb
             if mem_available_mb < required_with_floor:
                 deficit = required_with_floor - mem_available_mb
@@ -132,7 +133,7 @@ class RAMCheck:
                         f"System RAM insufficient to mmap {model_size_mb} MB "
                         f"model: {mem_available_mb} MB available, "
                         f"{required_with_floor} MB required "
-                        f"({model_size_mb} * {self._mmap_overhead_factor} "
+                        f"({model_size_mb} * {factor} "
                         f"overhead + {self._min_free_mb} MB floor) "
                         f"— short by {deficit} MB"
                     ),
@@ -141,7 +142,7 @@ class RAMCheck:
                         f"  MemAvailable: {mem_available_mb} MB "
                         f"(of {mem_total_mb} MB total)\n"
                         f"  Required: {required_with_floor} MB "
-                        f"(mmap overhead factor {self._mmap_overhead_factor})\n"
+                        f"(mmap overhead factor {factor})\n"
                         f"  Deficit: {deficit} MB\n"
                         f"\n"
                         f"Suggestions:\n"
@@ -214,6 +215,29 @@ class RAMCheck:
             return None, None
         size_mb = stat_result.st_size // (1024 * 1024)
         return resolved, size_mb
+
+    def _resolve_overhead_factor(self, service: Service) -> float:
+        """Return the mmap overhead factor appropriate to the service backend.
+
+        CUDA-backed services (default): weights leave host RAM for dGPU VRAM,
+        so factor < 1.0 is valid (demand-paged, reclaimable during transfer).
+        iGPU/Vulkan-backed services: GTT is carved from the same DDR5 the page
+        cache uses, so the full model file is resident — use 1.0.
+
+        Dispatch key: ``unit_vars.backend == 'vulkan'`` (same key the
+        llamacpp.service.j2 + whisper.service.j2 Vulkan branches use; see
+        gpumod-u4u0).
+
+        gpumod-s9lm: introduced to fix the under-counting documented in the
+        vkig + vkcc FINDINGS.
+        """
+        try:
+            unit_vars: Any = service.extra_config.get("unit_vars", {})
+        except AttributeError:
+            return self._mmap_overhead_factor
+        if isinstance(unit_vars, dict) and unit_vars.get("backend") == "vulkan":
+            return 1.0
+        return self._mmap_overhead_factor
 
     def _read_meminfo(self) -> tuple[int | None, int | None]:
         """Read MemAvailable and MemTotal from /proc/meminfo.

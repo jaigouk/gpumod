@@ -400,3 +400,82 @@ class TestRAMCheckDefaultConstants:
 
         assert result.passed is False
         assert result.severity == "error"
+
+
+# ---------------------------------------------------------------------------
+# gpumod-s9lm: iGPU/Vulkan backend dispatch (overhead_factor=1.0)
+# ---------------------------------------------------------------------------
+
+
+class TestRAMCheckIgpuVulkanBackend:
+    """gpumod-s9lm: For services with unit_vars.backend == 'vulkan', RAMCheck
+    must use overhead_factor=1.0 (iGPU: weights + GTT both in DDR5) instead
+    of the CUDA default 0.9 (weights leave host RAM for dGPU VRAM).
+
+    Spike gpumod-vkig measured 3 iGPU sidecars = ~3.25 GiB on Vulkan0;
+    gpumod-vkcc measured all 4 = 3.06 GiB peak / MemAvail floor 19.9 GiB.
+    """
+
+    @pytest.mark.asyncio
+    async def test_vulkan_backend_uses_factor_1_0(self, tmp_path: Path) -> None:
+        """iGPU/Vulkan service: required RAM = file_size * 1.0 + min_free."""
+        meminfo = tmp_path / "meminfo"
+        # Tight margin: 18000 * 1.0 + 1024 = 19024 MB required.
+        # iGPU: 19025 available -> pass; 19023 -> fail.
+        _write_meminfo(meminfo, mem_available_mb=19025)
+        gguf = _make_gguf(tmp_path / "model.gguf", size_mb=18000)
+
+        check = RAMCheck(meminfo_path=meminfo, mmap_overhead_factor=0.9)
+        svc = _make_mock_service(model_path=str(gguf))
+        svc.extra_config["unit_vars"]["backend"] = "vulkan"
+        result = await check.check(svc)
+        assert result.passed is True
+        assert "1.0" in result.message or result.severity == "info"
+
+    @pytest.mark.asyncio
+    async def test_vulkan_backend_fails_below_full_resident_threshold(
+        self, tmp_path: Path
+    ) -> None:
+        """iGPU service with MemAvailable just below file_size + min_free fails."""
+        meminfo = tmp_path / "meminfo"
+        # 18000 * 1.0 + 1024 = 19024 MB required; 19023 available -> fail.
+        _write_meminfo(meminfo, mem_available_mb=19023)
+        gguf = _make_gguf(tmp_path / "model.gguf", size_mb=18000)
+
+        check = RAMCheck(meminfo_path=meminfo, mmap_overhead_factor=0.9)
+        svc = _make_mock_service(model_path=str(gguf))
+        svc.extra_config["unit_vars"]["backend"] = "vulkan"
+        result = await check.check(svc)
+        assert result.passed is False
+        assert result.severity == "error"
+        assert "1.0" in result.message  # error reports the resolved factor, not the CUDA default
+
+    @pytest.mark.asyncio
+    async def test_cuda_backend_unchanged_when_vulkan_absent(self, tmp_path: Path) -> None:
+        """Default (no backend key) still uses the constructor's mmap_overhead_factor (0.9)."""
+        meminfo = tmp_path / "meminfo"
+        # 18000 * 0.9 = 16200 + 1024 = 17224 MB required.
+        # 17225 available -> pass (would fail at 1.0 = 19024 MB required).
+        _write_meminfo(meminfo, mem_available_mb=17225)
+        gguf = _make_gguf(tmp_path / "model.gguf", size_mb=18000)
+
+        check = RAMCheck(meminfo_path=meminfo, mmap_overhead_factor=0.9)
+        svc = _make_mock_service(model_path=str(gguf))
+        # No unit_vars.backend key — defaults to CUDA path.
+        result = await check.check(svc)
+        assert result.passed is True
+
+    @pytest.mark.asyncio
+    async def test_vulkan_dispatch_handles_missing_unit_vars(self, tmp_path: Path) -> None:
+        """Service without unit_vars at all treats as CUDA (falls through)."""
+        meminfo = tmp_path / "meminfo"
+        _write_meminfo(meminfo, mem_available_mb=25000)
+        gguf = _make_gguf(tmp_path / "model.gguf", size_mb=18000)
+
+        check = RAMCheck(meminfo_path=meminfo, mmap_overhead_factor=0.9)
+        svc = _make_mock_service(model_path=str(gguf))
+        # Simulate a service whose extra_config lacks unit_vars entirely.
+        svc.extra_config = {}
+        result = await check.check(svc)
+        # Should pass with CUDA 0.9 factor (25000 > 18000*0.9+1024=17224).
+        assert result.passed is True
