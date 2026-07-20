@@ -62,6 +62,7 @@ EXPECTED_IDS = {
     "gemma4-26b-a4b-q4",
     "gemma4-26b-a4b-qat-q4",
     "gemma4-26b-a4b-qat-mtp-q4",
+    "gemma4-31b-qat-q4",
     "siq1-35b-q4km",
     "agentworld-35b-a3b-q4",
     "vibethinker-3b-q8",
@@ -81,7 +82,7 @@ class TestRegistryShape:
         for key, spec in REGISTRY.items():
             assert key == spec.id
 
-    def test_all_22_ids_present(self) -> None:
+    def test_all_23_ids_present(self) -> None:
         assert set(REGISTRY) == EXPECTED_IDS
 
     def test_key_models_present(self) -> None:
@@ -130,6 +131,14 @@ class TestModelSpecContract:
         assert spec.file == "gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf"
         assert spec.port == 7110
         assert spec.service_id == "gemma4-26b-a4b-qat-mtp-q4"
+
+    def test_gemma4_31b_qat_entry_present(self) -> None:
+        # gpumod-clvg: dense 31B QAT arm for the 15-iter coding bench.
+        assert "gemma4-31b-qat-q4" in REGISTRY
+        spec = REGISTRY["gemma4-31b-qat-q4"]
+        assert spec.port == 7111
+        assert spec.architecture == "dense-31B"
+        assert spec.sampler is GEMMA_CODING
 
 
 class TestChoicesDeriveFromRegistry:
