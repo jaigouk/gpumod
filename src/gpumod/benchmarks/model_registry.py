@@ -234,6 +234,19 @@ REGISTRY: dict[str, ModelSpec] = {
         service_id="gemma4-26b-a4b-qat-q4",
         sampler=GEMMA_CODING,
     ),
+    # gpumod-clvg: dense 31B QAT arm for the 15-iter coding bench. Shares port
+    # 7111 with agentworld-35b-a3b-q4 (alternative preset; run one at a time).
+    "gemma4-31b-qat-q4": ModelSpec(
+        id="gemma4-31b-qat-q4",
+        name="Gemma 4 31B IT QAT UD-Q4_K_XL",
+        architecture="dense-31B",
+        repo="unsloth/gemma-4-31B-it-qat-GGUF",
+        quant="QAT UD-Q4_K_XL",
+        file="gemma-4-31B-it-qat-UD-Q4_K_XL.gguf",
+        port=7111,
+        service_id="gemma4-31b-qat-q4",
+        sampler=GEMMA_CODING,
+    ),
     # gpumod-kpmq.5: MTP (speculative) variant of the gemma4-26b-a4b-qat — same base
     # GGUF + an MTP drafter (faster gen). Served on the same port 7110 (alternative
     # preset; run one at a time).
