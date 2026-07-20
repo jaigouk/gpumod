@@ -35,6 +35,7 @@ def _make_service(
     sleep_mode: SleepMode = SleepMode.NONE,
     model_id: str | None = None,
     driver: DriverType = DriverType.VLLM,
+    extra_config: dict[str, object] | None = None,
 ) -> Service:
     return Service(
         id=sid,
@@ -43,6 +44,7 @@ def _make_service(
         vram_mb=vram,
         sleep_mode=sleep_mode,
         model_id=model_id,
+        extra_config=extra_config or {},
     )
 
 
@@ -242,6 +244,70 @@ class TestSimulateMode:
 
         assert result.proposed_usage_mb == 12000
         estimate_fn.assert_awaited_once_with("meta-llama/Llama-3.1-8B", 32768)
+
+
+# ---------------------------------------------------------------------------
+# Device-aware VRAM accounting tests (gpumod-aj38)
+# ---------------------------------------------------------------------------
+
+# Real RTX 4090 total on this host (nvidia-smi), per modes/multimodal.yaml.
+GPU_4090 = GPUInfo(name="RTX 4090", vram_total_mb=24564)
+
+
+def _vulkan_service(sid: str, vram: int) -> Service:
+    """An iGPU/Vulkan sidecar — its vram_mb is GTT, not discrete-GPU VRAM."""
+    return _make_service(sid, vram, extra_config={"unit_vars": {"backend": "vulkan"}})
+
+
+class TestDeviceAwareAccounting:
+    """Only discrete-GPU services count against the 4090 budget (gpumod-aj38)."""
+
+    async def test_vulkan_sidecar_excluded_from_fit(self) -> None:
+        """CUDA 23500 + vulkan 1400 fits in 24564; summed (24900) would not."""
+        engine, *_ = _make_engine(
+            modes={"mixed": [_make_service("svc-cuda", 23500), _vulkan_service("svc-igpu", 1400)]},
+            gpu_info=GPU_4090,
+        )
+
+        result = await engine.simulate_mode("mixed")
+
+        assert result.fits is True
+        assert result.proposed_usage_mb == 23500
+        # The iGPU sidecar still appears in the results table.
+        assert {s.id for s in result.services} == {"svc-cuda", "svc-igpu"}
+
+    async def test_multimodal_mode_fits(self) -> None:
+        """multimodal: 26B (22500) on the 4090, embedding+reranker on the iGPU."""
+        engine, *_ = _make_engine(
+            modes={
+                "multimodal": [
+                    _make_service("gemma4-26b-a4b-qat-q4", 22500),
+                    _vulkan_service("gguf-embedding-code-igpu", 1400),
+                    _vulkan_service("bge-reranker-v2-m3", 700),
+                ]
+            },
+            gpu_info=GPU_4090,
+        )
+
+        result = await engine.simulate_mode("multimodal")
+
+        assert result.fits is True
+        assert result.proposed_usage_mb == 22500
+        assert result.headroom_mb == 24564 - 22500
+        assert len(result.services) == 3
+
+    async def test_cuda_only_mode_unchanged(self) -> None:
+        """Regression: a CUDA-only mode sums every service exactly as before."""
+        engine, *_ = _make_engine(
+            modes={"code": [_make_service("svc-a", 19000), _make_service("svc-b", 3000)]},
+            gpu_info=GPU_4090,
+        )
+
+        result = await engine.simulate_mode("code")
+
+        assert result.fits is True
+        assert result.proposed_usage_mb == 22000
+        assert result.headroom_mb == 24564 - 22000
 
 
 # ---------------------------------------------------------------------------

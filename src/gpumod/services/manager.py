@@ -239,9 +239,13 @@ class ServiceManager:
                 )
 
             # 4. VRAM pre-flight check
+            # gpumod-aj38: only discrete-GPU services count against the GPU's
+            # VRAM budget; iGPU/Vulkan sidecars use GTT (system RAM) instead.
             gpu_info = await self._vram.get_gpu_info()
             total_target_vram = 0
             for svc in target_services:
+                if not svc.uses_discrete_gpu:
+                    continue
                 total_target_vram += await self._vram.estimate_service_vram(svc)
 
             if total_target_vram > gpu_info.vram_total_mb:

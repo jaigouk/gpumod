@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -27,32 +26,20 @@ _SYSTEMD_UNIT_DIR = Path.home() / ".config" / "systemd" / "user"
 async def _build_settings(db: Database) -> dict[str, str]:
     """Build a settings dict from DB settings for template rendering.
 
-    Mirrors ``cli_template._build_settings`` so that auto-installed units
-    get the same content as manually installed ones.
+    Delegates binary resolution to the shared
+    :func:`gpumod.binary_settings.resolve_binary_settings` so auto-installed
+    units get the same content as manually installed ones and the two render
+    paths cannot drift (gpumod-7gna).
     """
+    from gpumod.binary_settings import resolve_binary_settings
+
     settings: dict[str, str] = {}
     for key in ("user", "cuda_devices", "working_dir"):
         val: str | None = await db.get_setting(key)
         if val is not None:
             settings[key] = val
 
-    _binary_keys = {
-        "vllm_bin": "vllm",
-        "llamacpp_bin": "llama-server",
-        "uvicorn_bin": "uvicorn",
-        # gpumod-ecr: needed by systemd ExecStartPre hooks to call back into
-        # `gpumod preflight ram --service-id <id>` for direct-start safety.
-        "gpumod_bin": "gpumod",
-    }
-    for setting_key, binary_name in _binary_keys.items():
-        val = await db.get_setting(setting_key)
-        if val is None:
-            resolved = shutil.which(binary_name)
-            if resolved:
-                settings[setting_key] = resolved
-        else:
-            settings[setting_key] = val
-
+    settings.update(await resolve_binary_settings(db))
     return settings
 
 

@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 from gpumod.models import (
     DriverType,
     GPUInfo,
+    Mode,
     Service,
     ServiceState,
     ServiceStatus,
@@ -35,6 +36,7 @@ def _make_service(
     port: int = 8000,
     vram_mb: int = 2500,
     sleep_mode: SleepMode = SleepMode.NONE,
+    extra_config: dict[str, object] | None = None,
 ) -> Service:
     return Service(
         id=id,
@@ -48,7 +50,7 @@ def _make_service(
         unit_name=f"{id}.service",
         depends_on=[],
         startup_timeout=60,
-        extra_config={},
+        extra_config=extra_config or {},
     )
 
 
@@ -74,8 +76,6 @@ RAG_SERVICES = [SVC_EMBED, SVC_RAG_LLM, SVC_RERANKER]
 
 def _build_mock_db(current_mode: str | None = "code") -> AsyncMock:
     """Build a mock Database with code and rag modes."""
-    from gpumod.models import Mode
-
     db = AsyncMock()
 
     modes = {
@@ -350,6 +350,73 @@ class TestSwitchVramExceeds:
         # Should not have started or stopped anything
         mock_lifecycle.start.assert_not_called()
         mock_lifecycle.stop.assert_not_called()
+
+
+class TestSwitchVramDeviceAware:
+    """The switch VRAM gate counts only discrete-GPU services (gpumod-aj38)."""
+
+    async def test_switch_succeeds_when_discrete_gpu_services_fit(
+        self,
+        mock_lifecycle: AsyncMock,
+        mock_sleep: AsyncMock,
+    ) -> None:
+        """CUDA 22500 + iGPU sidecars 2100 fits in 24564; summed (24600) would not."""
+        mode_services = [
+            _make_service(id="svc-llm", vram_mb=22500),
+            _make_service(
+                id="svc-embed-igpu",
+                vram_mb=1400,
+                extra_config={"unit_vars": {"backend": "vulkan"}},
+            ),
+            _make_service(
+                id="svc-rerank-igpu",
+                vram_mb=700,
+                extra_config={"unit_vars": {"backend": "vulkan"}},
+            ),
+        ]
+        mode = Mode(
+            id="multimodal",
+            name="Multimodal",
+            services=[s.id for s in mode_services],
+        )
+
+        db = AsyncMock()
+        db.get_mode = AsyncMock(return_value=mode)
+        db.get_mode_services = AsyncMock(return_value=mode_services)
+        db.get_current_mode = AsyncMock(return_value=None)
+        db.set_current_mode = AsyncMock()
+        db.list_services = AsyncMock(return_value=mode_services)
+
+        registry = AsyncMock()
+        svc_map = {s.id: s for s in mode_services}
+
+        async def _get(service_id: str) -> Service:
+            return svc_map[service_id]
+
+        registry.get = AsyncMock(side_effect=_get)
+        registry.list_all = AsyncMock(return_value=mode_services)
+        registry.list_running = AsyncMock(return_value=[])
+        driver = AsyncMock()
+        driver.status = AsyncMock(return_value=ServiceStatus(state=ServiceState.RUNNING))
+        registry.get_driver = lambda dtype: driver
+
+        gpu = GPUInfo(name="RTX 4090", vram_total_mb=24564, driver="550.0")
+        mgr = ServiceManager(
+            db=db,
+            registry=registry,
+            lifecycle=mock_lifecycle,
+            vram=_build_mock_vram(gpu_info=gpu),
+            sleep=mock_sleep,
+            ram=_build_mock_ram(),
+        )
+
+        result = await mgr.switch_mode("multimodal")
+
+        assert result.success is True, result.errors
+        # All three services start — the iGPU sidecars are excluded from the
+        # VRAM gate, not from the mode.
+        started = {c.args[0] for c in mock_lifecycle.start.call_args_list}
+        assert started == {"svc-llm", "svc-embed-igpu", "svc-rerank-igpu"}
 
 
 class TestSwitchFromNone:

@@ -90,6 +90,23 @@ class Service(BaseModel):
     # contract declared, doctor venv is a no-op success.
     compat: dict[str, str] | None = None
 
+    @property
+    def uses_discrete_gpu(self) -> bool:
+        """Whether this service occupies the discrete GPU's VRAM (gpumod-aj38).
+
+        iGPU/Vulkan sidecars (``unit_vars.backend == "vulkan"``) carve GTT
+        out of system DDR5, not discrete-GPU VRAM, so they must not count
+        against the discrete GPU's VRAM budget. Same dispatch key as
+        ``preflight.ram_check.RAMCheck._resolve_overhead_factor``.
+
+        CPU-only services (e.g. kokoro-tts) declare ``vram_mb: 0`` and
+        already contribute nothing to any VRAM sum, so no extra rule is
+        needed for them. ponytail: if a CPU service ever declares
+        ``vram_mb > 0`` without a GPU, extend this dispatch.
+        """
+        unit_vars = self.extra_config.get("unit_vars")
+        return not (isinstance(unit_vars, dict) and unit_vars.get("backend") == "vulkan")
+
 
 class Mode(BaseModel):
     """A named collection of services for a specific use case."""
