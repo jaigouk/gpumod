@@ -100,6 +100,19 @@ OAI_MODELS_RESPONSE = {
     "object": "list",
 }
 
+# New Ollama-style entry from current llama.cpp builds: NO `status` field
+# (live data[0] keys = aliases/created/id/meta/object/owned_by/tags).
+# A listed model IS loaded (gpumod-iag9).
+NEW_FORMAT_MODEL = {
+    "id": "model.gguf",
+    "aliases": ["model.gguf"],
+    "object": "model",
+    "created": 123,
+    "owned_by": "",
+    "tags": [],
+    "meta": {},
+}
+
 
 def _mock_http_client(
     get_response: object = None,
@@ -254,6 +267,21 @@ class TestLlamaCppStatus:
             assert result.state == ServiceState.RUNNING
             assert result.health_ok is True
 
+    async def test_status_returns_running_for_new_format_model(self) -> None:
+        """Active service + new Ollama-style model (no status) → RUNNING (gpumod-iag9)."""
+        driver = LlamaCppDriver()
+        svc = make_llamacpp_service()
+
+        with (
+            patch("gpumod.services.drivers.llamacpp.systemd") as mock_systemd,
+            patch.object(driver, "_get_all_models", return_value=[NEW_FORMAT_MODEL]),
+        ):
+            mock_systemd.is_active = AsyncMock(return_value=True)
+
+            result = await driver.status(svc)
+            assert result.state == ServiceState.RUNNING
+            assert result.health_ok is True
+
     async def test_status_returns_unknown_on_error(self) -> None:
         driver = LlamaCppDriver()
         svc = make_llamacpp_service()
@@ -368,6 +396,45 @@ class TestGetLoadedModels:
             result = await driver._get_loaded_models(svc)
 
         assert result == []
+
+    async def test_new_format_entry_without_status_counts_as_loaded(self) -> None:
+        """New Ollama-style entries (no status field) are loaded models (gpumod-iag9)."""
+        driver = LlamaCppDriver()
+        svc = make_llamacpp_service()
+
+        with patch.object(driver, "_get_all_models") as mock_all:
+            mock_all.return_value = [NEW_FORMAT_MODEL]
+            result = await driver._get_loaded_models(svc)
+
+        assert result == [NEW_FORMAT_MODEL]
+
+    async def test_mixed_old_and_new_format_entries(self) -> None:
+        """Both formats in one response: dict-status filter + no-status = loaded."""
+        driver = LlamaCppDriver()
+        svc = make_llamacpp_service()
+
+        models = [
+            {"id": "old-unloaded", "status": {"value": "unloaded"}},
+            {"id": "old-loaded", "status": {"value": "loaded"}},
+            NEW_FORMAT_MODEL,
+        ]
+
+        with patch.object(driver, "_get_all_models") as mock_all:
+            mock_all.return_value = models
+            result = await driver._get_loaded_models(svc)
+
+        assert [m["id"] for m in result] == ["old-loaded", "model.gguf"]
+
+    async def test_non_dict_status_treated_as_loaded(self) -> None:
+        """Malformed non-dict status falls back to 'listed is loaded' (gpumod-iag9)."""
+        driver = LlamaCppDriver()
+        svc = make_llamacpp_service()
+
+        with patch.object(driver, "_get_all_models") as mock_all:
+            mock_all.return_value = [{"id": "weird", "status": "loaded"}]
+            result = await driver._get_loaded_models(svc)
+
+        assert [m["id"] for m in result] == ["weird"]
 
 
 # ---------------------------------------------------------------------------
@@ -558,6 +625,34 @@ class TestDiscoverModelToLoad:
             result = await driver._discover_model_to_load(svc)
 
         assert result is None
+
+    async def test_returns_none_when_all_entries_new_format(self) -> None:
+        """New-format entries (no status) are loaded → not load candidates (gpumod-iag9)."""
+        driver = LlamaCppDriver()
+        svc = make_router_service()
+
+        with patch.object(driver, "_get_all_models") as mock_all:
+            mock_all.return_value = [NEW_FORMAT_MODEL]
+            result = await driver._discover_model_to_load(svc)
+
+        assert result is None
+
+    async def test_mixed_format_only_explicit_unloaded_are_candidates(self) -> None:
+        """Mixed formats: only explicit dict-status != loaded entries are candidates."""
+        driver = LlamaCppDriver()
+        svc = make_router_service()
+        svc = svc.model_copy(update={"model_id": "org/no-match"})
+
+        models = [
+            NEW_FORMAT_MODEL,  # new format → loaded, NOT a candidate
+            {"id": "old-unloaded", "status": {"value": "unloaded"}},
+        ]
+
+        with patch.object(driver, "_get_all_models") as mock_all:
+            mock_all.return_value = models
+            result = await driver._discover_model_to_load(svc)
+
+        assert result == "old-unloaded"
 
     async def test_skips_loaded_models_when_matching(self) -> None:
         """Model matching should only consider unloaded models."""

@@ -26,6 +26,21 @@ logger = logging.getLogger(__name__)
 _VRAM_SAFETY_MARGIN_MB = 512
 
 
+def _is_loaded(model: dict[str, Any]) -> bool:
+    """Return True if a GET /models entry represents a loaded model.
+
+    Tolerates both response formats (gpumod-iag9):
+    - old router format: dict ``status`` → loaded iff ``status.value == "loaded"``;
+    - new Ollama-style format: no ``status`` field → a listed model IS loaded.
+
+    A malformed non-dict ``status`` is treated like a missing one (listed = loaded).
+    """
+    status = model.get("status")
+    if isinstance(status, dict):
+        return status.get("value") == "loaded"
+    return True
+
+
 class LlamaCppDriver(ServiceDriver):
     """Driver for llama.cpp-based inference services (router mode).
 
@@ -193,20 +208,24 @@ class LlamaCppDriver(ServiceDriver):
     async def _get_loaded_models(self, service: Service) -> list[dict[str, Any]]:
         """Fetch list of currently loaded models from GET /models.
 
-        Filters the full model list to only models with ``status.value == "loaded"``.
+        A model counts as loaded if it carries a dict ``status`` with
+        ``status.value == "loaded"`` (old router format) or has no ``status``
+        field at all (new Ollama-style format, where a listed model is loaded).
         Returns an empty list on any connection or parsing error.
         """
         all_models = await self._get_all_models(service)
-        return [m for m in all_models if m.get("status", {}).get("value") == "loaded"]
+        return [m for m in all_models if _is_loaded(m)]
 
     async def _discover_model_to_load(self, service: Service) -> str | None:
         """Find a model to load from the server's available models.
 
         Tries to match by ``service.model_id`` first, then falls back to
-        the first unloaded model.
+        the first unloaded model. Only entries with an explicit dict ``status``
+        whose value is not ``"loaded"`` are candidates; new Ollama-style
+        entries (no ``status``) are already loaded (gpumod-iag9).
         """
         all_models = await self._get_all_models(service)
-        unloaded = [m for m in all_models if m.get("status", {}).get("value") != "loaded"]
+        unloaded = [m for m in all_models if not _is_loaded(m)]
 
         if not unloaded:
             return None
