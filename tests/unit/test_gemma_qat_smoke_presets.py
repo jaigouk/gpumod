@@ -18,10 +18,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from gpumod.preflight.vram_check import (
-    DEFAULT_MTP_OVERHEAD_MB,
-    DEFAULT_SAFETY_MARGIN_MB,
-)
+from gpumod.preflight.vram_check import DEFAULT_SAFETY_MARGIN_MB
 
 # presets/ lives at the repo root, two levels above tests/unit/.
 _PRESETS_DIR = Path(__file__).resolve().parents[2] / "presets" / "llm"
@@ -62,12 +59,18 @@ def test_uses_reasoning_not_deprecated_kwargs(name: str) -> None:
     assert "--reasoning" in extra, f"{name} is missing the --reasoning flag"
 
 
-def test_31b_vram_budget_leaves_mtp_headroom() -> None:
-    """31B vram_mb must fit even if MTP overhead is re-added later (gpumod-gaf2)."""
+def test_31b_vram_budget_fits_card() -> None:
+    """31B vram_mb + safety margin must fit the physical card.
+
+    gpumod-1wre: the 31B now runs at 128K context (measured 22.8 GB), which fills
+    the card with NO room to re-add MTP — 128K context and MTP are mutually
+    exclusive in 24 GB. So this guards only ``vram_mb + margin <= total``; the old
+    MTP-headroom requirement is gone (gpumod-gaf2 must re-add MTP at lower context).
+    """
     vram_mb = _load("gemma4-31b-qat-q4.yaml")["vram_mb"]
-    required_with_mtp = vram_mb + DEFAULT_MTP_OVERHEAD_MB + DEFAULT_SAFETY_MARGIN_MB
-    assert required_with_mtp <= RTX_4090_TOTAL_MB, (
-        f"31B vram_mb={vram_mb} + {DEFAULT_MTP_OVERHEAD_MB} MTP + "
-        f"{DEFAULT_SAFETY_MARGIN_MB} margin = {required_with_mtp} MB exceeds the "
-        f"{RTX_4090_TOTAL_MB} MB physical card; preflight can never pass"
+    required = vram_mb + DEFAULT_SAFETY_MARGIN_MB
+    assert required <= RTX_4090_TOTAL_MB, (
+        f"31B vram_mb={vram_mb} + {DEFAULT_SAFETY_MARGIN_MB} margin = "
+        f"{required} MB exceeds the {RTX_4090_TOTAL_MB} MB physical card; "
+        f"preflight can never pass"
     )

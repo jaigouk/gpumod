@@ -1,0 +1,186 @@
+<reasoning_content>
+*   Class `JobQueue` manages `jobs` (input) and `results` (output).
+*   `add_job`: Adds a job to the dictionary.
+*   `process_job`:
+    1.  Checks if `job_id` is in `jobs`.
+    2.  Gets the `data`.
+    3.  Executes `processor(data)`.
+    4.  Writes the `result` to `results`.
+    5.  Deletes `job_id` from `jobs`.
+*   `get_result`: Retrieves the result from `results`.
+
+    *   `self.jobs` is a dictionary. In Python, dictionary operations like `__setitem__` and `__delitem__` are generally thread-safe due to the Global Interpreter Lock (GIL) for single bytecode operations. However, the *sequence* of operations is not.
+    *   *Scenario 1 (The "Double Processing" race):*
+        Two threads call `process_job` with the same `job_id` simultaneously.
+        Thread A checks `if job_id not in self.jobs` $\rightarrow$ True.
+        Thread B checks `if job_id not in self.jobs` $\rightarrow$ True.
+        Thread A processes.
+        Thread B processes.
+        Thread A writes result and deletes.
+        Thread B writes result and tries to delete (might throw `KeyError` if A deleted it already).
+    *   *Scenario 2 (Data Corruption/Inconsistency):*
+        While the prompt says "multiple threads can write simultaneously," in Python's CPython implementation, the dictionary write `self.results[job_id] = result` is atomic due to the GIL. However, logic-wise, if two threads are processing the same job, the `del self.jobs[job_id]` could cause a `KeyError` if the other thread finished first.
+    *   *Scenario 3 (The fundamental issue):*
+        The check `if job_id not in self.jobs` followed by `data = self.jobs[job_id]` is a "Check-then-Act" vulnerability. Between the check and the access, another thread could have deleted the job.
+
+    *   We need a `threading.Lock` to ensure that the check, the retrieval, and the deletion happen atomically as a single unit of work.
+    *   *Wait, should the `processor(data)` call be inside the lock?*
+        **No.** If `processor(data)` is a long-running or I/O-bound task, putting it inside the lock will serialize the entire queue, effectively making it single-threaded and destroying performance.
+    *   *Correct Strategy:*
+        1.  Acquire lock.
+        2.  Check if job exists.
+        3.  If yes, pop the job (removes it from `jobs`) so no other thread can pick it up.
+        4.  Release lock.
+        5.  Process the data (outside lock).
+        6.  Acquire lock.
+        7.  Write the result.
+        8.  Release lock.
+
+    *   `__init__`: Initialize `self._lock = threading.Lock()`.
+    *   `add_job`: Wrap in lock (to ensure consistency if multiple threads add jobs simultaneously).
+    *   `process_job`:
+        1.  `with self._lock:`
+            `if job_id not in self.jobs: return False`
+            `data = self.jobs.pop(job_id)` (Atomic check + remove)
+        2.  `result = processor(data)` (Outside lock!)
+        3.  `with self._lock:`
+            `self.results[job_id] = result`
+        4.  `return True`
+    *   `get_result`: Wrap in lock (to ensure we don't read while another thread is in the middle of a write, though in CPython simple reads are usually safe, it's best practice for portability/correctness).
+
+    *   If I `pop` the job from `jobs` before processing, I solve the "double processing" problem.
+    *   I need to handle the case where a job is being processed so `get_result` doesn't return `None` while the job is still running, or at least ensure it's thread-safe.
+
+    *   `add_job`: Needs lock.
+    *   `process_job`:
+        *   Lock to extract data from `jobs`.
+        *   Run processor.
+        *   Lock to write to `results`.
+    *   `get_result`: Needs lock.
+
+    *   *Wait, a detail:* In `process_job`, if I pop the job from `jobs` immediately, `jobs` correctly reflects "currently working on" vs "queued".
+
+    ```python
+    import threading
+
+    class JobQueue:
+        def __init__(self):
+            self.jobs = {}
+            self.results = {}
+            self._lock = threading.Lock()
+
+        def add_job(self, job_id, data):
+            with self._lock:
+                self.jobs[job_id] = data
+                return job_id
+
+        def process_job(self, job_id, processor):
+            # Step 1: Atomically check and extract the job
+            with self._lock:
+                if job_id not in self.jobs:
+                    return False
+                data = self.jobs.pop(job_id)
+
+            # Step 2: Run the processor OUTSIDE the lock to allow concurrency
+            result = processor(data)
+
+            # Step 3: Atomically store the result
+            with self._lock:
+                self.results[job_id] = result
+
+            return True
+
+        def get_result(self, job_id):
+            with self._lock:
+                return self.results.get(job_id)
+    ```
+
+    *   `add_job`: Thread-safe.
+    *   `process_job`:
+        *   Uses `pop()` inside a lock. This ensures that if two threads try to process the same `job_id`, the first one gets the data and the second one finds the key missing. This prevents the race condition and the `KeyError`.
+        *   Processor runs outside the lock. This is crucial for performance.
+        *   `results` write is protected.
+    *   `get_result`: Thread-safe.
+
+    (The prompt asks for the complete fixed implementation).
+
+    *   What if `processor` fails? The current logic leaves the job out of `jobs` but not in `results`. For a basic fix, this is fine, but in a real system, we'd want error handling. However, for a "fix the race condition" interview-style question, the logic above is the standard expected answer.
+
+    *Self-Correction during coding:* The prompt says "multiple threads can write simultaneously" as the bug. This specifically points to the `self.results[job_id] = result` line. However, the `if job_id not in self.jobs` check is also a race condition. I will address both.
+</reasoning_content>
+
+<content>
+The primary race condition in the original code is a **"Check-then-Act"** vulnerability. Two threads could simultaneously check `if job_id not in self.jobs` for the same ID, both find it true, and both attempt to process the same job. Furthermore, the original code attempts to `del self.jobs[job_id]` *after* the processor runs; if two threads pass the initial check, the second thread will attempt to `del` a key that the first thread has already deleted, causing a `KeyError`.
+
+To fix this while maintaining high performance, we must use a `threading.Lock`. Crucially, we must **not** hold the lock while executing `processor(data)`, as that would turn the multi-threaded queue into a single-threaded one (preventing other jobs from being added or processed).
+
+Here is the corrected implementation:
+
+```python
+import threading
+
+class JobQueue:
+    def __init__(self):
+        self.jobs = {}
+        self.results = {}
+        # A lock to protect access to the shared dictionaries
+        self._lock = threading.Lock()
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self.jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        # 1. Atomically check and remove the job from the queue.
+        # This prevents multiple threads from processing the same job.
+        with self._lock:
+            if job_id not in self.jobs:
+                return False
+            data = self.jobs.pop(job_id)
+
+        # 2. Execute the processor OUTSIDE the lock.
+        # This allows other threads to add jobs or process other jobs 
+        # while this thread is performing heavy computation/IO.
+        result = processor(data)
+
+        # 3. Atomically store the result.
+        with self._lock:
+            self.results[job_id] = result
+        
+        return True
+
+    def get_result(self, job_id):
+        with self._lock:
+            return self.results.get(job_id)
+
+# Example Usage:
+if __name__ == "__main__":
+    import time
+
+    def slow_processor(data):
+        time.sleep(1)  # Simulate a long-running task
+        return data * 2
+
+    queue = JobQueue()
+    queue.add_job(1, 10)
+    queue.add_job(2, 20)
+
+    # Demonstrate that multiple threads can work on different jobs simultaneously
+    t1 = threading.Thread(target=queue.process_job, args=(1, slow_processor))
+    t2 = threading.Thread(target=queue.process_job, args=(2, slow_processor))
+
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+
+    print(f"Result 1: {queue.get_result(1)}")
+    print(f"Result 2: {queue.get_result(2)}")
+```
+
+### Key Fixes Made:
+1.  **Atomic Extraction:** I used `self.jobs.pop(job_id)` inside a lock. This combines the "check" and the "removal" into one atomic step. If two threads attempt to process the same `job_id`, the first thread will successfully `pop` it, and the second thread will find that `job_id` is no longer in the dictionary, returning `False` immediately.
+2.  **Granular Locking:** The lock is released before `processor(data)` is called. This is critical. If we held the lock during the `processor` call, no other thread could call `add_job` or `process_job` until the first job finished, defeating the purpose of concurrency.
+3.  **Thread-Safe Reads/Writes:** Added `self._lock` to `add_job`, `get_result`, and the final result assignment to ensure the internal state of the dictionaries remains consistent across all threads.
+</content>
