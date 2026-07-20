@@ -255,7 +255,12 @@ class SimulationEngine:
             else:
                 resolved_services.append(svc)
 
-        proposed_usage = sum(vram_values)
+        # gpumod-aj38: only discrete-GPU services count against the GPU's
+        # VRAM budget; iGPU/Vulkan sidecars use GTT (system RAM) instead.
+        # All services stay in resolved_services so the table still lists them.
+        proposed_usage = sum(
+            vram for svc, vram in zip(services, vram_values, strict=True) if svc.uses_discrete_gpu
+        )
         headroom = gpu_total_mb - proposed_usage
         fits = proposed_usage <= gpu_total_mb
 

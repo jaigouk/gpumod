@@ -226,6 +226,7 @@ class TestProductionModes:
             "multi-agent-gpt-oss",
             "multi-agent-qwen3-coder",
             "multi-agent-qwen3-next",
+            "multimodal",  # gpumod-gar8 (vision + RAG; iGPU sidecars, gpumod-aj38)
         }
         derived_expected = set(EXPECTED_MODES.keys()) | unparametrized_modes
 

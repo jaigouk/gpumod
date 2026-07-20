@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from gpumod.models import Service
 from gpumod.services.unit_installer import UnitFileInstaller
-
-if TYPE_CHECKING:
-    from pathlib import Path
+from gpumod.templates.engine import TemplateEngine
+from gpumod.templates.presets import PresetLoader
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -288,3 +287,84 @@ class TestLifecycleIntegration:
 
         # Should not raise — just skips the installer step
         mock_driver.start.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# Vulkan binary resolution (gpumod-7gna regression)
+# ---------------------------------------------------------------------------
+
+_PRESETS_DIR = Path(__file__).resolve().parents[2] / "presets"
+_VULKAN_BIN = "/opt/vulkan-llama/build/bin/llama-server"
+_CUDA_BIN = "/usr/local/cuda/llama-server"
+
+
+def _settings_db(values: dict[str, str]) -> AsyncMock:
+    """Mock Database whose ``get_setting`` resolves from *values*."""
+    db = AsyncMock()
+
+    async def _get(key: str, default: str | None = None) -> str | None:
+        return values.get(key, default)
+
+    db.get_setting = AsyncMock(side_effect=_get)
+    return db
+
+
+async def _render_reranker_unit(db: AsyncMock, tmp_path: Path) -> str:
+    """Auto-install the vulkan-backend reranker unit and return its content.
+
+    Exercises the full auto-install path (UnitFileInstaller._build_settings →
+    shared binary resolution → real llamacpp.service.j2 render) so a drift in
+    the settings builder shows up as a wrong ExecStart.
+    """
+    loader = PresetLoader(preset_dirs=[_PRESETS_DIR])
+    preset = next(p for p in loader.discover_presets() if p.id == "bge-reranker-v2-m3")
+    assert preset.unit_vars.get("backend") == "vulkan"
+    service = loader.to_service(preset)
+
+    installer = UnitFileInstaller(db=db, template_engine=TemplateEngine(), unit_dir=tmp_path)
+    with patch("shutil.which", return_value=None):
+        await installer.ensure_unit_file(service)
+    return (tmp_path / "bge-reranker-v2-m3.service").read_text()
+
+
+class TestVulkanBinaryResolution:
+    """gpumod-7gna: a vulkan-backend service must render the Vulkan binary.
+
+    Before the fix, ``unit_installer._build_settings`` carried a stale copy of
+    the binary-resolution logic that dropped ``llamacpp_vulkan_bin`` and the
+    ``GPUMOD_<KEY>`` env precedence, so the auto-installed unit silently fell
+    back to the CUDA-only ``llamacpp_bin`` and crash-looped with
+    ``invalid device: Vulkan0``.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _clear_binary_env_vars(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Isolate from an ambient environment that exports GPUMOD_*_BIN."""
+        for key in ("GPUMOD_LLAMACPP_BIN", "GPUMOD_LLAMACPP_VULKAN_BIN"):
+            monkeypatch.delenv(key, raising=False)
+
+    async def test_env_var_renders_vulkan_execstart(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """GPUMOD_LLAMACPP_VULKAN_BIN wins over the CUDA fallback."""
+        monkeypatch.setenv("GPUMOD_LLAMACPP_VULKAN_BIN", _VULKAN_BIN)
+        content = await _render_reranker_unit(_settings_db({"llamacpp_bin": _CUDA_BIN}), tmp_path)
+        assert f"ExecStart={_VULKAN_BIN}" in content
+        assert _CUDA_BIN not in content
+
+    async def test_db_setting_renders_vulkan_execstart(self, tmp_path: Path) -> None:
+        """DB ``llamacpp_vulkan_bin`` (env unset) wins over the CUDA fallback."""
+        db = _settings_db({"llamacpp_vulkan_bin": _VULKAN_BIN, "llamacpp_bin": _CUDA_BIN})
+        content = await _render_reranker_unit(db, tmp_path)
+        assert f"ExecStart={_VULKAN_BIN}" in content
+        assert _CUDA_BIN not in content
+
+    async def test_vulkan_unset_degrades_to_llamacpp_bin(self, tmp_path: Path) -> None:
+        """No vulkan binary anywhere → template falls back to ``llamacpp_bin``.
+
+        This is the DEGRADED path (a CUDA-only binary under a vulkan backend);
+        it is documented here, not desired. Guarding it keeps the fallback
+        explicit rather than accidental.
+        """
+        content = await _render_reranker_unit(_settings_db({"llamacpp_bin": _CUDA_BIN}), tmp_path)
+        assert f"ExecStart={_CUDA_BIN}" in content
