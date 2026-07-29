@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 from gpumod.benchmarks.coding.sampler_config import (
     GEMMA_CODING,
+    LAGUNA_CODING,
     ORNITH_CODING,
     THINKING_CODING,
     VIBETHINKER_CODING,
@@ -346,5 +347,21 @@ REGISTRY: dict[str, ModelSpec] = {
         port=7117,
         service_id="ornith1-35b-q4km",
         sampler=ORNITH_CODING,
+    ),
+    # gpumod-3kf7: poolside Laguna S 2.1 (118B total, 8B active, 256 routed experts
+    # top-10 + 1 shared, laguna arch — needs llama.cpp >= b10087). Unsloth Dynamic
+    # 2.0 Q2_K_XL; CPU/GPU expert split on this host's 24 GiB eGPU (preset pins
+    # --n-cpu-moe). normalizer=None: the suite default already falls back to
+    # reasoning_content (20260720 bench precedent).
+    "laguna-s-2.1-q2kxl": ModelSpec(
+        id="laguna-s-2.1-q2kxl",
+        name="Laguna S 2.1 UD-Q2_K_XL",
+        architecture="moe-118B-A8B",
+        repo="unsloth/Laguna-S-2.1-GGUF",
+        quant="UD-Q2_K_XL",
+        file="Laguna-S-2.1-UD-Q2_K_XL.gguf",
+        port=7118,
+        service_id="laguna-s-2.1-q2kxl",
+        sampler=LAGUNA_CODING,
     ),
 }

@@ -238,13 +238,30 @@ class RAMCheck:
 
         gpumod-s9lm: introduced to fix the under-counting documented in the
         vkig + vkcc FINDINGS.
+
+        gpumod-3kf7: a per-service ``unit_vars.mmap_overhead_factor`` override
+        wins over both dispatches. For CPU/GPU-split MoE models (llama.cpp
+        --fit / n-cpu-moe) the host side is a PERMANENT mmap'd expert split,
+        not transient transfer staging — demand-paged and reclaimable, so the
+        0.9 default (sized for full-file residency) can exceed the machine's
+        TOTAL RAM and block a start that is provably safe. The preset declares
+        a measured factor; invalid values (non-numeric, out of [0, 1.1]) are
+        ignored, falling through to the dispatch below.
         """
         try:
             unit_vars: Any = service.extra_config.get("unit_vars", {})
         except AttributeError:
             return self._mmap_overhead_factor
-        if isinstance(unit_vars, dict) and unit_vars.get("backend") == "vulkan":
-            return 1.0
+        if isinstance(unit_vars, dict):
+            override = unit_vars.get("mmap_overhead_factor")
+            if (
+                isinstance(override, (int, float))
+                and not isinstance(override, bool)
+                and 0.0 <= override <= 1.1
+            ):
+                return float(override)
+            if unit_vars.get("backend") == "vulkan":
+                return 1.0
         return self._mmap_overhead_factor
 
     def _extract_unit_var_int(self, service: Service, key: str, default: int = 0) -> int:

@@ -117,6 +117,22 @@ ORNITH_CODING = SamplerConfig(
     repetition_penalty=1.05,
 )
 
+# Laguna S 2.1 settings (gpumod-3kf7). poolside/Laguna-S-2.1 generation_config.json:
+# temp 1.0 / top_p 1.0 / top_k 20 / min_p 0.0 (their published bench used exactly
+# these with thinking enabled). repetition_penalty=1.05 is NOT from the card — it
+# follows the house precedent for temp-1.0 reasoning models (GEMMA_CODING/gpumod-eods,
+# ORNITH_CODING/gpumod-y2l8): breaks degeneration loops in long 32K-budget generations
+# and keeps parity with the reused gemma4-26b-a4b-qat-q4 baseline (also 1.05), so the
+# comparison is apples-to-apples on this axis.
+LAGUNA_CODING = SamplerConfig(
+    temperature=1.0,
+    top_p=1.0,
+    top_k=20,
+    min_p=0.0,
+    presence_penalty=0.0,
+    repetition_penalty=1.05,
+)
+
 # Registry of available configs
 _CONFIGS: dict[str, SamplerConfig] = {
     "thinking_coding": THINKING_CODING,
@@ -124,6 +140,7 @@ _CONFIGS: dict[str, SamplerConfig] = {
     "gemma_coding": GEMMA_CODING,
     "vibethinker_coding": VIBETHINKER_CODING,
     "ornith_coding": ORNITH_CODING,
+    "laguna_coding": LAGUNA_CODING,
 }
 
 
