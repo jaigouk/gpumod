@@ -482,6 +482,65 @@ class TestRAMCheckIgpuVulkanBackend:
 
 
 # ---------------------------------------------------------------------------
+# gpumod-3kf7: per-service unit_vars.mmap_overhead_factor override
+# ---------------------------------------------------------------------------
+
+
+class TestRAMCheckMmapFactorOverride:
+    """gpumod-3kf7: unit_vars.mmap_overhead_factor overrides the CUDA default
+    (0.9) and the Vulkan dispatch (1.0). For CPU/GPU-split MoE models (llama.cpp
+    --fit) the permanent mmap'd expert split is demand-paged, not resident —
+    the 0.9 default can exceed total RAM and block a provably-safe start.
+    """
+
+    @pytest.mark.asyncio
+    async def test_override_factor_lowers_requirement(self, tmp_path: Path) -> None:
+        """37846 MB file at 0.6 needs 23731 MB — passes at 24000 available
+        (default 0.9 would require 35085 MB and fail)."""
+        meminfo = tmp_path / "meminfo"
+        _write_meminfo(meminfo, mem_available_mb=24000)
+        gguf = _make_gguf(tmp_path / "model.gguf", size_mb=37846)
+
+        check = RAMCheck(meminfo_path=meminfo)
+        svc = _make_mock_service(model_path=str(gguf))
+        svc.extra_config["unit_vars"]["mmap_overhead_factor"] = 0.6
+        result = await check.check(svc)
+        assert result.passed is True
+
+    @pytest.mark.asyncio
+    async def test_override_still_fails_when_ram_genuinely_low(self, tmp_path: Path) -> None:
+        """The override keeps the gate meaningful: below the adjusted need, fail."""
+        meminfo = tmp_path / "meminfo"
+        # 37846 * 0.6 + 1024 = 23731 MB required; 23730 available -> fail.
+        _write_meminfo(meminfo, mem_available_mb=23730)
+        gguf = _make_gguf(tmp_path / "model.gguf", size_mb=37846)
+
+        check = RAMCheck(meminfo_path=meminfo)
+        svc = _make_mock_service(model_path=str(gguf))
+        svc.extra_config["unit_vars"]["mmap_overhead_factor"] = 0.6
+        result = await check.check(svc)
+        assert result.passed is False
+        assert result.severity == "error"
+        assert "0.6" in result.message
+
+    @pytest.mark.asyncio
+    async def test_invalid_override_falls_back_to_default(self, tmp_path: Path) -> None:
+        """Non-numeric / out-of-range overrides are ignored (no bypass via typo)."""
+        meminfo = tmp_path / "meminfo"
+        # 18000 * 0.9 + 1024 = 17224 MB required; 17225 available -> passes ONLY
+        # if the bad override is ignored and 0.9 applies (1.0 would need 19024).
+        _write_meminfo(meminfo, mem_available_mb=17225)
+        gguf = _make_gguf(tmp_path / "model.gguf", size_mb=18000)
+
+        for bad in ("0.1", -0.5, 2.0, True):
+            check = RAMCheck(meminfo_path=meminfo)
+            svc = _make_mock_service(model_path=str(gguf))
+            svc.extra_config["unit_vars"]["mmap_overhead_factor"] = bad
+            result = await check.check(svc)
+            assert result.passed is True
+
+
+# ---------------------------------------------------------------------------
 # gpumod-paso: audio sidecar CPU-RSS floor (unit_vars.host_ram_mb)
 # ---------------------------------------------------------------------------
 

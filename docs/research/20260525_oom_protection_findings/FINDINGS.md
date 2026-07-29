@@ -84,6 +84,68 @@ The Hermes-agent MTP-preserve swap is safe given the current preflight + code-se
 
 The aop blocker (`gpumod-aop depends on gpumod-x7rv`) can now be released — the spike's recommendation is "deploy with the current preflight; the protection drop-in is enough."
 
+## Addendum 2026-07-28 — the eGPU host (RTX 4090): a third memory class the formula doesn't model (gpumod-3kf7)
+
+> **Host scope.** The main body of this document is the **benchmark host**
+> (now RTX 4060). This addendum is a *different* host — the **eGPU host**
+> (RTX 4090 over OCuLink, pinned to PCIe Gen1). Keep the two separate; they
+> share a failure vocabulary but not a hardware configuration.
+
+The formula above (`model × factor + 1024 MB`, factor 1.1 originally, 0.9 after
+gpumod-ki89) models two classes correctly:
+
+- **dGPU, model fits VRAM** (the benchmark host, the original subject): the file
+  is *transient* mmap staging during the host→VRAM transfer. Factor < 1.0 is valid
+  because the pages are demand-paged and reclaimed as they land on the GPU.
+- **iGPU/Vulkan** (gpumod-s9lm): GTT is carved from the same DDR5 as the page
+  cache, so the *whole file is resident* — factor forced to 1.0.
+
+The eGPU host's RTX 4090 is a **24 GB eGPU pinned to PCIe Gen1** (silent DMA
+corruption above Gen1 — see the cluster-setup repo's eGPU guide). A 118B MoE
+(Laguna S 2.1, 39.7 GB GGUF) cannot fit the card, so llama.cpp `--fit on` keeps
+all 49 layers on the GPU with 27 of them **permanently** overflowing their expert
+tensors to host memory (`CPU_Mapped model buffer = 37675 MiB`). This is a third
+class: not transient staging, not fully resident — a *persistent, demand-paged
+mmap split*.
+
+The 0.9 default is wrong for this class in the strict direction: `37846 × 0.9 + 1024
+= 35085 MB` exceeds the eGPU host's **29352 MB usable** RAM, so the gate can never
+pass — yet the load is provably safe. (Usable is ~28.6 GB, not the full 32 GB: this
+host *also* serves embedding + reranking on its iGPU via Vulkan, and that GTT is
+carved from the same DDR5 — see the iGPU/Vulkan class above. The LLM RAM budget
+shares with those sidecars, which is exactly why the margin matters.) Measured on
+the eGPU host (idle, link integrity PASS):
+
+| Metric | Value |
+|---|---|
+| Host-side mmap mapped | 37675 MiB |
+| MemAvailable before / during decode | 24.4 GiB → **stayed 23–24 GiB (flat)** |
+| Decode / prefill | 12.7 / 17.7 t/s |
+| Swap consumed | 0 MB |
+
+MemAvailable does not decline because the expert pages are reclaimable file-backed
+cache and the resident working set (top-10 of 256 experts per token) is small. The
+benchmark host's freeze class (`cudaHostAlloc` high-order-page hang) does not apply:
+the eGPU host runs `GGML_CUDA_NO_PINNED=1` *off* (pinned memory is required on the
+eGPU — pageable transfers halve decode TPS), but the host expert buffers are plain
+mmap, never `cudaMallocHost`.
+
+**Resolution:** a per-service `unit_vars.mmap_overhead_factor` override
+(`ram_check.py:_resolve_overhead_factor`, gpumod-3kf7), validated to `[0, 1.1]`,
+winning over both the CUDA default and the Vulkan dispatch. The eGPU host's Laguna
+preset declares `0.5` → required `37846 × 0.5 + 1024 = 19947 MB`: ~3.5 GB margin
+under normal desktop load, and the gate still refuses a genuinely loaded host. The
+fleet default (0.9) and the Vulkan dispatch (1.0) are unchanged — the override is
+opt-in per preset, for models with a documented permanent split.
+
+**Rule of thumb for future split models:** the factor is "fraction of the file that
+must be *simultaneously resident*", not "fraction transferred". For a demand-paged
+MoE expert split that is small; size it from a measured-flat MemAvailable probe, not
+from file size. Keep ≥ ~3 GB margin under observed idle MemAvailable, or the gate
+flakes on desktop load (0.6 flaked on a 308 MB dip before 0.5 was set). On a host
+that also runs Vulkan iGPU sidecars, subtract their GTT from the available budget
+before sizing the margin.
+
 ## Files in this folder
 
 | File | Purpose |

@@ -94,6 +94,25 @@ runs all four gates automatically.
 See [docs/architecture/index.md](docs/architecture/index.md) for the full
 system design (arc42 format).
 
+## Fleet / Hosts
+
+Two hosts; keep them separate — they share a failure vocabulary but not hardware.
+Named by role (this is a public repo; no machine brand/model or hostnames here —
+specific identifiers live in the gitignored `.notes/hardware.md`).
+
+- **The benchmark host** — now an **RTX 4060**. Historical 4090-era numbers in
+  older benchmark READMEs (e.g. the ~140 t/s / 99.3 coding crown) do **not** hold
+  on the 4060; treat them as point-in-time.
+- **The eGPU host** — **RTX 4090 (24 GB)** over OCuLink, **pinned to PCIe Gen1**
+  (above Gen1 the link silently corrupts DMA; a boot service caps it and an
+  integrity check gates GPU work — see the cluster-setup repo's eGPU guide).
+  **~28.6 GB usable RAM, not 32 GB**: this host also serves embedding + reranking
+  on its iGPU via Vulkan, and that GTT is carved from the same DDR5. The LLM RAM
+  budget shares with those sidecars — see
+  [docs/research/20260525_oom_protection_findings/FINDINGS.md](docs/research/20260525_oom_protection_findings/FINDINGS.md)
+  (2026-07-28 addendum) for the CPU/GPU-split MoE RAM class and the per-preset
+  `mmap_overhead_factor` override.
+
 ## Conventions & Patterns
 
 - **TDD mandatory** — write the failing test first; no production code
