@@ -35,9 +35,12 @@
 
 | Component | Value |
 |---|---|
-| GPU | NVIDIA GeForce RTX 4090, 24564 MiB |
-| Host RAM | 29 GiB |
-| Stability defaults | GGML_CUDA_NO_PINNED=1 (template default); preflight RAM/VRAM checks |
+| GPU | NVIDIA GeForce RTX 4090, 24564 MiB (eGPU over OCuLink, pinned to PCIe Gen1 — see caveats) |
+| Host RAM | 29 GiB (~28.6 usable; shared with Vulkan iGPU embedding/reranking sidecars) |
+| llama.cpp | 5839ba3 (qwen arms) / b10087 (laguna-xs, laguna arch) |
+| Memory pinning | Pinned host memory ON (presets `no_pinned: false` — the eGPU needs pinned transfers; the GGML_CUDA_NO_PINNED=1 template default is overridden) |
+| AgentWorld judge | Claude Opus 4.8 (`claude-opus-4-8`, via `claude -p`) |
+| Stability | preflight RAM/VRAM checks; eGPU link-integrity check PASS pre/post |
 
 ## Models tested
 
