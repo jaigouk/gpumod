@@ -1,0 +1,615 @@
+<reasoning_content>
+Here's a thinking process that leads to the suggested solution:
+
+1.  **Analyze the Problem:**
+    *   **Code:** A Python `JobQueue` class with `add_job`, `process_job`, and `get_result` methods.
+    *   **Issue:** A race condition in `process_job`.
+    *   **Specifics:** The comment explicitly points out `self.results[job_id] = result` as the potential bug location, but looking closer at the logic, the race condition is actually broader.
+    *   **Concurrency Context:** Multiple threads might call `add_job`, `process_job`, or `get_result` simultaneously.
+
+2.  **Identify the Race Conditions:**
+    *   *Check-then-act in `process_job`:* `if job_id not in self.jobs:` followed by `data = self.jobs[job_id]`.
+        *   Thread A checks `job_id` exists (True).
+        *   Thread B checks `job_id` exists (True).
+        *   Thread A deletes `job_id`.
+        *   Thread B tries to access `job_id` (KeyError) or processes a job that was already processed.
+    *   *Write-then-delete in `process_job`:* `self.results[job_id] = result` followed by `del self.jobs[job_id]`.
+        *   While writing to a dictionary is atomic in CPython due to the GIL, relying on it is bad practice. More importantly, the logic implies moving state from `jobs` to `results`. If a thread crashes between the write and the delete, or if another thread reads `results` before the delete, consistency might be an issue (though for a simple queue, maybe not critical, but `jobs` should be removed to prevent re-processing).
+    *   *Access in `get_result`:* `self.results.get(job_id)`. If `process_job` is updating `results` and deleting `jobs` simultaneously, `get_result` might see an inconsistent state (though Python dicts are thread-safe for single operations, the logical state consistency isn't guaranteed without a lock).
+
+3.  **Determine the Solution Strategy:**
+    *   We need a lock (mutex) to protect shared state (`self.jobs` and `self.results`).
+    *   A `threading.Lock` is the standard tool.
+    *   We need to wrap critical sections in `with lock:`.
+
+4.  **Refining the Lock Placement:**
+
+    *   *Option A: Lock per method.*
+        *   Lock `add_job`.
+        *   Lock `process_job`.
+        *   Lock `get_result`.
+        *   *Pros:* Simple.
+        *   *Cons:* If `process_job` holds the lock for a long time (processing takes time), it blocks `add_job` and `get_result`. This might be acceptable, but usually, we want to minimize lock hold time. However, for a simple queue, holding the lock during processing is often the safest way to ensure the job isn't picked up twice.
+
+    *   *Option B: Lock only data access.*
+        *   Lock when checking/deleting from `jobs`.
+        *   Lock when writing to `results`.
+        *   *Risk:* If we unlock between checking existence and deleting, another thread might pick it up. If we unlock between reading data and deleting, another thread might pick it up.
+        *   *Conclusion:* To prevent a job from being processed twice (the classic "double spend" or "double process" problem), the check for existence, the retrieval of data, and the removal of the job must be atomic.
+
+5.  **Drafting the Fix (Mental Code):**
+
+    ```python
+    import threading
+
+    class JobQueue:
+        def __init__(self):
+            self.jobs = {}
+            self.results = {}
+            self.lock = threading.Lock() # 1. Create lock
+
+        def add_job(self, job_id, data):
+            with self.lock: # 2. Protect write
+                self.jobs[job_id] = data
+            return job_id
+
+        def process_job(self, job_id, processor):
+            with self.lock: # 3. Protect check, read, delete, write
+                if job_id not in self.jobs:
+                    return False
+
+                data = self.jobs[job_id]
+                del self.jobs[job_id] # Remove immediately to prevent re-processing
+
+            # 4. Process OUTSIDE the lock to maximize concurrency
+            # (Assuming processor can handle data safely without the queue lock)
+            result = processor(data)
+
+            with self.lock: # 5. Protect writing result
+                self.results[job_id] = result
+
+            return True
+
+        def get_result(self, job_id):
+            with self.lock: # 6. Protect read
+                return self.results.get(job_id)
+    ```
+
+    *Self-Correction on Lock Scope in `process_job`:*
+    If the `processor` function is slow, holding the lock while it runs prevents other jobs from being added or retrieved.
+    *However*, if we release the lock *before* deleting the job from `self.jobs`, two threads could both read the job, both delete it (or one fails), and both process it.
+    *Better approach for `process_job`:*
+    1. Lock.
+    2. Check if job exists.
+    3. If yes, pop it (atomic check and remove).
+    4. Unlock.
+    5. Process.
+    6. Lock.
+    7. Store result.
+    8. Unlock.
+
+    *Wait, looking at the original code logic:*
+    The original code does: `check` -> `read` -> `process` -> `write result` -> `delete job`.
+    This order is actually dangerous. If `process` throws an exception, the job is deleted but no result is stored? Or if `process` fails, the job is gone.
+    Actually, the original code deletes the job *after* processing. This implies the job is "in progress" while being processed.
+    If Thread A is processing Job 1, and Thread B calls `process_job(1)`, Thread B should probably fail or wait. The original code checks `if job_id not in self.jobs`. If Thread A hasn't deleted it yet, Thread B sees it and tries to process it again.
+    *Correction:* To strictly fix the race condition in the *provided* logic (which implies a queue where a job is removed upon processing), we must ensure the deletion happens atomically with the check.
+
+    *Let's look at the specific bug mentioned in the prompt:* "BUG: Race condition here - multiple threads can write simultaneously".
+    The prompt highlights `self.results[job_id] = result`.
+    If two threads write to the same key, it's usually fine in Python dicts, but if they write to *different* keys, it's fine. The real issue is usually consistency.
+    But the prompt specifically asks to fix the race condition using proper locking.
+
+    Let's stick to the safest, most standard pattern: A single lock protecting the shared state.
+
+6.  **Refining the Implementation Details:**
+
+    *   **Initialization:** Add `self.lock = threading.Lock()`.
+    *   **`add_job`:** Needs lock.
+    *   **`process_job`:**
+        *   Needs to check and remove atomically.
+        *   *Crucial Decision:* Should the lock be held during `processor(data)`?
+            *   *Yes:* If `processor` modifies shared state or if we want to strictly serialize processing.
+            *   *No:* If we want parallel processing of independent jobs.
+            *   *Context:* A "Job Queue" usually implies parallel processing. However, the data structure `self.jobs` is the queue. If we hold the lock during processing, the queue is effectively blocked.
+            *   *Standard Pattern:* Pop from queue (acquire lock), release lock, process, write result (acquire lock), release lock.
+            *   *But wait*, the original code doesn't "pop" (remove) until *after* processing. It checks existence. This suggests the job stays in `self.jobs` while processing? No, that would allow re-processing.
+            *   *Actually*, the original code logic is: `if exists` -> `read` -> `process` -> `write result` -> `delete`.
+            *   If Thread A is at `process` (holding no lock), Thread B enters `process_job`. Thread B sees `job_id` in `self.jobs` (because Thread A hasn't deleted it yet). Thread B proceeds to read data. Now two threads are processing the same job.
+            *   *Fix:* The deletion must happen *before* processing, or the check must be atomic with the deletion.
+
+    *   **Revised Logic for `process_job` (Optimized for concurrency):**
+        1. Acquire Lock.
+        2. Check if `job_id` in `self.jobs`.
+        3. If not, return False.
+        4. Retrieve `data` and `del self.jobs[job_id]` (Atomic removal).
+        5. Release Lock.
+        6. Run `processor(data)`.
+        7. Acquire Lock.
+        8. `self.results[job_id] = result`.
+        9. Release Lock.
+        10. Return True.
+
+    *   *Alternative (Simpler, strictly following original structure but locking everything):*
+        1. Acquire Lock.
+        2. Check `if job_id not in self.jobs`.
+        3. Read data.
+        4. **Wait**, if we hold the lock, we block others.
+        5. The prompt asks to fix the race condition. The most robust fix that allows parallel processing (which is usually the point of a queue) is to extract the job atomically.
+
+    *   *However*, looking at the provided code, it seems to be a simple synchronous-like wrapper. Let's look at the specific line flagged: `self.results[job_id] = result`.
+    *   If I just wrap the whole method in a lock, it fixes the race condition but serializes everything.
+    *   If I wrap just the critical sections, it's more efficient.
+
+    Let's go with the **Atomic Pop** strategy. It's the standard way to fix race conditions in queues.
+
+    *Wait, there is a nuance in the original code:*
+    `del self.jobs[job_id]` is at the end.
+    If I move `del` to the beginning (inside the lock), I change the logic slightly (job is removed before processing). Is this allowed?
+    Yes, because the job is "claimed". If the processor crashes, the job is lost (unless we implement retry logic, which isn't asked for). But this prevents double processing.
+
+    *Let's check the constraints:* "Fix the concurrency bug... using proper locking mechanisms."
+    The simplest, most correct interpretation that doesn't require refactoring the control flow too much is to ensure that the check, the read, the write, and the delete are protected.
+
+    **Let's try the simplest valid fix first (Global Lock per method):**
+    It's safer to just lock the critical sections.
+    
+    *Code Structure:*
+    ```python
+    class JobQueue:
+        def __init__(self):
+            self.jobs = {}
+            self.results = {}
+            self.lock = threading.Lock()
+
+        def add_job(self, job_id, data):
+            with self.lock:
+                self.jobs[job_id] = data
+
+        def process_job(self, job_id, processor):
+            with self.lock:
+                if job_id not in self.jobs:
+                    return False
+                data = self.jobs[job_id]
+                del self.jobs[job_id] # Remove immediately to prevent race
+
+            # Process outside lock (assuming processor is thread-safe or we accept serialization)
+            # Actually, if processor is not thread safe, we might need lock here, 
+            # but usually processors operate on data, not shared state.
+            result = processor(data)
+
+            with self.lock:
+                self.results[job_id] = result
+
+            return True
+
+        def get_result(self, job_id):
+            with self.lock:
+                return self.results.get(job_id)
+    ```
+    *Critique of this approach:*
+    1. `add_job` is safe.
+    2. `process_job` removes job atomically. Safe.
+    3. `get_result` is safe.
+    
+    *Is there a risk in `process_job`?*
+    If `processor` raises an exception, the job is deleted and no result is stored. This matches the original behavior (mostly, original deletes at end, so if crash happens during process, it's still in `jobs`? No, original deletes *after* process. So if crash during process, job stays in `jobs`. That's actually a bug in original code—stuck jobs).
+    *Actually*, if the original code crashes during `processor(data)`, the job remains in `self.jobs`. If `process_job` is called again, it will try to process it again. This might be desired (retry) or undesired.
+    However, moving the `del` before processing is generally better for a queue (claiming the job).
+
+    *Let's look at the prompt's specific bug location again:*
+    `self.results[job_id] = result`
+    Why is this a race condition?
+    If Thread A writes result for ID 1.
+    Thread B writes result for ID 1 (if ID 1 was somehow re-queued or if logic is flawed).
+    Or, if `self.jobs` is being modified concurrently without a lock, `self.jobs[job_id]` access might fail or return stale data.
+
+    **The most robust fix:**
+    Use a `threading.Lock` to protect all accesses to `self.jobs` and `self.results`.
+
+    Let's write the solution. I will use a lock to protect the critical sections. I will optimize slightly by not holding the lock during the actual processing (if `processor` is CPU intensive), but I must ensure the job is removed from `self.jobs` before processing starts to prevent double processing.
+
+    **Refined Plan:**
+    1.  Initialize `self.lock = threading.Lock()`.
+    2.  In `add_job`: Lock, write, unlock.
+    3.  In `process_job`:
+        *   Lock.
+        *   Check existence.
+        *   If exists: Read data, Delete from `jobs`.
+        *   Unlock.
+        *   (If not exists: return False).
+        *   Run `processor`.
+        *   Lock.
+        *   Write to `results`.
+        *   Unlock.
+        *   Return True.
+    4.  In `get_result`: Lock, read, unlock.
+
+    *Self-Correction:* The prompt code structure is very simple. Maybe I should stick closer to the original flow?
+    Original: Check -> Read -> Process -> Write Result -> Delete Job.
+    If I keep this flow, I must hold the lock for the whole duration or ensure the read/delete are atomic.
+    If I hold the lock for the whole duration (including `processor`), it's a serial queue.
+    If I release lock during `processor`, I *must* delete the job from `self.jobs` before releasing the lock, otherwise another thread picks it up.
+    
+    Let's check the original code's deletion logic again.
+    `del self.jobs[job_id]` is at the very end.
+    If I follow the original flow strictly:
+    1. Lock.
+    2. Check `job_id` in `jobs`.
+    3. Read `data`.
+    4. Unlock.
+    5. Process.
+    6. Lock.
+    7. Write result.
+    8. Delete from `jobs`.
+    9. Unlock.
+    
+    *Problem with this flow:* Between step 4 and 8, `job_id` is still in `self.jobs`. Another thread can enter `process_job`, see `job_id` exists, read data, and process it. **Double processing.**
+    
+    *Conclusion:* To fix the race condition properly, the job must be removed from `self.jobs` *before* processing begins (or the check must be atomic with the processing start). The standard way is to pop the job.
+
+    **Final Implementation Plan:**
+    1.  Import `threading`.
+    2.  Init with `self.lock = threading.Lock()`.
+    3.  `add_job`: Lock -> write -> Unlock.
+    4.  `process_job`:
+        *   Lock.
+        *   Check if `job_id` in `jobs`.
+        *   If no, return False.
+        *   `data = self.jobs.pop(job_id)` (Atomic read and delete).
+        *   Unlock.
+        *   `result = processor(data)`.
+        *   Lock.
+        *   `self.results[job_id] = result`.
+        *   Unlock.
+        *   Return True.
+    5.  `get_result`: Lock -> get -> Unlock.
+
+    *Wait*, `pop` is atomic in Python dicts? Yes, `dict.pop(key)` returns the value and removes the key atomically. This is perfect.
+
+    *One edge case:* What if `processor` fails? The job is gone. That's acceptable for this scope unless error handling is requested.
+
+    *Alternative interpretation:* Maybe the user just wants the specific line locked?
+    "BUG: Race condition here - multiple threads can write simultaneously"
+    If I just lock that line, `self.jobs` access is still unsafe.
+    I must lock the whole critical section.
+
+    Let's write the code.
+
+```python
+import threading
+
+class JobQueue:
+    def __init__(self):
+        self.jobs = {}
+        self.results = {}
+        # FIX: Add a lock to protect shared state
+        self.lock = threading.Lock()
+
+    def add_job(self, job_id, data):
+        # FIX: Lock access to self.jobs
+        with self.lock:
+            self.jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        # FIX: Lock access to check and remove job atomically
+        with self.lock:
+            if job_id not in self.jobs:
+                return False
+            
+            # Using pop is safer/cleaner than get + del, 
+            # ensuring the job is removed before processing starts.
+            data = self.jobs.pop(job_id)
+        
+        # Process the job outside the lock to allow concurrency
+        # (assuming the processor function doesn't need queue locks)
+        result = processor(data)
+
+        # FIX: Lock access to self.results
+        with self.lock:
+            self.results[job_id] = result
+
+        return True
+
+    def get_result(self, job_id):
+        # FIX: Lock access to self.results
+        with self.lock:
+            return self.results.get(job_id)
+```
+
+    *Reviewing the prompt constraints:* "Write the complete fixed implementation."
+    The logic seems sound. The race condition was caused by multiple threads accessing/modifying dictionaries without synchronization.
+
+    *Double Check:* Is `self.jobs.pop(job_id)` thread safe?
+    Yes, CPython implementation of `dict.pop` is atomic regarding the dictionary structure (it handles the hash table updates under the GIL). However, relying on GIL is technically implementation detail, but `threading.Lock` is the explicit Pythonic way. Even if `pop` wasn't atomic, holding the lock ensures safety.
+
+    *Is there a simpler fix?*
+    Just wrapping the whole `process_job` in a lock?
+    ```python
+    def process_job(self, job_id, processor):
+        with self.lock:
+            if job_id not in self.jobs:
+                return False
+            data = self.jobs[job_id]
+            result = processor(data) # Blocks lock
+            self.results[job_id] = result
+            del self.jobs[job_id]
+            return True
+    ```
+    This is valid and fixes the bug. It is less efficient (serializes processing), but it is a "fix". However, the optimized version (pop outside, write result inside) is better engineering. I will provide the optimized version but ensure it's clear.
+    Actually, looking at the provided code, the `processor` is called *before* the result write.
+    If I use the optimized approach (pop -> process -> write result), I change the order of operations slightly regarding when the job is removed from `jobs`.
+    Original: Job stays in `jobs` while processing.
+    Optimized: Job removed from `jobs` before processing.
+    Does this matter?
+    If `get_result` is called while processing:
+    Original: `results` doesn't have it yet. `get_result` returns None.
+    Optimized: `results` doesn't have it yet. `get_result` returns None.
+    Same behavior.
+    
+    What if `add_job` is called with an ID that is currently being processed?
+    Original: `self.jobs[job_id] = data` overwrites the existing job? Or raises error? Dict assignment overwrites. So it replaces the in-progress job.
+    Optimized: `self.jobs[job_id] = data` overwrites.
+    Same behavior.
+
+    So the optimization is safe.
+
+    **Final Code Structure:**
+    1. Import threading.
+    2. Class definition.
+    3. `__init__` with lock.
+    4. `add_job` with lock.
+    5. `process_job` with lock for queue access, unlock for processing, lock for result storage.
+    6. `get_result` with lock.
+
+    Let's refine the `process_job` logic to be extremely safe.
+    If I pop, I remove it.
+    If I don't pop, I must ensure no one else grabs it.
+    The prompt highlights the write to results.
+    
+    Let's stick to the most readable, correct fix.
+
+```python
+import threading
+
+class JobQueue:
+    def __init__(self):
+        self.jobs = {}
+        self.results = {}
+        # Initialize a lock for thread synchronization
+        self.lock = threading.Lock()
+
+    def add_job(self, job_id, data):
+        # Protect the addition of jobs
+        with self.lock:
+            self.jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        # Protect the check and retrieval of the job
+        with self.lock:
+            if job_id not in self.jobs:
+                return False
+            
+            # Retrieve data and remove job from queue atomically
+            # This prevents another thread from processing the same job
+            data = self.jobs.pop(job_id)
+        
+        # Execute the processor outside the lock to allow parallel execution
+        # (assuming processor is thread-safe regarding its internal state)
+        result = processor(data)
+
+        # Protect the storage of results
+        with self.lock:
+            self.results[job_id] = result
+
+        return True
+
+    def get_result(self, job_id):
+        # Protect the retrieval of results
+        with self.lock:
+            return self.results.get(job_id)
+```
+    Wait, `pop` raises KeyError if key not found, but I checked `if job_id not in self.jobs` right before. So it's safe.
+    However, strictly speaking, between the check and the pop, another thread *could* theoretically pop it if the operations weren't in the same `with` block. But here they are inside the same `with self.lock:` block. So it is safe.
+
+    One distinct detail: The original code returns `False` if job not found. My code does that.
+    The original code returns `True` on success. My code does that.
+    
+    The prompt specifically pointed out: `# BUG: Race condition here - multiple threads can write simultaneously`.
+    My fix addresses this by locking `self.results`. It also fixes the implicit race condition in reading/deleting `self.jobs`.
+
+    One minor thing: `self.jobs.pop(job_id)` is slightly different from `data = self.jobs[job_id]; del self.jobs[job_id]`.
+    If `job_id` is in `jobs`, `pop` returns value and removes.
+    If I used `get` and `del`, I would need two dict lookups. `pop` is one.
+    
+    Let's verify the imports. `import threading` is there.
+
+    **Final check of the generated code:**
+    - `__init__`: creates lock.
+    - `add_job`: locks, writes, unlocks.
+    - `process_job`: locks, checks, pops (removes), unlocks. Processes. Locks, writes result, unlocks.
+    - `get_result`: locks, reads, unlocks.
+
+    This looks solid.
+
+    **Alternative "Minimalist" Fix:**
+    If the user expects minimal changes, they might just want `self.lock` added and wrapping the whole method.
+    But the "Queue" nature suggests performance matters. I will stick to the granular locking (lock for queue access, unlock for processing) as it is the "correct" way to implement a concurrent queue logic, but I will make sure the logic is robust.
+    Actually, to be absolutely safe and simple, wrapping the whole `process_job` in a lock is the *safest* fix against any weirdness, even if it serializes. But usually, these interview questions/code reviews look for the "pop" pattern.
+    However, looking at the code `del self.jobs[job_id]` is at the end.
+    If I move it to the start (inside lock), I change the behavior slightly (job is removed from queue while processing).
+    Is that bad?
+    If `processor` crashes, the job is lost.
+    In the original code, if `processor` crashes, the job *remains* in `self.jobs` (because delete is at the end). This allows retrying `process_job` later (though it might crash again).
+    If I move delete to start, a crashed job is lost.
+    *Decision:* To strictly preserve original semantics (job stays in queue until success), I should keep the delete at the end?
+    But if I keep delete at the end, I have a massive race condition:
+    Thread A: Checks job (exists).
+    Thread B: Checks job (exists).
+    Thread A: Processes.
+    Thread B: Processes (Duplicate work).
+    Thread A: Deletes job.
+    Thread B: Deletes job (KeyError? or just deletes non-existent).
+    Thread A: Writes result.
+    Thread B: Writes result (Overwrites A's result).
+    
+    So, to fix the race condition *correctly*, the job *must* be removed from the queue before processing starts (or the check must cover the processing). Since we can't lock during processing (usually), we must remove it.
+    If the requirement is "preserve retry on crash semantics", we would need a separate `processing` set or lock the processor. But that's over-engineering.
+    The standard fix for a queue is: Claim job (remove from queue) -> Process -> Store result.
+    So moving `del` before processing is the correct architectural fix for a concurrent queue.
+
+    I will proceed with the "Pop then Process" approach.
+
+    **Wait, one detail:**
+    The prompt code:
+    ```python
+    data = self.jobs[job_id]
+    result = processor(data)
+    self.results[job_id] = result
+    del self.jobs[job_id]
+    ```
+    If I change this to:
+    ```python
+    data = self.jobs.pop(job_id) # Inside lock
+    # Process
+    self.results[job_id] = result # Inside lock
+    ```
+    This is the standard fix.
+
+    Let's write out the response.
+
+    **Steps:**
+    1.  Import `threading` (already there, but good to keep).
+    2.  Add `self.lock = threading.Lock()` in `__init__`.
+    3.  Wrap `add_job` dict access in lock.
+    4.  Wrap `process_job` logic:
+        - Lock.
+        - Check and Pop (atomic removal).
+        - Unlock.
+        - Process.
+        - Lock.
+        - Write result.
+        - Unlock.
+    5.  Wrap `get_result` dict access in lock.
+
+    *Self-Correction on `pop` vs `get` + `del`*:
+    If I use `pop`, and the key is missing (which I checked), it works.
+    If I use `get` + `del`, it's two ops.
+    `pop` is better.
+
+    Final check on constraints: "Fix the concurrency bug... using proper locking mechanisms."
+    This implies adding locks.
+
+    Let's produce the code.
+
+```python
+import threading
+
+class JobQueue:
+    def __init__(self):
+        self.jobs = {}
+        self.results = {}
+        # FIX: Create a lock to synchronize access to shared state
+        self.lock = threading.Lock()
+
+    def add_job(self, job_id, data):
+        # FIX: Lock access to self.jobs
+        with self.lock:
+            self.jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        # FIX: Lock access to check and remove the job from the queue
+        with self.lock:
+            if job_id not in self.jobs:
+                return False
+            
+            # Atomically retrieve data and remove job from queue.
+            # This prevents other threads from processing the same job.
+            data = self.jobs.pop(job_id)
+        
+        # Process the job outside the lock to allow other threads 
+        # to add jobs or retrieve results concurrently.
+        result = processor(data)
+
+        # FIX: Lock access to self.results
+        with self.lock:
+            self.results[job_id] = result
+
+        return True
+
+    def get_result(self, job_id):
+        # FIX: Lock access to self.results
+        with self.lock:
+            return self.results.get(job_id)
+```
+    This looks perfect.
+
+    *One small detail:* The original code returns `False` if job not in jobs. My code does that.
+    The original code returns `True` if successful. My code does that.
+    
+    Wait, what if `processor` raises an exception?
+    Original: Job remains in `jobs` (bad, but original behavior). Result not stored.
+    My code: Job removed from `jobs` (claimed). Result not stored.
+    This is acceptable for this fix.
+
+    What if `processor` is None? `TypeError`. Original code would crash there too.
+    
+    The solution is solid.
+
+</reasoning_content>
+
+<content>
+Here is the fixed implementation.
+
+The race condition in the original code occurred because multiple threads could access `self.jobs` and `self.results` simultaneously. Specifically:
+1.  **Check-Then-Act:** Two threads could see a job exists in `self.jobs`, both read the data, and both process it (double processing).
+2.  **Unsafe Writes:** Writing to `self.results` and deleting from `self.jobs` needed to be synchronized to maintain data consistency.
+
+The fix involves using a `threading.Lock` to protect all accesses to the shared dictionaries. Additionally, the job is removed from `self.jobs` (using `pop`) *before* processing begins to ensure it isn't picked up by another thread.
+
+```python
+import threading
+
+class JobQueue:
+    def __init__(self):
+        self.jobs = {}
+        self.results = {}
+        # FIX: Initialize a lock to synchronize access to shared state
+        self.lock = threading.Lock()
+
+    def add_job(self, job_id, data):
+        # FIX: Lock access to self.jobs to prevent race conditions during insertion
+        with self.lock:
+            self.jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        # FIX: Lock access to check existence and remove the job atomically.
+        # This ensures that only one thread can claim and process a specific job.
+        with self.lock:
+            if job_id not in self.jobs:
+                return False
+            
+            # pop() retrieves the value and removes the key in one atomic step.
+            data = self.jobs.pop(job_id)
+        
+        # Process the job OUTSIDE the lock.
+        # This allows other threads to add jobs or check results while this one is running.
+        # (Assuming the processor function itself is thread-safe regarding its inputs)
+        result = processor(data)
+
+        # FIX: Lock access to self.results to safely store the outcome
+        with self.lock:
+            self.results[job_id] = result
+
+        return True
+
+    def get_result(self, job_id):
+        # FIX: Lock access to self.results to ensure consistent reads
+        with self.lock:
+            return self.results.get(job_id)
+```
+</content>

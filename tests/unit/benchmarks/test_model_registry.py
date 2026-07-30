@@ -69,6 +69,7 @@ EXPECTED_IDS = {
     "ornith1-9b-q8",
     "ornith1-35b-q4km",
     "laguna-s-2.1-q2kxl",
+    "laguna-xs-2.1-q4km",
 }
 
 
@@ -83,7 +84,7 @@ class TestRegistryShape:
         for key, spec in REGISTRY.items():
             assert key == spec.id
 
-    def test_all_24_ids_present(self) -> None:
+    def test_all_25_ids_present(self) -> None:
         assert set(REGISTRY) == EXPECTED_IDS
 
     def test_key_models_present(self) -> None:

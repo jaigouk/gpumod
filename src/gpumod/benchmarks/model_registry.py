@@ -364,4 +364,19 @@ REGISTRY: dict[str, ModelSpec] = {
         service_id="laguna-s-2.1-q2kxl",
         sampler=LAGUNA_CODING,
     ),
+    # gpumod-ijec: poolside Laguna XS 2.1 (33B total, 3B active, laguna arch —
+    # needs llama.cpp >= b10087). Q4_K_M, fully GPU-resident on the 24 GB card
+    # (no CPU split, unlike the 118B Laguna S). Reuses LAGUNA_CODING (gpumod-3kf7).
+    # normalizer=None -> suite default (reasoning_content fallback).
+    "laguna-xs-2.1-q4km": ModelSpec(
+        id="laguna-xs-2.1-q4km",
+        name="Laguna XS 2.1 Q4_K_M",
+        architecture="moe-33B-A3B",
+        repo="poolside/Laguna-XS-2.1-GGUF",
+        quant="Q4_K_M",
+        file="Laguna-XS-2.1-Q4_K_M.gguf",
+        port=7119,
+        service_id="laguna-xs-2.1-q4km",
+        sampler=LAGUNA_CODING,
+    ),
 }

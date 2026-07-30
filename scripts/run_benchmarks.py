@@ -185,9 +185,24 @@ def detect_setup() -> dict[str, str]:
 
 
 # --------------------------------------------------------------------------- #
-# Charts (house style: COLORS, dpi 150, value labels)
+# Charts (house style: COLORS, dpi 150, value labels, light reference grid)
+# Readability: every bar carries its value; a faint y-grid lets the eye compare
+# heights; the reused baseline model is tagged "(base)" so the reference is obvious.
 # --------------------------------------------------------------------------- #
-def _set_xticklabels(ax, labels, fontsize=10):
+def _baseline_flags(results) -> list[bool]:
+    """True for models whose verdict marks them the reused baseline."""
+    return [str(r.get("verdict", "")).lstrip().upper().startswith("BASELINE") for r in results]
+
+
+def _labels(results) -> list[str]:
+    """Model labels for axes/legend; the baseline gets a ' (base)' tag."""
+    flags = _baseline_flags(results)
+    return [
+        r["model_name"] + (" (base)" if f else "") for r, f in zip(results, flags, strict=True)
+    ]
+
+
+def _set_xticklabels(ax, labels, fontsize=11):
     """Set x-tick labels, rotating long ones (e.g. model ids) to avoid overlap.
 
     Short labels (domain/level names) stay horizontal; long labels (model ids like
@@ -195,25 +210,55 @@ def _set_xticklabels(ax, labels, fontsize=10):
     """
     if any(len(str(lbl)) > 10 for lbl in labels):
         ax.set_xticklabels(
-            labels, fontsize=fontsize, rotation=20, ha="right", rotation_mode="anchor"
+            labels, fontsize=fontsize, rotation=22, ha="right", rotation_mode="anchor"
         )
     else:
         ax.set_xticklabels(labels, fontsize=fontsize)
 
 
-def _grouped_bar(ax, categories, series_by_model, model_names, ylabel, ylim=None):
-    x = np.arange(len(categories))
-    n = max(len(model_names), 1)
-    width = 0.8 / n
-    for i, (name, vals) in enumerate(zip(model_names, series_by_model, strict=True)):
-        offset = x + i * width - 0.4 + width / 2
-        ax.bar(offset, vals, width, label=name, color=COLORS[i % len(COLORS)])
-    ax.set_xticks(x)
-    _set_xticklabels(ax, categories)
-    ax.set_ylabel(ylabel)
+def _value_labels(ax, bars, fmt="{:.0f}", fontsize=8):
+    """Print each bar's value just above it (skip zero-height bars)."""
+    for b in bars:
+        h = b.get_height()
+        if h > 0:
+            ax.text(
+                b.get_x() + b.get_width() / 2,
+                h,
+                fmt.format(h),
+                ha="center",
+                va="bottom",
+                fontsize=fontsize,
+            )
+
+
+def _finish(ax, ylabel, ylim=None):
+    """Common axis dressing: ylabel, ylim/headroom, faint grid, legend."""
+    ax.set_ylabel(ylabel, fontsize=12)
     if ylim:
         ax.set_ylim(*ylim)
-    ax.legend(fontsize=9)
+    else:
+        ax.margins(y=0.15)
+    ax.yaxis.grid(True, alpha=0.3, linestyle="--")
+    ax.set_axisbelow(True)
+    ax.legend(fontsize=10, loc="best", framealpha=0.9)
+
+
+def _grouped_bar(
+    ax, categories, series_by_model, series_names, ylabel, ylim=None, label_fmt="{:.0f}"
+):
+    x = np.arange(len(categories))
+    n = max(len(series_names), 1)
+    width = 0.8 / n
+    # Shrink value labels as bars get denser so they don't collide.
+    n_bars = len(categories) * n
+    labelfs = 8 if n_bars <= 12 else (6.5 if n_bars <= 24 else 5.5)
+    for i, (name, vals) in enumerate(zip(series_names, series_by_model, strict=True)):
+        offset = x + i * width - 0.4 + width / 2
+        bars = ax.bar(offset, vals, width, label=name, color=COLORS[i % len(COLORS)])
+        _value_labels(ax, bars, label_fmt, labelfs)
+    ax.set_xticks(x)
+    _set_xticklabels(ax, categories)
+    _finish(ax, ylabel, ylim)
 
 
 def _save(fig, path: Path, msg: str) -> None:
@@ -225,78 +270,116 @@ def _save(fig, path: Path, msg: str) -> None:
 
 
 def chart_overall(results, path):
-    names = [r["model_name"] for r in results]
+    labels = _labels(results)
     coding = [(r.get("coding") or {}).get("mean") or 0.0 for r in results]
     aw = [(r.get("agentworld") or {}).get("overall") or 0.0 for r in results]
-    fig, ax = plt.subplots(figsize=(max(7, 1.4 * len(names)), 5))
+    fig, ax = plt.subplots(figsize=(max(8, 1.5 * len(labels)), 5.5))
     _grouped_bar(
-        ax, names, [coding, aw], ["Coding (L1-L5)", "AgentWorldBench"], "Score (0-100)", (0, 100)
+        ax, labels, [coding, aw], ["Coding (L1-L5)", "AgentWorldBench"], "Score (0-100)", (0, 100)
     )
-    ax.set_title("Overall: coding vs world-modeling", fontweight="bold")
+    ax.set_title("Overall: coding vs world-modeling", fontweight="bold", fontsize=14)
     _save(fig, path, "overall")
 
 
 def chart_agentworld_domains(results, path):
-    names = [r["model_name"] for r in results]
+    labels = _labels(results)
     series = [
         [((r.get("agentworld") or {}).get("per_domain") or {}).get(d) or 0.0 for d in DOMAINS]
         for r in results
     ]
-    fig, ax = plt.subplots(figsize=(max(9, 1.6 * len(DOMAINS)), 5))
-    _grouped_bar(ax, [d.upper() for d in DOMAINS], series, names, "Score (0-100)", (0, 100))
-    ax.set_title("AgentWorldBench — per-domain (5-dim rubric mean)", fontweight="bold")
+    fig, ax = plt.subplots(figsize=(max(10, 1.7 * len(DOMAINS)), 5.5))
+    _grouped_bar(ax, [d.upper() for d in DOMAINS], series, labels, "Score (0-100)", (0, 100))
+    ax.set_title(
+        "AgentWorldBench — per-domain (5-dim rubric mean)", fontweight="bold", fontsize=14
+    )
     _save(fig, path, "agentworld_domains")
 
 
 def chart_coding_levels(results, path):
-    names = [r["model_name"] for r in results]
-    series = []
+    """Per-level pass rate as an annotated heatmap (models x difficulty levels).
+
+    A heatmap reads the pass-rate matrix at a glance: rows = models (sorted best
+    mean first), columns = difficulty (L1 easy -> L5 hard), cell color + number =
+    pass rate (greener = better). It shows at once which model holds up as tasks
+    harden, without the clutter of 20 grouped bars.
+    """
+    labels = _labels(results)
+    levels = list(CODING_LEVELS)
+    rows = []
     for r in results:
         c = r.get("coding") or {}
         pl = c.get("per_level") or {}
         it = c.get("iterations") or 1
-        series.append([100.0 * pl.get(lvl, 0) / it for lvl in CODING_LEVELS])
-    fig, ax = plt.subplots(figsize=(8, 5))
-    _grouped_bar(ax, list(CODING_LEVELS), series, names, "Pass rate (%)", (0, 100))
-    ax.set_title("Coding suite — per-level pass rate", fontweight="bold")
+        rows.append([100.0 * pl.get(lvl, 0) / it for lvl in levels])
+    # Sort rows best-mean-first so the leaderboard reads top-to-bottom.
+    order = sorted(range(len(rows)), key=lambda i: np.mean(rows[i]), reverse=True)
+    labels = [labels[i] for i in order]
+    arr = np.array([rows[i] for i in order])
+    fig, ax = plt.subplots(figsize=(8.5, max(3.2, 0.85 * len(labels) + 1.8)))
+    im = ax.imshow(arr, cmap="YlGn", vmin=0, vmax=100, aspect="auto")
+    ax.set_xticks(np.arange(len(levels)))
+    ax.set_xticklabels(levels, fontsize=11)
+    ax.set_yticks(np.arange(len(labels)))
+    ax.set_yticklabels(labels, fontsize=10)
+    ax.set_xlabel("Difficulty level (L1 easy → L5 hard)", fontsize=12)
+    for i in range(arr.shape[0]):
+        for j in range(arr.shape[1]):
+            v = arr[i, j]
+            ax.text(
+                j,
+                i,
+                f"{v:.0f}",
+                ha="center",
+                va="center",
+                fontsize=10,
+                fontweight="bold",
+                color="white" if v > 55 else "black",
+            )
+    ax.set_title("Coding suite — pass rate by difficulty", fontweight="bold", fontsize=14)
+    cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+    cbar.set_label("Pass rate (%)", fontsize=11)
     _save(fig, path, "coding_levels")
 
 
 def chart_agentworld_dimensions(results, path):
-    names = [r["model_name"] for r in results]
+    labels = _labels(results)
     series = [
         [((r.get("agentworld") or {}).get("dimensions") or {}).get(d) or 0.0 for d in DIMENSIONS]
         for r in results
     ]
-    fig, ax = plt.subplots(figsize=(9, 5))
-    _grouped_bar(ax, [d.capitalize() for d in DIMENSIONS], series, names, "Mean (1-5)", (0, 5))
-    ax.set_title("AgentWorldBench — judge dimensions", fontweight="bold")
+    fig, ax = plt.subplots(figsize=(9.5, 5.5))
+    _grouped_bar(
+        ax,
+        [d.capitalize() for d in DIMENSIONS],
+        series,
+        labels,
+        "Mean (1-5)",
+        (0, 5),
+        label_fmt="{:.1f}",
+    )
+    ax.set_title("AgentWorldBench — judge dimensions", fontweight="bold", fontsize=14)
     _save(fig, path, "agentworld_dimensions")
 
 
 def chart_tps(results, path):
-    names = [r["model_name"] for r in results]
+    labels = _labels(results)
     tps = [(r.get("coding") or {}).get("tps") or 0.0 for r in results]
-    fig, ax = plt.subplots(figsize=(max(6, 1.2 * len(names)), 5))
-    bars = ax.bar(
-        np.arange(len(names)),
-        tps,
-        color=[COLORS[i % len(COLORS)] for i in range(len(names))],
-        width=0.6,
-    )
-    ax.set_xticks(np.arange(len(names)))
-    _set_xticklabels(ax, names)
-    ax.set_ylabel("Gen tok/s")
-    ax.set_title("Generation throughput", fontweight="bold")
-    for b, v in zip(bars, tps, strict=True):
-        ax.text(
-            b.get_x() + b.get_width() / 2,
-            b.get_height(),
-            f"{v:.0f}",
-            ha="center",
-            va="bottom",
-            fontsize=9,
-        )
+    # Sort fastest-first (ranking view) but keep each model's color consistent
+    # with the other charts.
+    order = sorted(range(len(tps)), key=lambda i: tps[i], reverse=True)
+    labels = [labels[i] for i in order]
+    tps = [tps[i] for i in order]
+    colors = [COLORS[i % len(COLORS)] for i in order]
+    fig, ax = plt.subplots(figsize=(max(7, 1.3 * len(labels)), 5.5))
+    bars = ax.bar(np.arange(len(labels)), tps, color=colors, width=0.6)
+    ax.set_xticks(np.arange(len(labels)))
+    _set_xticklabels(ax, labels)
+    ax.set_ylabel("Gen tok/s", fontsize=12)
+    ax.set_title("Generation throughput (fastest first)", fontweight="bold", fontsize=14)
+    _value_labels(ax, bars, "{:.0f}", 10)
+    ax.yaxis.grid(True, alpha=0.3, linestyle="--")
+    ax.set_axisbelow(True)
+    ax.margins(y=0.15)
     _save(fig, path, "tps")
 
 
