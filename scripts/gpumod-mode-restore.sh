@@ -3,7 +3,7 @@
 #
 # Tracked in two places (intentionally identical):
 #   1. gpumod repo:  <gpumod-repo>/scripts/gpumod-mode-restore.sh  (canonical source)
-#   2. k3s-setup:    hosts/b550/gpumod/scripts/gpumod-mode-restore.sh
+#   2. k3s-setup:    hosts/<board>/gpumod/scripts/gpumod-mode-restore.sh
 # This copy is what the gpumod-mode-restore.service unit points at via
 # ExecStart, but the gpumod-repo copy is the canonical source. k3s-setup's
 # install-units.sh syncs this file onto the gpumod-repo scripts/ path so
