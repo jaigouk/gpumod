@@ -62,6 +62,10 @@ EXPECTED_MODES: dict[str, dict[str, object]] = {
         ],
         "description": None,  # long folded-scalar, like 'code' mode
     },
+    "igpu-sidecars": {
+        "services": ["gguf-embedding-code-igpu", "bge-reranker-v2-m3"],
+        "description": None,  # long folded-scalar, like 'code' mode
+    },
 }
 
 
@@ -175,6 +179,10 @@ class TestModeVramFit:
         # bundled the 4 sidecars. The 4090 actually sees 0 MB (3 are iGPU/GTT, 1 is
         # CPU); proper accounting is ticket gpumod-paso (P3, after s9lm).
         "voice": 3000,
+        # 'igpu-sidecars' is gguf-embedding-code-igpu (1400) +
+        # bge-reranker-v2-m3 (700) = 2100, all on the iGPU/Vulkan0 — the 4090
+        # sees 0 MB. Retrieval-only mode, no NVIDIA-resident LLM.
+        "igpu-sidecars": 2100,
     }
 
     @pytest.mark.parametrize("mode_id", list(EXPECTED_VRAM.keys()))
