@@ -68,7 +68,7 @@ whisper-cli and llama-tts both enumerate the same two Vulkan devices; **device 0
 
 - **Builds:** whisper.cpp cloned + built with `-DGGML_VULKAN=1` (the
   `vulkan-llama` tree is llama.cpp and ships no STT binary). Build log:
-  `raw/build_whisper.log` (kept off-repo).
+  `raw/build_whisper.log` (kept local; raw stderr is not published).
 - **Device pinning & no-silent-CPU-fallback:** iGPU arms verified three ways —
   the `whisper_backend_init_gpu: using Vulkan0 backend` / `Vulkan0 total size`
   log lines, the `gpu_busy_percent` on the amdgpu DRM node (`card1`) spiking to
@@ -174,7 +174,7 @@ objective **proxy** (1-5), not a human MOS.
   (fails real-time even resident), scores lowest, and leaks its default-speaker
   prompt text into output. OuteTTS-0.3 produces `codes audio size: 0` ->
   `llama_encode() failed` (LM output token format not parsed by this llama-tts;
-  see `raw/outetts_vulkan_fail.log`, kept off-repo); OuteTTS-1.0
+  see `raw/outetts_vulkan_fail.log` (kept local; raw stderr is not published)); OuteTTS-1.0
   has no DAC decoder (Phase-0). **The iGPU has no viable real-time TTS today.**
 
 ## Footprint and 4090-idle proof
