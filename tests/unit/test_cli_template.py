@@ -980,3 +980,115 @@ class TestInstallOwnershipAndShadowing:
         assert result.exit_code == 1, result.output
         assert "would shadow" in result.output
         assert not (own / "pipewire.service").exists()
+
+
+class TestEveryShippedIdIsInstallable:
+    """Guard: no preset or REGISTRY id may be un-installable (gpumod-7jl1).
+
+    install-all is the mandatory acceptance gate for template-touching
+    tickets. An id that cannot become a unit name silently voids that gate.
+    """
+
+    def test_every_preset_id_yields_a_valid_unit_name(self) -> None:
+        from pathlib import Path
+
+        import yaml
+
+        from gpumod.cli_template import _get_unit_name
+
+        presets_dir = Path(__file__).resolve().parents[2] / "presets"
+        ids = [
+            yaml.safe_load(p.read_text())["id"]
+            for p in sorted(presets_dir.rglob("*.yaml"))
+            if yaml.safe_load(p.read_text()) and "id" in yaml.safe_load(p.read_text())
+        ]
+        assert ids, "no presets found — the guard would be vacuous"
+        for preset_id in ids:
+            _get_unit_name(_make_service(id=preset_id, unit_name=None))
+
+    def test_every_registry_id_yields_a_valid_unit_name(self) -> None:
+        from gpumod.benchmarks.model_registry import REGISTRY
+        from gpumod.cli_template import _get_unit_name
+
+        for spec in REGISTRY.values():
+            _get_unit_name(_make_service(id=spec.service_id, unit_name=None))
+
+
+class TestInstallAllResilience:
+    """install-all must report EVERY failure, not abort on the first.
+
+    An acceptance gate that stops at the first bad entry renders no later
+    service and therefore provides zero coverage — the exact latent-preset-bug
+    class it exists to catch.
+    """
+
+    def test_one_bad_service_does_not_stop_the_others(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        good1 = _make_service(id="good-1", unit_name="gpumod-good-1")
+        bad = _make_service(id="bad", unit_name="../../../tmp/evil")
+        good2 = _make_service(id="good-2", unit_name="gpumod-good-2")
+        mock_ctx = _make_mock_context()
+        mock_ctx.registry = MagicMock()
+        mock_ctx.registry.list_all = AsyncMock(return_value=[good1, bad, good2])
+        mock_ctx.template_engine.render_service_unit = MagicMock(return_value="[Unit]\n")
+
+        with tempfile.TemporaryDirectory() as td:
+            install_dir = Path(td)
+            with (
+                patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)),
+                patch("gpumod.cli_template._SYSTEMD_UNIT_DIR", install_dir),
+                patch("gpumod.cli_template._daemon_reload"),
+            ):
+                result = runner.invoke(app, ["template", "install-all", "--yes"])
+
+            # The service AFTER the bad one must still have been written.
+            assert (install_dir / "gpumod-good-1.service").exists()
+            assert (install_dir / "gpumod-good-2.service").exists()
+        assert result.exit_code != 0, "any failure must make install-all exit non-zero"
+        assert "bad" in result.output
+
+    def test_render_failure_is_collected_not_raised(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        good = _make_service(id="good-1", unit_name="gpumod-good-1")
+        boom = _make_service(id="boom", unit_name="gpumod-boom")
+        mock_ctx = _make_mock_context()
+        mock_ctx.registry = MagicMock()
+        mock_ctx.registry.list_all = AsyncMock(return_value=[boom, good])
+
+        def _render(service: object, *a: object, **k: object) -> str:
+            if getattr(service, "id", "") == "boom":
+                raise RuntimeError("missing unit_vars.model_path")
+            return "[Unit]\n"
+
+        mock_ctx.template_engine.render_service_unit = MagicMock(side_effect=_render)
+
+        with tempfile.TemporaryDirectory() as td:
+            install_dir = Path(td)
+            with (
+                patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)),
+                patch("gpumod.cli_template._SYSTEMD_UNIT_DIR", install_dir),
+                patch("gpumod.cli_template._daemon_reload"),
+            ):
+                result = runner.invoke(app, ["template", "install-all", "--yes"])
+
+            assert (install_dir / "gpumod-good-1.service").exists()
+        assert result.exit_code != 0
+        assert "boom" in result.output
+
+    def test_dry_run_reports_bad_name_instead_of_aborting(self) -> None:
+        good = _make_service(id="good-1", unit_name="gpumod-good-1")
+        bad = _make_service(id="bad", unit_name="foo/bar")
+        mock_ctx = _make_mock_context()
+        mock_ctx.registry = MagicMock()
+        mock_ctx.registry.list_all = AsyncMock(return_value=[bad, good])
+
+        with patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)):
+            result = runner.invoke(app, ["template", "install-all"])
+
+        assert "good-1" in result.output
+        assert "bad" in result.output
+        assert result.exit_code != 0
