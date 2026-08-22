@@ -980,3 +980,98 @@ class TestGenerateSuggestionsProfileAware:
         # Should NOT suggest reducing ctx_size since it saves nothing
         ctx_suggestions = [s for s in suggestions if s.suggested_ctx_size is not None]
         assert len(ctx_suggestions) == 0
+
+
+def _make_mtp_service_with_override(vram_mb: int, override: object) -> MagicMock:
+    """MTP service carrying an explicit ``unit_vars.mtp_overhead_mb``."""
+    service = _make_mtp_service(vram_mb=vram_mb)
+    service.extra_config["unit_vars"]["mtp_overhead_mb"] = override
+    return service
+
+
+class TestVRAMCheckMTPOverheadPerService:
+    """gpumod-aqap: the flat 1500 MB MTP figure over-counts small drafters.
+
+    The constant is one heuristic ("draft head + draft KV ~= 1.5 GB") applied to
+    every MTP service, but real drafters vary: llama.cpp reports 992.72 MiB for
+    qwen38-27b-iq3xxs's ``mtp-Qwen3.8-27B-Q4_0.gguf``. On a 16 GB card that 507 MB
+    of phantom overhead is the difference between a start preflight allows and one
+    it refuses — and the only workaround was zeroing the safety margin, i.e.
+    removing a real cushion to compensate for an inflated constant. So the
+    overhead must be overridable PER SERVICE, next to the other driver knobs.
+    """
+
+    async def test_per_service_override_beats_constructor_default(
+        self, mock_vram_tracker: MagicMock
+    ) -> None:
+        # 22000 + 1500 + 512 = 24012 > 23500 free -> the default refuses.
+        # 22000 +  993 + 512 = 23505 ... still over; use 900 to land under.
+        service = _make_mtp_service_with_override(vram_mb=22000, override=900)
+        check = VRAMCheck(vram_tracker=mock_vram_tracker, mtp_overhead_mb=1500)
+        result = await check.check(service)
+
+        # 22000 + 900 + 512 = 23412 <= 23500 -> passes only if the override won
+        assert result.passed is True
+        assert "900 MB MTP overhead" in result.message
+
+    async def test_per_service_override_can_be_stricter_than_default(
+        self, mock_vram_tracker: MagicMock
+    ) -> None:
+        # The override must work in BOTH directions, not just downward.
+        service = _make_mtp_service_with_override(vram_mb=20000, override=3500)
+        check = VRAMCheck(vram_tracker=mock_vram_tracker, mtp_overhead_mb=1500)
+        result = await check.check(service)
+
+        # 20000 + 3500 + 512 = 24012 > 23500 -> refuses despite a lenient default
+        assert result.passed is False
+
+    async def test_absent_override_falls_back_to_constructor_value(
+        self, mock_vram_tracker: MagicMock
+    ) -> None:
+        service = _make_mtp_service(vram_mb=20000)
+        check = VRAMCheck(vram_tracker=mock_vram_tracker, mtp_overhead_mb=1500)
+        result = await check.check(service)
+
+        assert result.passed is True
+        assert "1500 MB MTP overhead" in result.message
+
+    async def test_override_zero_disables_overhead_for_this_service_only(
+        self, mock_vram_tracker: MagicMock
+    ) -> None:
+        service = _make_mtp_service_with_override(vram_mb=22000, override=0)
+        check = VRAMCheck(vram_tracker=mock_vram_tracker, mtp_overhead_mb=1500)
+        result = await check.check(service)
+
+        # 22000 + 0 + 512 = 22512 <= 23500
+        assert result.passed is True
+        assert "mtp" not in result.message.lower()
+
+    @pytest.mark.parametrize("bad", ["1200", 12.5, None, True, -300, [1200]])
+    async def test_invalid_override_falls_back_to_default_never_crashes(
+        self, mock_vram_tracker: MagicMock, bad: object
+    ) -> None:
+        """A malformed preset must not silently weaken (or crash) the check.
+
+        ``unit_vars`` is a free-form ``dict[str, Any]``, so a typo'd override is a
+        string/float/None rather than an int. Falling back to the constructor value
+        is the safe reading: it can only ever be as strict as today's behaviour.
+        Note ``True`` is included deliberately — ``isinstance(True, int)`` is True
+        in Python, and accepting it would mean a 1 MB overhead.
+        """
+        service = _make_mtp_service_with_override(vram_mb=20000, override=bad)
+        check = VRAMCheck(vram_tracker=mock_vram_tracker, mtp_overhead_mb=1500)
+        result = await check.check(service)
+
+        assert result.passed is True
+        assert "1500 MB MTP overhead" in result.message
+
+    async def test_override_ignored_when_service_is_not_mtp(
+        self, mock_service: MagicMock, mock_vram_tracker: MagicMock
+    ) -> None:
+        """The override tunes the overhead; it must not CREATE one."""
+        mock_service.extra_config["unit_vars"]["mtp_overhead_mb"] = 2000
+        check = VRAMCheck(vram_tracker=mock_vram_tracker, mtp_overhead_mb=1500)
+        result = await check.check(mock_service)
+
+        assert result.passed is True
+        assert "mtp" not in result.message.lower()

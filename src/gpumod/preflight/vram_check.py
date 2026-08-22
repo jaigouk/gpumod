@@ -388,6 +388,14 @@ class VRAMCheck:
         ``_uses_mtp``). Configurable via the
         ``mtp_overhead_mb`` constructor arg; pass 0 to disable entirely.
 
+        A service may override the amount with
+        ``unit_vars.mtp_overhead_mb`` (gpumod-aqap) — real drafters are not
+        all ~1.5 GB, and over-counting a small one costs the same headroom
+        as a real allocation would. The constructor value 0 stays a global
+        kill-switch and is checked FIRST, so disabling MTP accounting cannot
+        be re-enabled by a preset. The override tunes an existing overhead;
+        it must never create one.
+
         However, if the preset's vram_mb already accounts for the drafter,
         we return 0 to avoid double-counting. That is the case when
         model_path contains "MTP" (MTP checkpoint) or extra_args declares a
@@ -413,15 +421,47 @@ class VRAMCheck:
         if not isinstance(extra_args, str):
             return 0
         if not _uses_mtp(extra_args):
+            # The override tunes an existing overhead; it must never create one.
             return 0
+        return self._resolve_mtp_overhead_mb(service, unit_vars)
 
-        # vram_mb already covers the draft model when the model itself is an
-        # MTP checkpoint (path contains "MTP", e.g. Qwen3.6-27B-MTP) or a
-        # separate draft file is declared via -md / --model-draft (e.g.
-        # Qwen3.8-27B, the Gemma 4 QAT+MTP presets). Adding the overhead
-        # again would double-count. gpumod-q545.1: an embedded MTP head is
-        # covered only by an explicit, strictly-boolean opt-in
-        # (mtp_vram_included is True); strings/ints stay charged.
+    def _resolve_mtp_overhead_mb(self, service: Service, unit_vars: dict[str, Any]) -> int:
+        """Resolve the effective MTP overhead for one service.
+
+        ``unit_vars`` is a free-form ``dict[str, Any]``, so a typo'd override
+        arrives as a string, float or None. Any malformed value falls back to the
+        configured default, which can only ever be as strict as current behaviour
+        — the alternative (treating garbage as 0) would silently weaken a
+        safeguard. ``bool`` is rejected explicitly: ``isinstance(True, int)`` is
+        True in Python, so ``mtp_overhead_mb: true`` would otherwise mean 1 MB.
+        """
+        raw = unit_vars.get("mtp_overhead_mb")
+        if raw is None:
+            return self._default_mtp_overhead_mb(unit_vars)
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+            logger.warning(
+                "Service %s: ignoring invalid unit_vars.mtp_overhead_mb=%r "
+                "(want a non-negative int); using the default",
+                getattr(service, "id", "<unknown>"),
+                raw,
+            )
+            return self._default_mtp_overhead_mb(unit_vars)
+        # int() rather than a bare `return raw`: unit_vars is dict[str, Any], so mypy
+        # --strict sees Any here even after the isinstance guard above.
+        return int(raw)
+
+    def _default_mtp_overhead_mb(self, unit_vars: dict[str, Any]) -> int:
+        """Default MTP overhead when no valid per-service override is set.
+
+        vram_mb already covers the draft model when the model itself is an
+        MTP checkpoint (path contains "MTP", e.g. Qwen3.6-27B-MTP) or a
+        separate draft file is declared via -md / --model-draft (e.g.
+        Qwen3.8-27B, the Gemma 4 QAT+MTP presets). Adding the overhead
+        again would double-count. gpumod-q545.1: an embedded MTP head is
+        covered only by an explicit, strictly-boolean opt-in
+        (mtp_vram_included is True); strings/ints stay charged.
+        """
+        extra_args = unit_vars.get("extra_args", "")
         model_path = unit_vars.get("model_path", "")
         vram_already_includes_mtp = (
             unit_vars.get("mtp_vram_included") is True

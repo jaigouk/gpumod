@@ -82,6 +82,8 @@ EXPECTED_IDS = {
     "qwen38-27b-pi-q4xl-mtp-nb",
     "qwen4-35b-a3b-iq4xs",
     "qwen4-35b-a3b-iq4xs-nothink",
+    # gpumod-w9of bench arm
+    "qwen38-27b-iq3xxs",
 }
 
 

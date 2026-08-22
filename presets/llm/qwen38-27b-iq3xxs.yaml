@@ -1,0 +1,167 @@
+# 2026-08-20 (gpumod-w9of): Qwen3.8-27B — Unsloth Dynamic UD-IQ3_XXS (~3-bit) with the
+# in-repo MTP drafter, on the 16 GiB dGPU benchmark host (RTX 4060 Ti, 16380 MiB total /
+# 15947 MiB usable). Built for the Qwen3.8-27B vs gemma4-12b-qat-mtp-q4 bake-off
+# (docs/benchmarks/20260820_qwen38_27b_vs_gemma4_12b_qat/).
+#
+# ============================ REVISED 2026-08-21 AFTER A REAL LOAD ============================
+# The first smoke run (ctx 24576, vision on, `--n-gpu-layers -1`) produced 2.07 t/s, 37.4 s
+# TTFT and 0/100 on every coding level. NOTHING about Qwen3.8 was measured: llama.cpp b9784
+# redefined `-ngl` to "an exact number, 'auto', or 'all' (default: auto)", so the `-1` this
+# preset passed read as AUTO, the `-fit` auto-fitter chose the layer count, and most of a 27B
+# model sat on CPU — 7987 MiB of a 15947 MiB card in use, announced by nothing louder than a
+# "common_init_result: fitting params to device memory ..." log line. See gpumod-cq3p; the
+# translation now lives in llamacpp.service.j2 (`-1` -> 999), which is why `n_gpu_layers: -1`
+# below is still correct and still means "everything".
+# Three flags below exist because of that run: `--fit off` (never silently degrade again —
+# fail loudly instead), `--cache-ram 0` and `--ctx-checkpoints 0` (that run burned repeated
+# 150-800 MiB context-checkpoint save/restore cycles on unrelated benchmark prompts, plus an
+# 8192 MiB host-RAM prompt-cache budget, for zero benefit on a RAM-tight host).
+#
+# Architecture (config.json + GGUF header): DENSE 27B, GGUF `general.architecture=qwen35`,
+# `general.name=Qwen3.8-27B`, GGUF v3, 866 tensors. 64 body layers with
+# `full_attention_interval=4` -> 16 full-attention layers + 48 linear/SSM layers
+# (hybrid-linear). Native context 262144 (`qwen35.context_length`).
+# NOTE: the header reads `qwen35.block_count=65`, not 64. That is not a contradiction —
+# 64 body layers + 1 MTP block (`qwen35.nextn_predict_layers=1`). Use 64 for every
+# attention/KV derivation below; only the drafter cares about the 65th.
+# CONFIRMED LOADABLE: b9784 (8be759e6f) carries the `qwen35` arch string and loaded this
+# GGUF in 51 s with the MTP drafter active (draft acceptance 0.64, mean accept length 2.26).
+#
+# VISION IS DELIBERATELY OFF. `--mmproj` + `--image-max-tokens` were REMOVED on 2026-08-21.
+# mmproj-BF16 costs 1161 MiB (llama.cpp's own worst-case estimate) and NEITHER benchmark
+# suite sends an image — the coding suite (L1-L5) and AgentWorldBench are both text-only. So
+# vision bought 1161 MiB of nothing while capping context below what AgentWorld needs. Do not
+# re-add it without redoing the budget below; the guard test asserts it stays out.
+#
+# context_size: 49152 — chosen from MEASURED prompt sizes, not preference. At ctx 24576 two
+# of seven AgentWorld domains were rejected outright by the server:
+#   mcp  request 44517 tokens  |  swe  request 41938 tokens
+# AgentWorldBench also asks for up to `--gen-max-tokens 2048` of output, and llama.cpp's
+# `--context-shift` defaults to DISABLED, so the real requirement is prompt + generation:
+#   mcp 44517 + 2048 = 46565   swe 41938 + 2048 = 43986   -> 49152 covers both.
+# 45056 would NOT: it clears mcp's prompt but leaves only 539 tokens to answer in.
+# The ~81K web/os prompts remain permanently out of scope for a 27B on this card — that is a
+# context limit, not a capability limit, and the report must say so.
+#
+# kv_cache_per_1k: 64 — derived, at f16:
+#   16 full-attention layers x 2 (K+V) x 4 kv_heads x 256 head_dim = 32768 elements
+#   = 64 KiB per token = 64 MiB per 1k tokens. The 48 linear/SSM layers carry a small
+#   fixed recurrent state instead of a growing KV cache, which is why a 27B dense model
+#   is affordable here at all.
+#
+# vram_mb: 14350 — PROJECTED. Re-measure with
+#   `nvidia-smi --query-gpu=memory.used --format=csv`
+# after the first successful FULL-OFFLOAD load and correct this value. Projection:
+#   weights (10,934,860,704 B)                       10428 MiB
+#   KV, 49152 ctx @ 64 MiB/1k, f16                    3072 MiB
+#   linear/SSM recurrent state (48 layers, 1 slot)     150 MiB
+#   compute / graph buffers (estimate)                ~700 MiB
+#                                                    ---------
+#   non-MTP footprint                                 14350
+#   + MTP drafter (1,369,590,656 B on disk)            993 MiB  <- declared separately, below
+#   =============================================== real total  15343 MiB of 15947
+# The KV and SSM rows are DERIVED from the GGUF header, not guessed (verified 2026-08-21):
+#   KV  = 16 full-attn layers x 2 (K+V) x head_count_kv 4 x key_length 256 x 2 B (f16)
+#       = 65536 B/token = 64 MiB per 1k tokens -> 3072 MiB at ctx 49152.
+#   SSM = 48 layers x [ n_head 48 x head_dim 128 x ssm.state_size 128           (ssm state)
+#                     + (ssm.inner_size 6144 + 2 x ssm.group_count 16 x 128)
+#                       x (ssm.conv_kernel 4 - 1)                              (conv state)
+#                     ] x 4 B (f32) x 1 slot = 150 MiB.  (n_head = ssm.time_step_rank 48;
+#       head_dim = ssm.inner_size 6144 / 48 = 128.)
+# Only the ~700 MiB compute/graph row is still an estimate. It is therefore the one number a
+# load can invalidate, and physical spare is 337 MiB — so if this OOMs, that row is why, and
+# the fix is ctx 45056 (KV 2816, spare 593), accepting that mcp loses its answer budget.
+#
+# mtp_overhead_mb: 993 — gpumod-aqap. VRAMCheck adds a flat DEFAULT_MTP_OVERHEAD_MB (1500)
+# to any service whose extra_args contain `--spec-type draft-mtp`. This drafter is not 1.5 GB:
+# llama.cpp reports "[spec] estimated memory usage of draft model is 992.72 MiB" at load. That
+# 507 MiB of phantom overhead is the difference between a start preflight allows and one it
+# refuses on a 16 GB card. Overriding it here keeps the declaration HONEST instead of the old
+# workaround of zeroing GPUMOD_VRAM_SAFETY_MARGIN_MB — i.e. deleting a real cushion to pay for
+# an inflated constant. Preflight therefore resolves to
+#   14350 + 993 (measured MTP) + 256 (margin) = 15599 <= 15680 free
+# NOTE this needs GPUMOD_VRAM_SAFETY_MARGIN_MB=256; at the default 512 it is 15855 and REFUSES.
+# Do NOT "fix" a preflight failure by setting preflight_required: false or by understating
+# vram_mb. (Nothing VALIDATES that pairing: `preflight_required` defaults to False and no
+# vram_mb-dependent check exists anywhere — the ">= 10000 MB means turn it on" rule is a
+# convention documented at src/gpumod/models.py:259. Keeping it true is on the preset author.)
+#
+# MINIMAL RECIPE, on purpose. Unsloth's Qwen3.8 recipe is sampler-only: there is NO
+# --flash-attn, NO --cache-type-k/v, NO --parallel 2+, NO --cont-batching here. On
+# 2026-07-17 exactly that combination (forced FA on + q8 KV + --parallel) collapsed
+# Gemma 12B decode to ~4 t/s on the eGPU host — see .claude/CLAUDE.md "Gemma 4 QAT".
+# `flash_attn` is left UNSET so llama.cpp uses its own `auto`. KV stays f16 (the 3072
+# MiB above assumes f16; q8_0 would halve it but is not in the recipe).
+# `no_pinned` is left UNSET, so the template's GGML_CUDA_NO_PINNED=1 default applies —
+# correct for this dGPU workstation (anti-freeze, gpumod-56md). laguna's
+# `no_pinned: false` is eGPU-specific; do not copy it here.
+# `mmap_overhead_factor` is left UNSET (CUDA default 0.9): this model is fully offloaded,
+# unlike laguna's permanent CPU_Mapped expert split.
+#
+# `--parallel 1` is LOAD-BEARING — do not delete it as redundant. `--help` on the pinned
+# b9784 reports `-np, --parallel N   number of server slots (default: -1, -1 = auto)`, so
+# the default is AUTO-SELECTED, not 1. Two things scale with the slot count on this model:
+#   * the recurrent state of the 48 linear/SSM layers is allocated PER SLOT — 150 MiB at one
+#     slot, 299 MiB at two (see the derivation above). Spending +149 MiB of a 337 MiB spare
+#     on a second slot this benchmark never uses is how the VRAM projection gets blown.
+#   * `--ctx-size` is the TOTAL KV budget shared across slots, so >1 slot silently shrinks
+#     the per-request context below the 49152 that the mcp/swe prompts need.
+# Pinning it to 1 also keeps the contrast with the Gemma pod's `--parallel 2
+# --cont-batching` explicit. tests/unit/test_preset_qwen38.py asserts it stays.
+#
+# `--spec-draft-ngl 999` is required BECAUSE of `--fit off`: the drafter's own layer count
+# (`--spec-draft-ngl`) also defaults to `auto`, and with the fitter disabled there is nothing
+# left to resolve "auto" generously. Pin it or risk drafting on CPU, which would erase MTP's
+# entire benefit while still costing its VRAM.
+#
+# llamacpp_bin is pinned to $HOME/bin/llama.cpp/build/bin/llama-server
+# (`--version` -> `version: 9784 (8be759e6f)`, built 2026-06-24), which is CUDA-enabled
+# and carries the `qwen35` arch string. NOTE: the laguna presets point llamacpp_bin at a
+# DIFFERENT, "-latest"-suffixed build tree under $HOME/bin/ that does NOT exist on this
+# host — do not copy the laguna binary path. (That stale tree name is deliberately not
+# spelled out here: the guard test in tests/unit/test_preset_qwen38.py asserts it appears
+# nowhere in this file, comments included, so it can never be copy-pasted into a value.)
+#
+# VERIFIED against primary sources 2026-08-21 (unsloth.ai/docs/models/qwen3.8 and the
+# unsloth/Qwen3.8-27B-GGUF model card). Both give the SAME thinking-mode sampler and both
+# show a sampler-ONLY run command with no --flash-attn, no --cache-type-k/v, no --parallel
+# and no --ctx-size:
+#     --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
+#   plus presence_penalty 0.0 and repetition_penalty 1.0, which are llama.cpp defaults and
+#   are therefore deliberately NOT passed. The card warns that a HIGHER presence_penalty
+#   "may occasionally result in language mixing and slight performance decrease", so 0.0
+#   is not merely the default here, it is the documented choice.
+#   (Non-thinking mode would be temp 0.7 / top_p 0.80 / presence_penalty 1.5 — NOT used.)
+# UD-IQ3_XXS is listed on the card at 10.9 GB, matching the local file, and needs no
+# special llama.cpp branch (only the UD-IQ1_* quants require Unsloth's IQ1 branch).
+#
+# Sampler values in extra_args are the model card's THINKING-mode settings
+# (temp 1.0 / top_p 0.95 / top_k 20 / min_p 0.0) for manual use; the benchmark runner
+# overrides them per request (registry entry uses THINKING_CODING, temp 0.6, for
+# cross-benchmark comparability with every prior Qwen arm).
+
+id: qwen38-27b-iq3xxs
+name: Qwen3.8-27B UD-IQ3_XXS + MTP (48K ctx, no vision)
+driver: llamacpp
+port: 7129
+vram_mb: 14350
+context_size: 49152
+kv_cache_per_1k: 64
+model_id: unsloth/Qwen3.8-27B-GGUF
+model_path: $HOME/bin/models/qwen38-27b/Qwen3.8-27B-UD-IQ3_XXS.gguf
+health_endpoint: /health
+startup_timeout: 240
+supports_sleep: false
+sleep_mode: none
+preflight_required: true
+unit_vars:
+  model_path: $HOME/bin/models/qwen38-27b/Qwen3.8-27B-UD-IQ3_XXS.gguf
+  context_size: 49152
+  # -1 still means "offload everything"; llamacpp.service.j2 translates it to 999 so
+  # b9784's auto-fitter never sees a value it would read as `auto` (gpumod-cq3p).
+  n_gpu_layers: -1
+  jinja: true
+  # gpumod-aqap: the real drafter is 993 MiB, not the flat 1500 VRAMCheck would assume.
+  mtp_overhead_mb: 993
+  llamacpp_bin: $HOME/bin/llama.cpp/build/bin/llama-server
+  extra_args: "--fit off --parallel 1 --cache-ram 0 --ctx-checkpoints 0 --model-draft $HOME/bin/models/qwen38-27b/MTP/mtp-Qwen3.8-27B-Q4_0.gguf --spec-type draft-mtp --spec-draft-n-max 2 --spec-draft-ngl 999 --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0"
