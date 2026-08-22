@@ -65,6 +65,37 @@ The detailed AI-agent guidance lives in [`.claude/CLAUDE.md`](.claude/CLAUDE.md)
 Read that first — it contains the full architecture, conventions, testing
 matrix, long-benchmark protocol, and stability rules.
 
+## How Work Gets Done (gated workflow)
+
+Work moves through four stages, each backed by a beads ticket:
+`/design-ticket` → `/groom` → `/launch-team` → `/review` + resolve.
+
+What makes it more than a naming convention: a ticket's acceptance criteria are
+written as **runnable gates**. Done means the ledger is full, with evidence — not
+that the work feels finished. Enforcement is layered, and only the first layer is
+harness-specific: on this machine a `Stop` hook refuses to end a turn while a ledger
+holds an unchecked box or `EVIDENCE: pending`, and underneath that, always, the
+reviewer re-executes the worker's own checks rather than reading its report.
+
+- **The map, harness-neutral** — [`docs/workflow.md`](docs/workflow.md): the
+  pipeline, the gate ladder, the roles, the ledger, the follow-up classes, where each
+  authority lives, and the known ceilings. It is a map with links out and does not
+  restate its authorities, so when it disagrees with one of them the authority wins.
+- **The machine-readable contract** — [`.agents/gate-conventions.md`](.agents/gate-conventions.md):
+  exact parsing rules, the measured authoring traps, the canonical `QG1`-`QG6` block,
+  and the ledger lifecycle. Tracked and harness-neutral, so every agent and every
+  clone gets it. **Read this before writing or flipping a gate.** It is authoritative
+  where it and the docs disagree.
+- **Command definitions** — under whichever agent harness you run (`.claude/commands/`
+  here); gitignored, so they are not in the search index and not reviewable in a diff.
+- **Searchable** — indexed locally under `qmd://gpumod/docs/workflow.md`;
+  `qmd query "<question>"` finds it. The index is machine-local, so re-run
+  `qmd update && qmd embed` after any change under `docs/`.
+
+Two rules that catch most mistakes: never flip a checkbox by hand (the checker does
+it, and writes the evidence), and archive the ledger to `.gates-archive/` on close —
+a leftover gate file blocks every later turn in the same directory.
+
 ## Build & Test
 
 ```bash
