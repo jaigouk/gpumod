@@ -91,9 +91,15 @@ Five-dimensional reference-grounded judge, 0-100 per domain.
 - **L4/L5 were truncated, not wrong (gpumod-dkvl).** Both ran out of budget inside the
   reasoning block — 71258 and 65701 chars of reasoning, both ending mid-sentence, with
   `content` EMPTY — and were published as ordinary zeros. The client never reads
-  `finish_reason`, so a truncated generation is indistinguishable from a bad answer. The
-  request also asked for `max_tokens=32768` against a server at `n_ctx=24576`, i.e. a
-  budget larger than the entire context window.
+  `finish_reason`, so a truncated generation is indistinguishable from a bad answer.
+  The cap that bit was the REQUESTED budget, not the context window: `run_bench.sh`
+  sets `MAXTOK=${MAXTOK:-16384}` and passes it as `--max-tokens`, and L4/L5 ran
+  451 s and 442 s at the arm's 37.2 t/s mean — about 16.8k and 16.4k tokens, i.e.
+  the 16384 cap. The ctx-24576 wall would have needed >51 t/s on those two slowest
+  generations. So the model consumed its ENTIRE generation budget thinking and never
+  reached an answer. (Separately latent, not this run's cause: `ModelSpec.max_tokens`
+  defaults to 32768, so invoking the runner directly rather than through
+  `run_bench.sh` would request more than a 24576-token window can hold.)
 - **THIS IS A SMOKE RUN, NOT A RESULT.** 1 iteration and 1 AgentWorld sample per domain (the real run uses --iterations 3 --sample 4). Confidence intervals are meaningless at n=1; a single unlucky generation moves a level from 25 points to 0. Do not cite any number here as a finding.
 - **CONFIG MISMATCH (gpumod-kdz5): the Qwen arm did NOT run the preset it is supposed to test.** `gpumod template install` writes the unit file but never ran `systemctl --user daemon-reload`, so systemd executed its cached copy. The revised preset (ctx 49152, vision removed, --n-gpu-layers 999, --fit off) was on disk and verified, but this run loaded mmproj and started at n_ctx 24576 — confirmed in the journal ('loaded multimodal model', 'new slot, n_ctx = 24576'). Every Qwen number below therefore describes a SUPERSEDED configuration.
 - Consequence of that mismatch: the four AgentWorld domains that failed (mcp 44517, swe 41938, web 76987, os 80492 tokens) hit a 24576-token context limit that the revised preset already raises to 49152 — which covers mcp and swe. Only web/os are genuinely out of reach for a 27B on this card.
