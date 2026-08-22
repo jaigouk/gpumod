@@ -270,6 +270,54 @@ class TestTemplateInstall:
             assert unit_file.exists()
             assert unit_file.read_text() == rendered
 
+    def test_template_install_runs_daemon_reload(self) -> None:
+        """gpumod-kdz5: writing the file is not installing it.
+
+        systemd executes its CACHED copy of a unit until `systemctl --user daemon-reload`
+        runs, and nothing warns. Measured cost 2026-08-22: a preset revision (ctx
+        24576->49152, vision removed, -ngl -1 -> 999) was installed and verified correct on
+        disk, then the benchmark the next morning still loaded mmproj at n_ctx 24576 — a
+        ~30 minute run plus a cluster-mutation window spent measuring the OLD config.
+        install-all already reloads; the single-service path silently did not.
+        """
+        import tempfile
+        from pathlib import Path
+
+        svc = _make_service(id="svc-1", unit_name="gpumod-svc-1")
+        mock_ctx = _make_mock_context()
+        mock_ctx.db.get_service = AsyncMock(return_value=svc)
+        rendered = "[Unit]\nDescription=svc-1\n"
+        mock_ctx.template_engine.render_service_unit = MagicMock(return_value=rendered)
+
+        with tempfile.TemporaryDirectory() as td:
+            with (
+                patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)),
+                patch("gpumod.cli_template._SYSTEMD_UNIT_DIR", Path(td)),
+                patch("gpumod.cli_template._daemon_reload") as mock_reload,
+            ):
+                result = runner.invoke(app, ["template", "install", "svc-1", "--yes"])
+
+            assert result.exit_code == 0
+            mock_reload.assert_called_once()
+
+    def test_template_install_without_yes_does_not_daemon_reload(self) -> None:
+        """A preview must not touch the user manager — nothing was written to pick up."""
+        svc = _make_service(id="svc-1", unit_name="gpumod-svc-1")
+        mock_ctx = _make_mock_context()
+        mock_ctx.db.get_service = AsyncMock(return_value=svc)
+        mock_ctx.template_engine.render_service_unit = MagicMock(
+            return_value="[Unit]\nDescription=svc-1\n"
+        )
+
+        with (
+            patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)),
+            patch("gpumod.cli_template._daemon_reload") as mock_reload,
+        ):
+            result = runner.invoke(app, ["template", "install", "svc-1"])
+
+        assert result.exit_code == 0
+        mock_reload.assert_not_called()
+
     def test_template_install_requires_confirmation(self) -> None:
         svc = _make_service(id="svc-1", unit_name="gpumod-svc-1")
         mock_ctx = _make_mock_context()

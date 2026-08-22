@@ -312,6 +312,12 @@ def install_template(
                     _console.print(
                         f"[green]Installed unit file: [bold]{target_path}[/bold][/green]"
                     )
+                # gpumod-kdz5: writing the file is NOT installing it. systemd keeps
+                # executing its cached copy until daemon-reload runs, and says nothing —
+                # so without this the command reports success while the change has no
+                # effect. `install-all` has always reloaded; this path silently did not,
+                # which cost a benchmark run measuring a superseded config on 2026-08-22.
+                _daemon_reload()
 
     run_async(_cmd())
 
