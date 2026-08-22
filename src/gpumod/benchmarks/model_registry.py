@@ -490,4 +490,24 @@ REGISTRY: dict[str, ModelSpec] = {
         service_id="qwen4-35b-a3b-iq4xs-nothink",
         sampler=NON_THINKING,
     ),
+    # gpumod-w9of: Qwen3.8-27B UD-IQ3_XXS (~3-bit) + in-repo mmproj-BF16 vision head
+    # + MTP drafter, on the 16 GB dGPU host. Hybrid attention (64 layers,
+    # full_attention_interval=4 -> 16 full-attention + 48 linear/SSM), llama.cpp arch
+    # string `qwen35`. Benchmarked against the resident gemma4-12b-qat-mtp-q4 k3s pod.
+    # sampler=THINKING_CODING (temp 0.6) NOT the card's thinking sampler (temp 1.0):
+    # every prior Qwen arm was benchmarked with THINKING_CODING, and cross-benchmark
+    # comparability wins here. The preset's server-side flags keep the card values;
+    # the runner's per-request sampler overrides them.
+    # normalizer=None -> suite default (CodeAnswerNormalizer, reasoning_content fallback).
+    "qwen38-27b-iq3xxs": ModelSpec(
+        id="qwen38-27b-iq3xxs",
+        name="Qwen3.8-27B UD-IQ3_XXS + MTP + vision",
+        architecture="dense-27B-hybrid-linear+mtp",
+        repo="unsloth/Qwen3.8-27B-GGUF",
+        quant="UD-IQ3_XXS",
+        file="Qwen3.8-27B-UD-IQ3_XXS.gguf",
+        port=7129,
+        service_id="qwen38-27b-iq3xxs",
+        sampler=THINKING_CODING,
+    ),
 }

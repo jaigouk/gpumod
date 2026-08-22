@@ -725,9 +725,20 @@ class TestRenderLlamacppUnit:
         )
         assert "--ctx-size 4096" in result
 
-    def test_gpu_layers_default(
+    def test_gpu_layers_default_never_emits_minus_one(
         self, llamacpp_service: Service, default_settings: dict[str, str]
     ) -> None:
+        """gpumod-cq3p: ``-1`` no longer means "offload everything".
+
+        llama.cpp b9784 redefined the flag to "either an exact number, 'auto', or
+        'all' (default: auto)". ``-1`` now reads as *auto*, which hands the layer
+        count to the ``-fit`` auto-fitter — measured on the benchmark host, that
+        left a 27B model mostly on CPU (7987 MiB of a 15947 MiB card, 2.07 t/s,
+        37 s TTFT) with no warning beyond one "fitting params to device memory"
+        log line. A large explicit integer is used rather than the literal
+        ``all`` because every llama.cpp version parses an integer, while ``all``
+        is new-only — so this keeps older builds working too.
+        """
         from gpumod.templates.engine import TemplateEngine
 
         engine = TemplateEngine()
@@ -735,7 +746,39 @@ class TestRenderLlamacppUnit:
         result = engine.render_service_unit(
             llamacpp_service, default_settings, unit_vars=unit_vars
         )
-        assert "--n-gpu-layers -1" in result
+        assert "--n-gpu-layers -1" not in result
+        assert "--n-gpu-layers 999" in result
+
+    def test_gpu_layers_explicit_minus_one_is_translated(
+        self, llamacpp_service: Service, default_settings: dict[str, str]
+    ) -> None:
+        """~55 presets say ``n_gpu_layers: -1`` meaning "all"; honour that intent.
+
+        Translating in the template repairs every one of them without editing 55
+        files, and preserves exactly what ``-1`` used to do.
+        """
+        from gpumod.templates.engine import TemplateEngine
+
+        engine = TemplateEngine()
+        unit_vars: dict[str, Any] = {"model_path": "/models/code.gguf", "n_gpu_layers": -1}
+        result = engine.render_service_unit(
+            llamacpp_service, default_settings, unit_vars=unit_vars
+        )
+        assert "--n-gpu-layers -1" not in result
+        assert "--n-gpu-layers 999" in result
+
+    def test_gpu_layers_explicit_partial_offload_is_preserved(
+        self, llamacpp_service: Service, default_settings: dict[str, str]
+    ) -> None:
+        """A deliberate partial offload (e.g. qwen3-coder-next's 45) must survive."""
+        from gpumod.templates.engine import TemplateEngine
+
+        engine = TemplateEngine()
+        unit_vars: dict[str, Any] = {"model_path": "/models/code.gguf", "n_gpu_layers": 45}
+        result = engine.render_service_unit(
+            llamacpp_service, default_settings, unit_vars=unit_vars
+        )
+        assert "--n-gpu-layers 45" in result
 
     def test_ggml_cuda_no_pinned_default_on(
         self, llamacpp_service: Service, default_settings: dict[str, str]
