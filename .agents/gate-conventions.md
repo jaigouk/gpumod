@@ -61,7 +61,7 @@ Scope: <one line: what this ticket delivers>
 Five to twelve gates per ticket. Two means the ticket is under-specified; twenty
 means it should have been two tickets.
 
-## Seven traps, all measured on this host
+## Eight traps, all measured on this host
 
 1. **Every gate needs an `EVIDENCE:` line, even a manual one.** `gate-check` only
    writes evidence into an *existing* EVIDENCE line. A `- [x]` gate with no
@@ -95,6 +95,16 @@ means it should have been two tickets.
    releases with a warning and lets an unfinished turn end. Counter state lives in
    `.unlazy-hook-state.json`; any edit to a gate file resets it. Never plan to ride
    it out — use ABANDON.
+
+8. **Never build a gate file from `bd show` output — use `bd show --json`.** Measured
+   2026-08-22 on gpumod-p5lb: `bd show` renders the `design` field indented by two
+   spaces and hard-wraps it at ~78 columns, which breaks a gate file two ways at
+   once. The indent puts every checkbox off column 0, so the parser sees **no gates
+   found** (trap 1's sibling), and the wrap splits `CHECK:` commands mid-line, so
+   even a re-indented copy would run a truncated command. The raw field is intact —
+   `bd show <id> --json` returned all 6030 characters unwrapped, and the extracted
+   block parsed as 11 gates. `/launch-team` must materialise `gates/<ticket-id>.md`
+   from the JSON field, never from the rendered view.
 
 ## Running the checker
 
