@@ -425,6 +425,63 @@ class TestVRAMCheckMTPOverhead:
         assert result.passed is True
         assert "mtp" not in result.message.lower()
 
+    async def test_mtp_overhead_skipped_when_model_path_contains_mtp(
+        self, mock_vram_tracker: MagicMock
+    ) -> None:
+        """When model_path contains 'MTP' (built-in MTP like Qwen3.6-27B-MTP),
+        vram_mb already includes the draft model. Don't double-count overhead."""
+        service = MagicMock()
+        service.id = "qwen36-27b-mtp-q4"
+        service.driver = "llamacpp"
+        service.vram_mb = 19000
+        service.model_id = "unsloth/Qwen3.6-27B-MTP-GGUF"
+        service.kv_cache_profile = None
+        service.extra_config = {
+            "unit_vars": {
+                "model_path": "$HOME/bin/models/Qwen3.6-27B-MTP-UD-Q4_K_XL.gguf",
+                "extra_args": (
+                    "--parallel 1 --threads 16 --spec-type draft-mtp --spec-draft-n-max 2"
+                ),
+            }
+        }
+        check = VRAMCheck(vram_tracker=mock_vram_tracker, mtp_overhead_mb=1500)
+        result = await check.check(service)
+
+        # 19000 + 0 (no MTP overhead) + 512 = 19512 < 23500 -> passes
+        assert result.passed is True
+        # Message should NOT mention MTP overhead since vram_mb includes it
+        assert "mtp" not in result.message.lower()
+
+    async def test_mtp_overhead_skipped_when_separate_draft_model(
+        self, mock_vram_tracker: MagicMock
+    ) -> None:
+        """When extra_args contains '-md' (separate draft model path like
+        Qwen3.8-27B), vram_mb already includes the draft model. Don't
+        double-count overhead."""
+        service = MagicMock()
+        service.id = "qwen38-27b-q4xl-mtp"
+        service.driver = "llamacpp"
+        service.vram_mb = 22500
+        service.model_id = "unsloth/Qwen3.8-27B-GGUF"
+        service.kv_cache_profile = None
+        service.extra_config = {
+            "unit_vars": {
+                "model_path": "$HOME/bin/models/Qwen3.8-27B/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+                "extra_args": (
+                    "-md $HOME/bin/models/Qwen3.8-27B/mtp-Qwen3.8-27B-Q4_0.gguf "
+                    "-ngld -1 --spec-type draft-mtp --spec-draft-n-max 2 "
+                    "--parallel 1"
+                ),
+            }
+        }
+        check = VRAMCheck(vram_tracker=mock_vram_tracker, mtp_overhead_mb=1500)
+        result = await check.check(service)
+
+        # 22500 + 0 (no MTP overhead) + 512 = 23012 < 23500 -> passes
+        assert result.passed is True
+        # Message should NOT mention MTP overhead since vram_mb includes it
+        assert "mtp" not in result.message.lower()
+
 
 # ---------------------------------------------------------------------------
 # gpumod-ja0m: Profile-aware KV cache estimation helpers
