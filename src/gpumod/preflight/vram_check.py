@@ -324,6 +324,10 @@ class VRAMCheck:
         Detection looks for ``--spec-type draft-mtp`` in
         ``extra_config['unit_vars']['extra_args']``. Configurable via the
         ``mtp_overhead_mb`` constructor arg; pass 0 to disable entirely.
+
+        However, if the preset's vram_mb already accounts for MTP (detected
+        by model_path containing "MTP" or extra_args containing "-md" for
+        a separate draft model), we return 0 to avoid double-counting.
         """
         if self._mtp_overhead_mb <= 0:
             return 0
@@ -336,9 +340,18 @@ class VRAMCheck:
         extra_args = unit_vars.get("extra_args", "")
         if not isinstance(extra_args, str):
             return 0
-        if MTP_FLAG_MARKER in extra_args:
-            return self._mtp_overhead_mb
-        return 0
+        if MTP_FLAG_MARKER not in extra_args:
+            return 0
+
+        # vram_mb already covers the draft model when the model itself is an
+        # MTP checkpoint (path contains "MTP", e.g. Qwen3.6-27B-MTP) or a
+        # separate draft file is loaded via "-md" (e.g. Qwen3.8-27B). Adding
+        # the overhead again would double-count.
+        model_path = unit_vars.get("model_path", "")
+        vram_already_includes_mtp = (
+            isinstance(model_path, str) and "MTP" in model_path
+        ) or "-md " in extra_args
+        return 0 if vram_already_includes_mtp else self._mtp_overhead_mb
 
     def get_suggestions(self) -> list[VRAMSuggestion] | None:
         """Get suggestions from last failed check.
