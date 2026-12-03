@@ -92,6 +92,7 @@ def test_gen_metrics_includes_usage_and_timings() -> None:
     metrics = aw._gen_metrics(resp)
 
     assert metrics == {
+        "finish_reason": "stop",
         "prompt_tokens": 1200,
         "completion_tokens": 300,
         "reasoning_tokens": None,  # llama-server never reports it
@@ -123,7 +124,7 @@ def test_gen_metrics_reasoning_tokens_from_usage_details() -> None:
 def test_gen_metrics_null_when_absent() -> None:
     metrics = aw._gen_metrics(_completion())
 
-    assert set(metrics) == set(_METRIC_KEYS)
+    assert set(metrics) == {"finish_reason", *_METRIC_KEYS}
     assert all(metrics[k] is None for k in _METRIC_KEYS)
 
 
@@ -310,3 +311,61 @@ def test_reasoning_token_counter_passes_root_and_http(monkeypatch: pytest.Monkey
 
     assert counter("thinking") == 812
     fake.assert_called_once_with("http://localhost:7112", "thinking", http=http)
+
+
+# --- gpumod-8d9n: generation budget sized for thinking arms ------------------
+
+
+def _parse(monkeypatch: pytest.MonkeyPatch, *extra: str, out: str = "out") -> Any:
+    argv = ["run_agentworld_benchmark.py", "--model-name", "arm"]
+    argv += ["--base-url", "http://localhost:7112/v1", "--output-dir", out, *extra]
+    monkeypatch.setattr(sys, "argv", argv)
+    return aw.parse_args()
+
+
+def test_default_gen_budget_fits_thinking_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 2048 was spent entirely on reasoning by thinking arms (hs69.8); the
+    # default now matches the coding runner's 32768 budget.
+    args = _parse(monkeypatch)
+    assert args.gen_max_tokens == 32768
+    # A full budget at a slow ~20 t/s must not hit the client timeout.
+    assert args.gen_timeout >= args.gen_max_tokens / 20
+
+
+def test_gen_budget_still_overridable(monkeypatch: pytest.MonkeyPatch) -> None:
+    args = _parse(monkeypatch, "--gen-max-tokens", "2048", "--gen-timeout", "300")
+    assert (args.gen_max_tokens, args.gen_timeout) == (2048, 300.0)
+
+
+@pytest.mark.parametrize("reason", ["stop", "length"])
+def test_gen_metrics_records_finish_reason(reason: str) -> None:
+    resp = _completion()
+    resp.choices[0].finish_reason = reason  # type: ignore[assignment]
+    assert aw._gen_metrics(resp)["finish_reason"] == reason
+
+
+def test_main_records_budget_and_truncation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stop, cut = _completion(), _completion()
+    cut.choices[0].finish_reason = "length"
+    openai_client = MagicMock()
+    openai_client.chat.completions.create.side_effect = [stop, cut]
+    samples = [
+        SimpleNamespace(task="mcp", id=f"s{i}", turn_idx=0, ground_truth="obs") for i in (1, 2)
+    ]
+    judge = MagicMock()
+    judge.score.return_value = DimensionScores(3, 3, 3, 3, 3)
+    monkeypatch.setattr(aw, "OpenAI", MagicMock(return_value=openai_client))
+    monkeypatch.setattr(aw, "ClaudeJudge", MagicMock(return_value=judge))
+    monkeypatch.setattr(aw, "load_samples", MagicMock(return_value=samples))
+    monkeypatch.setattr(aw, "build_messages", MagicMock(return_value=[]))
+    monkeypatch.setattr(aw.httpx, "Client", MagicMock())
+    _parse(monkeypatch, "--gen-max-tokens", "8192", out=str(tmp_path))
+
+    assert aw.main() == 0
+
+    result = json.loads((tmp_path / "result_agentworld_arm.json").read_text())
+    assert result["generation"] == {"max_tokens": 8192, "temperature": 0.6, "timeout_s": 1800.0}
+    assert result["n_truncated"] == 1
+    assert [r["finish_reason"] for r in result["records"]] == ["stop", "length"]

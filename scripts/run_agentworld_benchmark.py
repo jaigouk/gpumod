@@ -57,8 +57,10 @@ def parse_args() -> argparse.Namespace:
         help="claude -p --model (default: opus / CLAUDE_JUDGE_MODEL)",
     )
     p.add_argument("--gen-temp", type=float, default=0.6)
-    p.add_argument("--gen-max-tokens", type=int, default=2048)
-    p.add_argument("--gen-timeout", type=float, default=300.0)
+    # gpumod-8d9n: 2048 was spent entirely on reasoning by thinking arms; match
+    # the coding runner's 32768 budget, with a timeout that covers it at ~20 t/s.
+    p.add_argument("--gen-max-tokens", type=int, default=32768)
+    p.add_argument("--gen-timeout", type=float, default=1800.0)
     return p.parse_args()
 
 
@@ -77,6 +79,7 @@ def _gen_metrics(resp: Any) -> dict[str, Any]:
     raw_timings = (resp.model_extra or {}).get("timings")
     timings: dict[str, Any] = raw_timings if isinstance(raw_timings, dict) else {}
     return {
+        "finish_reason": resp.choices[0].finish_reason if resp.choices else None,
         "prompt_tokens": usage.get("prompt_tokens") if usage else None,
         "completion_tokens": usage.get("completion_tokens") if usage else None,
         "reasoning_tokens": usage_reasoning_tokens(usage),
@@ -223,8 +226,15 @@ def main() -> int:
             "via": "claude -p",
             "model": args.judge_model or "opus",
         },
+        "generation": {
+            "max_tokens": args.gen_max_tokens,
+            "temperature": args.gen_temp,
+            "timeout_s": args.gen_timeout,
+        },
         "sample_per_domain": args.sample,
         "n_scored": len(scored),
+        # gpumod-8d9n: answers cut off by max_tokens (finish_reason == "length").
+        "n_truncated": sum(r["finish_reason"] == "length" for r in records),
         "n_loaded": len(samples),
         "timestamp": datetime.now(UTC).isoformat(),
         "summary": summary,
