@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import statistics
 import subprocess
 from pathlib import Path
 
@@ -65,6 +66,92 @@ def _sampler_name(sampler) -> str:
     return f"temp={t}/top_k={tk}"
 
 
+def _ratio(num: float, den: float, scale: float = 1.0) -> float | None:
+    return num / den * scale if den else None
+
+
+def _median(values: list[float]) -> float | None:
+    return statistics.median(values) if values else None
+
+
+def _draft_acceptance(rows: list[dict]) -> float | None:
+    """Σdraft_n_accepted / Σdraft_n over rows that report both; None if no drafts."""
+    drafted = [
+        r for r in rows if r.get("draft_n") is not None and r.get("draft_n_accepted") is not None
+    ]
+    return _ratio(sum(r["draft_n_accepted"] for r in drafted), sum(r["draft_n"] for r in drafted))
+
+
+def _coding_perf(levels: list[dict]) -> dict[str, float | None]:
+    """Aggregate per-level perf fields (gpumod-hs69.6); legacy levels give None.
+
+    - prefill_tps = Σprompt_tokens / Σprompt_ms * 1000
+    - draft_acceptance = Σdraft_n_accepted / Σdraft_n (None without drafts)
+    - median_answer_s = median over levels of (prompt_ms + generation_ms) / 1000,
+      only levels with a measured time > 0 (usage-only/vLLM levels carry 0.0)
+    - max_ctx_tokens = max(cached_tokens + prompt_tokens + generated_tokens);
+      a missing cached_tokens (build without cache_n) counts as 0
+    - median_reasoning_tokens = median of non-null reasoning_tokens
+    """
+    prefill = [lv for lv in levels if lv.get("prompt_tokens") is not None and lv.get("prompt_ms")]
+    # Review fix: usage-only (vLLM) levels have prompt_ms = generation_ms = 0.0,
+    # which means "not measured", not "answered instantly".
+    timed = [
+        lv for lv in levels if (lv.get("prompt_ms") or 0) + (lv.get("generation_ms") or 0) > 0
+    ]
+    sized = [
+        lv
+        for lv in levels
+        if lv.get("prompt_tokens") is not None and lv.get("generated_tokens") is not None
+    ]
+    reasoning = [lv["reasoning_tokens"] for lv in levels if lv.get("reasoning_tokens") is not None]
+    return {
+        "prefill_tps": _ratio(
+            sum(lv["prompt_tokens"] for lv in prefill),
+            sum(lv["prompt_ms"] for lv in prefill),
+            1000.0,
+        ),
+        "draft_acceptance": _draft_acceptance(levels),
+        "median_answer_s": _median(
+            [((lv.get("prompt_ms") or 0) + (lv.get("generation_ms") or 0)) / 1000 for lv in timed]
+        ),
+        "max_ctx_tokens": max(
+            (
+                (lv.get("cached_tokens") or 0) + lv["prompt_tokens"] + lv["generated_tokens"]
+                for lv in sized
+            ),
+            default=None,
+        ),
+        "median_reasoning_tokens": _median(reasoning),
+    }
+
+
+def _agentworld_perf(records: list[dict]) -> dict[str, float | None]:
+    """Aggregate per-record AgentWorld perf fields (gpumod-hs69.6); legacy gives None.
+
+    Throughputs are token-weighted, Σtokens / Σms * 1000, from the raw
+    llama-server ``timings`` (``prompt_n``/``prompt_ms``,
+    ``predicted_n``/``predicted_ms``), matching the coding aggregate. Records
+    written before those raw fields existed fall back to the mean of the
+    per-request rates (``prompt_per_second`` / ``predicted_per_second``).
+    """
+
+    def _throughput(n_key: str, ms_key: str, rate_key: str) -> float | None:
+        raw = [r for r in records if r.get(n_key) is not None and r.get(ms_key)]
+        if raw:
+            return _ratio(sum(r[n_key] for r in raw), sum(r[ms_key] for r in raw), 1000.0)
+        rates = [r[rate_key] for r in records if r.get(rate_key) is not None]
+        return statistics.fmean(rates) if rates else None
+
+    reasoning = [r["reasoning_tokens"] for r in records if r.get("reasoning_tokens") is not None]
+    return {
+        "prefill_tps": _throughput("prompt_n", "prompt_ms", "prompt_per_second"),
+        "decode_tps": _throughput("predicted_n", "predicted_ms", "predicted_per_second"),
+        "draft_acceptance": _draft_acceptance(records),
+        "median_reasoning_tokens": _median(reasoning),
+    }
+
+
 def load_coding(path: Path) -> tuple[str, dict, dict, float | None]:
     d = json.loads(path.read_text())
     model = d.get("model", {})
@@ -72,8 +159,10 @@ def load_coding(path: Path) -> tuple[str, dict, dict, float | None]:
     iters = d.get("iterations", [])
     per_level: dict[str, int] = {}
     vrams = []
+    all_levels: list[dict] = []
     for it in iters:
         for lv in it.get("levels", []):
+            all_levels.append(lv)
             tag = f"L{lv['level']}"
             passed = lv.get("points_earned") == lv.get("points_possible")
             per_level[tag] = per_level.get(tag, 0) + (1 if passed else 0)
@@ -93,6 +182,7 @@ def load_coding(path: Path) -> tuple[str, dict, dict, float | None]:
         "vram_idle_mb": (sum(vrams) / len(vrams)) if vrams else None,
         "iterations": len(iters),
         "per_level": per_level,
+        **_coding_perf(all_levels),
     }
     meta = {
         "repo": model.get("repo"),
@@ -118,6 +208,7 @@ def load_agentworld(path: Path) -> tuple[str, dict, dict, float | None]:
         "sample_per_domain": d.get("sample_per_domain"),
         "per_domain": per_domain,
         "dimensions": overall.get("dimensions", {}),
+        **_agentworld_perf(d.get("records", [])),
     }
     return key, aw, {}, None
 

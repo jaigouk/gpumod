@@ -12,6 +12,7 @@ from gpumod.benchmarks.report import (
     build_report,
     coding_level_table,
     models_tested_table,
+    perf_table,
     setup_table,
     tldr_table,
 )
@@ -162,3 +163,85 @@ def test_build_report_includes_setup_and_models_and_both_sections() -> None:
     assert "## Models tested" in md
     assert "Coding suite (L1-L5)" in md
     assert "AgentWorldBench (world-modeling)" in md
+
+
+# --------------------------------------------------------------------------- #
+# gpumod-hs69.6: perf table (new table; TL;DR stays as-is)
+# --------------------------------------------------------------------------- #
+_PERF = {
+    "model_name": "caveling-2-mini",
+    "coding": {
+        "prefill_tps": 2345.6,
+        "draft_acceptance": 0.7123,
+        "median_answer_s": 41.25,
+        "max_ctx_tokens": 18432,
+        "median_reasoning_tokens": 5120.0,
+    },
+    "agentworld": {
+        "prefill_tps": 1980.4,
+        "decode_tps": 88.8,
+        "draft_acceptance": 0.65,
+        "median_reasoning_tokens": 812.0,
+    },
+}
+
+
+def test_perf_table_renders_new_columns() -> None:
+    md = perf_table([_PERF])
+    header = md.splitlines()[0]
+    for col in (
+        "Prefill t/s",
+        "Draft accept",
+        "Median answer (s)",
+        "Max ctx",
+        "Median reasoning tok",
+        "AW prefill t/s",
+        "AW decode t/s",
+        "AW draft accept",
+        "AW median reasoning tok",
+    ):
+        assert col in header
+    row = md.splitlines()[2]
+    assert row.startswith("| caveling-2-mini |")
+    for cell in ("2345.6", "71.2%", "41.2", "18432", "5120", "1980.4", "88.8", "65.0%", "812"):
+        assert cell in row
+
+
+def test_perf_table_tolerates_missing_fields() -> None:
+    # Legacy results (pre-hs69.3) carry no perf fields at all, and an
+    # AgentWorld-only / coding-only model lacks one axis entirely.
+    legacy = {"model_name": "legacy", "coding": _R1["coding"], "agentworld": _R1["agentworld"]}
+    coding_only = {"model_name": "coding-only", "coding": {"prefill_tps": None}}
+    md = perf_table([legacy, coding_only])
+
+    rows = md.splitlines()[2:]
+    assert len(rows) == 2
+    for row in rows:
+        cells = [c.strip() for c in row.strip("|").split("|")][1:]
+        assert cells
+        assert all(c == "—" for c in cells)
+
+
+def test_tldr_table_columns_unchanged() -> None:
+    header = tldr_table([_R1]).splitlines()[0]
+    assert header == (
+        "| Model | Coding | σ | Min/Max | 95% CI | TPS | AgentWorld | VRAM idle | GGUF | Verdict |"  # noqa: RUF001
+    )
+
+
+def test_build_report_includes_performance_section() -> None:
+    md = build_report([_R1, _PERF], title="Perf")
+    assert "## Performance" in md
+    assert perf_table([_R1, _PERF]) in md
+
+
+def test_perf_table_renders_nan_acceptance_as_dash() -> None:
+    nan_row = {
+        "model_name": "m",
+        "coding": {"draft_acceptance": float("nan")},
+        "agentworld": {"draft_acceptance": float("nan")},
+    }
+    row = perf_table([nan_row]).splitlines()[2]
+
+    cells = [c.strip() for c in row.strip("|").split("|")][1:]
+    assert all(c == "—" for c in cells)

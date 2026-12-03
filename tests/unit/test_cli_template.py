@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import typer.testing
 
 from gpumod.cli import app
-from gpumod.cli_template import _build_settings
+from gpumod.cli_template import _build_settings, _get_unit_name
 from gpumod.models import DriverType, Service
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 runner = typer.testing.CliRunner()
 
@@ -451,6 +455,202 @@ class TestTemplateInstallAll:
 
 
 # ---------------------------------------------------------------------------
+# gpumod-hs69.9: unit-name safety (dots allowed, traversal rejected)
+# ---------------------------------------------------------------------------
+
+
+class TestGetUnitNameSafety:
+    """systemd unit names permit dots (e.g. preset id ``laguna-s-2.1-q2kxl``),
+    but the derived name is also a filename, so path-unsafe forms are rejected.
+    """
+
+    @pytest.mark.parametrize(
+        ("unit_name", "expected"),
+        [
+            ("laguna-s-2.1-q2kxl.service", "laguna-s-2.1-q2kxl"),
+            ("laguna-s-2.1-q2kxl", "laguna-s-2.1-q2kxl"),
+            ("gpumod-svc_1", "gpumod-svc_1"),
+            ("model-v1.0.2", "model-v1.0.2"),
+        ],
+    )
+    def test_dotted_names_accepted(self, unit_name: str, expected: str) -> None:
+        svc = _make_service(id="svc-1", unit_name=unit_name)
+        assert _get_unit_name(svc) == expected
+
+    def test_dotted_service_id_default_accepted(self) -> None:
+        svc = _make_service(id="laguna-s-2.1-q2kxl", unit_name=None)
+        assert _get_unit_name(svc) == "gpumod-laguna-s-2.1-q2kxl"
+
+    @pytest.mark.parametrize(
+        "unit_name",
+        [
+            ".hidden",
+            ".",
+            "..",
+            "a..b",
+            "../evil",
+            "a/b",
+            "/abs",
+            "a\\b",
+            "a b",
+            "a\nb",
+            "trailing-newline\n",
+            "a;b",
+            "$HOME",
+            "a*b",
+            ".service",
+            # gpumod-hs69.16 review minors
+            "trailing-dot.",
+            "trailing-dot..service",
+            "a\r",
+            "a\x00b",
+        ],
+    )
+    def test_unsafe_names_rejected(self, unit_name: str) -> None:
+        svc = _make_service(id="svc-1", unit_name=unit_name)
+        with pytest.raises(ValueError, match="Unsafe unit name"):
+            _get_unit_name(svc)
+
+    def test_install_all_writes_dotted_unit(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        svc = _make_service(
+            id="laguna-s-2.1-q2kxl",
+            unit_name="laguna-s-2.1-q2kxl.service",
+            driver=DriverType.LLAMACPP,
+        )
+        mock_ctx = _make_mock_context()
+        mock_ctx.registry = MagicMock()
+        mock_ctx.registry.list_all = AsyncMock(return_value=[svc])
+        mock_ctx.template_engine.render_service_unit = MagicMock(
+            return_value="[Unit]\nDescription=Test\n"
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            install_dir = Path(td)
+            with (
+                patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)),
+                patch("gpumod.cli_template._SYSTEMD_UNIT_DIR", install_dir),
+                patch("gpumod.cli_template._daemon_reload"),
+            ):
+                result = runner.invoke(app, ["template", "install-all", "--yes"])
+
+            assert result.exit_code == 0, result.output
+            assert (install_dir / "laguna-s-2.1-q2kxl.service").exists()
+
+
+class TestInstallAllSkipsBadServices:
+    """gpumod-hs69.16(c): one bad service is reported and skipped, the rest are
+    installed, and the command exits non-zero at the end.
+    """
+
+    @staticmethod
+    def _ctx(services: list[Service]) -> MagicMock:
+        mock_ctx = _make_mock_context()
+        mock_ctx.registry = MagicMock()
+        mock_ctx.registry.list_all = AsyncMock(return_value=services)
+        mock_ctx.template_engine.render_service_unit = MagicMock(
+            return_value="[Unit]\nDescription=Test\n"
+        )
+        return mock_ctx
+
+    def _invoke(self, mock_ctx: MagicMock, install_dir: Path, *args: str) -> typer.testing.Result:
+        with (
+            patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)),
+            patch("gpumod.cli_template._SYSTEMD_UNIT_DIR", install_dir),
+            patch("gpumod.cli_template._daemon_reload") as mock_reload,
+        ):
+            result = runner.invoke(app, ["template", "install-all", *args])
+        self.reload_calls = mock_reload.call_count
+        return result
+
+    def test_unsafe_unit_name_skipped_others_installed(self, tmp_path: Path) -> None:
+        good1 = _make_service(id="svc-a", unit_name="svc-a.service")
+        bad = _make_service(id="svc-bad", unit_name="../evil.service")
+        good2 = _make_service(id="svc-b", unit_name="svc-b.service")
+        install_dir = tmp_path / "units"
+
+        result = self._invoke(self._ctx([good1, bad, good2]), install_dir, "--yes")
+
+        assert result.exit_code == 1, result.output
+        assert (install_dir / "svc-a.service").exists()
+        assert (install_dir / "svc-b.service").exists()
+        assert not (tmp_path / "evil.service").exists()
+        assert "svc-bad" in result.output
+        assert "skipped" in result.output.lower()
+        assert self.reload_calls == 1  # installed units still get reloaded
+
+    def test_render_failure_skipped_others_installed(self, tmp_path: Path) -> None:
+        good = _make_service(id="svc-a", unit_name="svc-a.service")
+        broken = _make_service(id="svc-broken", unit_name="svc-broken.service")
+        mock_ctx = self._ctx([broken, good])
+
+        def _render(service: Service, *_: object, **__: object) -> str:
+            if service.id == "svc-broken":
+                msg = "missing unit_vars.model_path"
+                raise ValueError(msg)
+            return "[Unit]\nDescription=Test\n"
+
+        mock_ctx.template_engine.render_service_unit = MagicMock(side_effect=_render)
+
+        result = self._invoke(mock_ctx, tmp_path, "--yes")
+
+        assert result.exit_code == 1, result.output
+        assert (tmp_path / "svc-a.service").exists()
+        assert not (tmp_path / "svc-broken.service").exists()
+        assert "svc-broken" in result.output
+        assert "missing unit_vars.model_path" in result.output
+
+    def test_all_good_exits_zero(self, tmp_path: Path) -> None:
+        good = _make_service(id="svc-a", unit_name="svc-a.service")
+        result = self._invoke(self._ctx([good]), tmp_path, "--yes")
+        assert result.exit_code == 0, result.output
+        assert "skipped" not in result.output.lower()
+
+    def test_dry_run_reports_bad_service_and_exits_nonzero(self, tmp_path: Path) -> None:
+        good = _make_service(id="svc-a", unit_name="svc-a.service")
+        bad = _make_service(id="svc-bad", unit_name="../evil.service")
+
+        result = self._invoke(self._ctx([good, bad]), tmp_path)
+
+        assert result.exit_code == 1, result.output
+        assert "svc-a" in result.output
+        assert "svc-bad" in result.output
+        assert not list(tmp_path.iterdir())  # dry-run writes nothing
+
+    def test_all_skipped_does_not_claim_reload(self, tmp_path: Path) -> None:
+        # gpumod-hs69.24 item 5: no "daemon-reload done" when nothing was installed.
+        bad = _make_service(id="svc-bad", unit_name="../evil.service")
+        result = self._invoke(self._ctx([bad]), tmp_path, "--yes")
+        assert result.exit_code == 1
+        assert "daemon-reload done" not in result.output
+        assert "no unit files installed" in result.output.lower()
+        assert self.reload_calls == 0
+
+    def test_install_all_writes_atomically(self, tmp_path: Path) -> None:
+        good = _make_service(id="svc-a", unit_name="svc-a.service")
+        with patch("gpumod.cli_template.atomic_write_text") as mock_write:
+            result = self._invoke(self._ctx([good]), tmp_path, "--yes")
+        assert result.exit_code == 0, result.output
+        mock_write.assert_called_once()
+        assert mock_write.call_args[0][0] == tmp_path / "svc-a.service"
+
+    def test_json_marks_skipped_service(self, tmp_path: Path) -> None:
+        good = _make_service(id="svc-a", unit_name="svc-a.service")
+        bad = _make_service(id="svc-bad", unit_name="../evil.service")
+
+        result = self._invoke(self._ctx([good, bad]), tmp_path, "--yes", "--json")
+
+        assert result.exit_code == 1, result.output
+        parsed = json.loads(result.output)
+        by_id = {item["service_id"]: item for item in parsed}
+        assert "path" in by_id["svc-a"]
+        assert by_id["svc-bad"]["skipped"] is True
+        assert "Unsafe unit name" in by_id["svc-bad"]["error"]
+
+
+# ---------------------------------------------------------------------------
 # _build_settings tests
 # ---------------------------------------------------------------------------
 
@@ -578,3 +778,157 @@ class TestBuildSettings:
         with patch("shutil.which", return_value=None):
             settings = await _build_settings(mock_ctx)
         assert "llamacpp_vulkan_bin" not in settings
+
+
+class TestInstallOwnershipAndShadowing:
+    """gpumod-hs69.26: install / install-all overwrite only gpumod's own unit
+    files (marker for the same service, or identical to the render minus the
+    marker); taking over anything else needs an explicit, per-service --adopt
+    (or --adopt-all), is reported as "Adopted" and backs up the old file.
+    Units that would shadow another unit are never installed.
+    """
+
+    _BODY = "[Unit]\nDescription=Test\n"
+
+    @classmethod
+    def _rendered(cls, service_id: str) -> str:
+        return f"# Managed by gpumod (service: {service_id}). x\n{cls._BODY}"
+
+    def _ctx(self, services: list[Service]) -> MagicMock:
+        mock_ctx = _make_mock_context()
+        mock_ctx.registry = MagicMock()
+        mock_ctx.registry.list_all = AsyncMock(return_value=services)
+        mock_ctx.db.get_service = AsyncMock(return_value=services[0])
+        mock_ctx.template_engine.render_service_unit = MagicMock(
+            side_effect=lambda svc, *_a, **_k: self._rendered(svc.id)
+        )
+        return mock_ctx
+
+    def _invoke(self, mock_ctx: MagicMock, install_dir: Path, *args: str) -> typer.testing.Result:
+        with (
+            patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)),
+            patch("gpumod.cli_template._SYSTEMD_UNIT_DIR", install_dir),
+            patch("gpumod.cli_template._daemon_reload"),
+        ):
+            return runner.invoke(app, ["template", *args])
+
+    @staticmethod
+    def _svcs(*ids: str) -> list[Service]:
+        return [_make_service(id=i, unit_name=f"{i}.service") for i in ids]
+
+    def test_install_all_refuses_hand_written_file(self, tmp_path: Path) -> None:
+        (tmp_path / "svc-a.service").write_text("[Unit]\nDescription=mine\n")
+        result = self._invoke(self._ctx(self._svcs("svc-a")), tmp_path, "install-all", "--yes")
+        assert result.exit_code == 1, result.output
+        assert "gpumod template install svc-a --yes --adopt" in result.output
+        assert "install-all --adopt" not in result.output
+        assert (tmp_path / "svc-a.service").read_text() == "[Unit]\nDescription=mine\n"
+
+    def test_install_all_adopt_is_per_service(self, tmp_path: Path) -> None:
+        (tmp_path / "svc-a.service").write_text("[Unit]\nDescription=mine-a\n")
+        (tmp_path / "code-server.service").write_text("[Unit]\nDescription=keep me\n")
+        ctx = self._ctx(self._svcs("svc-a", "code-server"))
+        result = self._invoke(ctx, tmp_path, "install-all", "--yes", "--adopt", "svc-a")
+        assert result.exit_code == 1, result.output  # code-server still refused
+        assert (tmp_path / "svc-a.service").read_text() == self._rendered("svc-a")
+        assert (tmp_path / "code-server.service").read_text() == "[Unit]\nDescription=keep me\n"
+        assert f"Adopted (overwrote unmarked file): {tmp_path / 'svc-a.service'}" in result.output
+        assert (
+            tmp_path / "svc-a.service.gpumod-bak"
+        ).read_text() == "[Unit]\nDescription=mine-a\n"
+
+    def test_install_all_adopt_repeatable(self, tmp_path: Path) -> None:
+        for i in ("svc-a", "svc-b"):
+            (tmp_path / f"{i}.service").write_text(f"[Unit]\nDescription={i}\n")
+        ctx = self._ctx(self._svcs("svc-a", "svc-b"))
+        result = self._invoke(
+            ctx, tmp_path, "install-all", "--yes", "--adopt", "svc-a", "--adopt", "svc-b"
+        )
+        assert result.exit_code == 0, result.output
+        assert (tmp_path / "svc-b.service.gpumod-bak").exists()
+
+    def test_install_all_adopt_unknown_id_is_an_error(self, tmp_path: Path) -> None:
+        ctx = self._ctx(self._svcs("svc-a"))
+        result = self._invoke(ctx, tmp_path, "install-all", "--yes", "--adopt", "nope")
+        assert result.exit_code == 1, result.output
+        assert "nope" in result.output
+        assert list(tmp_path.iterdir()) == []
+
+    def test_install_all_json_marks_adopted(self, tmp_path: Path) -> None:
+        (tmp_path / "svc-a.service").write_text("[Unit]\nDescription=mine\n")
+        ctx = self._ctx(self._svcs("svc-a"))
+        result = self._invoke(ctx, tmp_path, "install-all", "--yes", "--json", "--adopt", "svc-a")
+        assert result.exit_code == 0, result.output
+        item = json.loads(result.output)[0]
+        assert item["adopted"] is True
+        assert item["backup"].endswith("svc-a.service.gpumod-bak")
+
+    def test_adopt_all_dry_run_lists_files_and_writes_nothing(self, tmp_path: Path) -> None:
+        (tmp_path / "svc-a.service").write_text("[Unit]\nDescription=mine\n")
+        (tmp_path / "svc-b.service").write_text(self._rendered("svc-b"))  # already ours
+        result = self._invoke(
+            self._ctx(self._svcs("svc-a", "svc-b")), tmp_path, "install-all", "--adopt-all"
+        )
+        assert result.exit_code == 0, result.output
+        assert "Will adopt" in result.output
+        assert str(tmp_path / "svc-a.service") in result.output
+        assert str(tmp_path / "svc-b.service") not in result.output.split("Will adopt", 1)[1]
+        assert (tmp_path / "svc-a.service").read_text() == "[Unit]\nDescription=mine\n"
+        assert not (tmp_path / "svc-a.service.gpumod-bak").exists()
+
+    def test_adopt_all_with_yes_adopts_and_backs_up(self, tmp_path: Path) -> None:
+        for i in ("svc-a", "svc-b"):
+            (tmp_path / f"{i}.service").write_text(f"[Unit]\nDescription={i}\n")
+        result = self._invoke(
+            self._ctx(self._svcs("svc-a", "svc-b")),
+            tmp_path,
+            "install-all",
+            "--yes",
+            "--adopt-all",
+        )
+        assert result.exit_code == 0, result.output
+        assert "Will adopt" in result.output
+        for i in ("svc-a", "svc-b"):
+            assert (tmp_path / f"{i}.service").read_text() == self._rendered(i)
+            assert (tmp_path / f"{i}.service.gpumod-bak").exists()
+
+    def test_install_all_auto_adopts_pre_marker_gpumod_file(self, tmp_path: Path) -> None:
+        (tmp_path / "svc-a.service").write_text(self._BODY)
+        result = self._invoke(self._ctx(self._svcs("svc-a")), tmp_path, "install-all", "--yes")
+        assert result.exit_code == 0, result.output
+        assert (tmp_path / "svc-a.service").read_text() == self._rendered("svc-a")
+        assert "Adopted" not in result.output  # provably ours: no explicit adoption
+        assert not (tmp_path / "svc-a.service.gpumod-bak").exists()
+
+    def test_install_all_refuses_file_marked_for_other_service(self, tmp_path: Path) -> None:
+        (tmp_path / "svc-a.service").write_text(self._rendered("svc-b"))
+        result = self._invoke(self._ctx(self._svcs("svc-a")), tmp_path, "install-all", "--yes")
+        assert result.exit_code == 1, result.output
+        assert (tmp_path / "svc-a.service").read_text() == self._rendered("svc-b")
+
+    def test_install_single_refuses_then_adopts_with_backup(self, tmp_path: Path) -> None:
+        (tmp_path / "svc-a.service").write_text("[Unit]\nDescription=mine\n")
+        ctx = self._ctx(self._svcs("svc-a"))
+        refused = self._invoke(ctx, tmp_path, "install", "svc-a", "--yes")
+        assert refused.exit_code == 1
+        assert "gpumod template install svc-a --yes --adopt" in refused.output
+        adopted = self._invoke(
+            self._ctx(self._svcs("svc-a")), tmp_path, "install", "svc-a", "--yes", "--adopt"
+        )
+        assert adopted.exit_code == 0, adopted.output
+        assert "Adopted (overwrote unmarked file)" in adopted.output
+        assert (tmp_path / "svc-a.service").read_text() == self._rendered("svc-a")
+        assert (tmp_path / "svc-a.service.gpumod-bak").read_text() == "[Unit]\nDescription=mine\n"
+
+    def test_install_all_skips_shadowing_unit(self, tmp_path: Path) -> None:
+        from gpumod.services import unit_ownership
+
+        own, vendor = tmp_path / "own", tmp_path / "vendor"
+        own.mkdir()
+        vendor.mkdir()
+        (vendor / "pipewire.service").write_text("[Unit]\n")
+        with patch.object(unit_ownership, "unit_search_dirs", return_value=(own, vendor)):
+            result = self._invoke(self._ctx(self._svcs("pipewire")), own, "install-all", "--yes")
+        assert result.exit_code == 1, result.output
+        assert "would shadow" in result.output
+        assert not (own / "pipewire.service").exists()

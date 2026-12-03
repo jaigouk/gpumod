@@ -427,3 +427,42 @@ class TestJournalLogs:
 
         args = mock_exec.call_args[0]
         assert "--no-pager" in args
+
+
+# ---------------------------------------------------------------------------
+# gpumod-hs69.24 item 2: option injection via the unit argument
+# ---------------------------------------------------------------------------
+
+
+class TestUnitArgumentHardening:
+    @pytest.mark.parametrize(
+        "bad_name",
+        ["-Mfoo", "--help", "-Mfoo.service", ".hidden.service", "svc.service\n", "a" * 256],
+    )
+    def test_reject_option_like_or_oversized(self, bad_name: str) -> None:
+        with pytest.raises(ValueError, match="Invalid unit name"):
+            _validate_unit_name(bad_name)
+
+    def test_accept_max_length(self) -> None:
+        _validate_unit_name("a" * 247 + ".service")  # 255 chars
+
+    @patch("gpumod.services.systemd.asyncio.create_subprocess_exec")
+    async def test_systemctl_separates_unit_with_double_dash(self, mock_exec: MagicMock) -> None:
+        mock_exec.return_value = _make_process_mock(returncode=0)
+        await start("test.service")
+        assert mock_exec.call_args[0] == ("systemctl", "--user", "start", "--", "test.service")
+
+    @pytest.mark.parametrize("func", [is_active, get_unit_state])
+    @patch("gpumod.services.systemd.asyncio.create_subprocess_exec")
+    async def test_is_active_separates_unit_with_double_dash(
+        self, mock_exec: MagicMock, func
+    ) -> None:
+        mock_exec.return_value = _make_process_mock(stdout="active\n", returncode=0)
+        await func("test.service")
+        assert mock_exec.call_args[0][:5] == (
+            "systemctl",
+            "--user",
+            "is-active",
+            "--",
+            "test.service",
+        )

@@ -15,6 +15,7 @@ from gpumod.services.drivers.fastapi import FastAPIDriver
 from gpumod.services.drivers.llamacpp import LlamaCppDriver
 from gpumod.services.drivers.vllm import VLLMDriver
 from gpumod.services.drivers.whisper import WhisperDriver
+from gpumod.templates.sync_origins import MANUAL_ORIGIN
 
 if TYPE_CHECKING:
     from gpumod.db import Database
@@ -118,8 +119,14 @@ class ServiceRegistry:
     # ------------------------------------------------------------------
 
     async def register_service(self, service: Service) -> None:
-        """Add a service to the database."""
+        """Add a service to the database.
+
+        The service has no preset YAML, so it gets the ``<manual>`` origin:
+        preset sync never deletes it and ``gpumod prune`` never offers it
+        (gpumod-hs69.25).
+        """
         await self._db.insert_service(service)
+        await self._db.set_sync_origin("preset", service.id, MANUAL_ORIGIN)
 
     async def unregister_service(self, service_id: str) -> None:
         """Remove a service from the database."""

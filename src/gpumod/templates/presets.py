@@ -8,19 +8,58 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import yaml
 
 from gpumod.models import PresetConfig, Service
+from gpumod.templates.search_dirs import SearchDirs, build_search_dirs
+from gpumod.templates.sync_origins import (
+    Discovery,
+    classify_stale,
+    record_origins,
+    roots_from_discovery,
+    stale_service_ids,
+    warn_kept,
+)
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from pathlib import Path
 
     from gpumod.db import Database
+
+
+def build_preset_dirs(builtin: Path, extra: Iterable[Path]) -> SearchDirs:
+    """Preset search dirs: the built-in dir, then the extra dirs (gpumod-hs69.17).
+
+    Shared by the CLI (``create_context``) and the MCP server. Pass
+    ``.missing`` to :class:`PresetLoader` so :func:`sync_presets` skips
+    deletes while a configured dir is missing. See
+    :func:`gpumod.templates.search_dirs.build_search_dirs`.
+    """
+    return build_search_dirs(builtin, extra, kind="preset")
+
+
+class DuplicatePresetIdError(ValueError):
+    """Two distinct preset files declare the same preset ``id`` (gpumod-zek3).
+
+    Raised instead of letting one silently override the other, e.g. a preset
+    in ``gpumod init --preset-dir`` shadowing a built-in preset.
+    """
+
+    def __init__(self, preset_id: str, first: Path, second: Path) -> None:
+        self.preset_id = preset_id
+        self.first = first
+        self.second = second
+        super().__init__(
+            f"Duplicate preset id {preset_id!r}: defined in both {first} and {second}. "
+            "Preset ids must be unique across all preset directories; "
+            "rename one of them."
+        )
 
 
 @dataclass
@@ -31,6 +70,10 @@ class PresetSyncResult:
     updated: int
     unchanged: int
     deleted: int
+    # gpumod-hs69.17/25: services that would have been deleted but were kept,
+    # in total and by reason ("missing", "empty", "unconfigured", "unknown").
+    deletes_skipped: int = 0
+    kept_by_reason: dict[str, int] = field(default_factory=dict)
 
 
 async def sync_presets(db: Database, loader: PresetLoader) -> PresetSyncResult:
@@ -43,11 +86,17 @@ async def sync_presets(db: Database, loader: PresetLoader) -> PresetSyncResult:
 
     Services in the DB whose IDs match a known preset naming pattern
     (i.e. they were previously synced from a YAML file) but no longer
-    have a corresponding YAML file are deleted.
+    have a corresponding YAML file are deleted only when their recorded
+    origin dir was scanned in this run and yielded YAML (gpumod-hs69.25).
+    Others (missing or empty dir, dir not configured now, unknown origin)
+    are kept with a warning and counted in ``deletes_skipped`` /
+    ``kept_by_reason``; ``<manual>`` items are left alone. See
+    :mod:`gpumod.templates.sync_origins`.
 
     Returns a :class:`PresetSyncResult` with counts.
     """
-    presets = loader.discover_presets()
+    discovery = loader.discover_presets_with_origins()
+    presets = [preset for preset, _ in discovery.items]
     preset_ids = {p.id for p in presets}
 
     inserted = 0
@@ -71,17 +120,31 @@ async def sync_presets(db: Database, loader: PresetLoader) -> PresetSyncResult:
     # Delete DB services that came from presets but whose YAML was removed.
     # Only delete services whose unit_name matches the preset convention
     # ("{id}.service") — manually created services are left alone.
-    all_services = await db.list_services()
-    for svc in all_services:
-        if svc.id not in preset_ids and svc.unit_name == f"{svc.id}.service":
-            await db.delete_service(svc.id)
+    # gpumod-hs69.25: record where each preset came from, then delete a stale
+    # service only if its origin dir was actually scanned in this run and
+    # yielded YAML (see gpumod.templates.sync_origins). The read-classify-
+    # delete phase is one BEGIN IMMEDIATE transaction, so a concurrent sync
+    # cannot interleave.
+    origins = await db.get_sync_origins("preset")
+    await record_origins(db, "preset", ((p.id, d) for p, d in discovery.items), origins)
+    roots = roots_from_discovery(discovery, loader.missing_dirs)
+    async with db.transaction():
+        stale_ids = stale_service_ids(await db.list_services(), preset_ids)
+        decision = classify_stale(
+            stale_ids, origins, searched=roots.searched, missing=roots.missing, empty=roots.empty
+        )
+        for service_id in decision.delete:
+            await db.delete_service(service_id)
             deleted += 1
+    warn_kept("preset", decision, origins, roots)
 
     return PresetSyncResult(
         inserted=inserted,
         updated=updated,
         unchanged=unchanged,
         deleted=deleted,
+        deletes_skipped=decision.kept,
+        kept_by_reason=decision.kept_by_reason,
     )
 
 
@@ -116,19 +179,34 @@ class PresetLoader:
     - Expands environment variables in ``model_path`` safely.
     """
 
-    def __init__(self, preset_dirs: list[Path] | None = None) -> None:
+    def __init__(
+        self,
+        preset_dirs: list[Path] | None = None,
+        *,
+        missing_dirs: Iterable[Path] = (),
+    ) -> None:
         """Initialize with preset search directories.
 
         Args:
             preset_dirs: Directories to search for preset YAML files.
                 If ``None``, defaults to an empty list (no auto-discovery).
+            missing_dirs: Configured dirs that do not exist right now
+                (see :class:`~gpumod.templates.search_dirs.SearchDirs`);
+                :func:`sync_presets` skips
+                deletes while any are missing.
         """
         self._preset_dirs = preset_dirs if preset_dirs is not None else []
+        self._missing_dirs = list(missing_dirs)
 
     @property
     def preset_dirs(self) -> list[Path]:
         """Return the configured preset directories."""
         return self._preset_dirs
+
+    @property
+    def missing_dirs(self) -> list[Path]:
+        """Configured preset dirs that were missing when the loader was built."""
+        return self._missing_dirs
 
     def load_file(self, path: Path) -> PresetConfig:
         """Load a single YAML preset file.
@@ -190,14 +268,22 @@ class PresetLoader:
             msg = f"Preset directory not found: {directory}"
             raise FileNotFoundError(msg)
 
-        presets: list[PresetConfig] = []
-        for yaml_file in sorted(resolved.rglob("*")):
+        presets = [preset for _, preset in self._load_entries(resolved)]
+        return sorted(presets, key=lambda p: p.id)
+
+    def _load_entries(self, resolved_dir: Path) -> list[tuple[Path, PresetConfig]]:
+        """Load ``(resolved file path, preset)`` pairs from a resolved directory.
+
+        Files that fail to parse are logged and skipped.
+        """
+        entries: list[tuple[Path, PresetConfig]] = []
+        for yaml_file in sorted(resolved_dir.rglob("*")):
             if yaml_file.is_file() and yaml_file.suffix in _YAML_EXTENSIONS:
                 try:
-                    presets.append(self.load_file(yaml_file))
+                    entries.append((yaml_file.resolve(), self.load_file(yaml_file)))
                 except Exception as exc:
                     logger.warning("Failed to load preset %s: %s", yaml_file.name, exc)
-        return sorted(presets, key=lambda p: p.id)
+        return entries
 
     def to_service(self, preset: PresetConfig) -> Service:
         """Convert a PresetConfig to a Service object.
@@ -232,17 +318,55 @@ class PresetLoader:
         )
 
     def discover_presets(self) -> list[PresetConfig]:
-        """Discover all presets from configured directories.
+        """Discover all presets from configured directories (sorted by id).
+
+        See :meth:`discover_presets_with_origins`.
+
+        Raises:
+            DuplicatePresetIdError: If two distinct files declare the same id.
+        """
+        return [preset for preset, _ in self.discover_presets_with_origins().items]
+
+    def discover_presets_with_origins(self) -> Discovery[PresetConfig]:
+        """Discover presets with the resolved search dir each came from.
 
         Scans all directories provided at initialization and loads
         every valid YAML preset file found.
 
+        The same file reached through overlapping directories (a directory
+        listed twice, or a sub-directory of another listed directory) is
+        loaded once.
+
+        The origin is the first listed search dir that contains the file
+        (gpumod-hs69.25, recorded in ``sync_origins``).
+
         Returns:
-            List of all discovered PresetConfig objects, sorted by id.
+            A :class:`~gpumod.templates.sync_origins.Discovery`: ``(preset,
+            origin_dir)`` pairs sorted by preset id, the dirs actually scanned
+            (with how many presets each held, counting overlaps), and the
+            listed dirs that were not a directory at scan time.
+
+        Raises:
+            DuplicatePresetIdError: If two distinct files declare the same id.
         """
-        all_presets: list[PresetConfig] = []
+        discovery: Discovery[PresetConfig] = Discovery()
+        by_id: dict[str, tuple[Path, PresetConfig, Path]] = {}
+        seen_files: set[Path] = set()
         for directory in self._preset_dirs:
             resolved = directory.resolve()
-            if resolved.is_dir():
-                all_presets.extend(self.load_directory(resolved))
-        return sorted(all_presets, key=lambda p: p.id)
+            if not resolved.is_dir():
+                discovery.skipped.append(directory)
+                continue
+            entries = self._load_entries(resolved)
+            discovery.scanned[resolved] = len(entries)
+            for path, preset in entries:
+                if path in seen_files:
+                    continue
+                seen_files.add(path)
+                if preset.id in by_id:
+                    raise DuplicatePresetIdError(preset.id, by_id[preset.id][0], path)
+                by_id[preset.id] = (path, preset, resolved)
+        discovery.items = sorted(
+            ((preset, origin) for _, preset, origin in by_id.values()), key=lambda po: po[0].id
+        )
+        return discovery

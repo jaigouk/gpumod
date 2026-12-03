@@ -5,6 +5,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 # ── Path detection ─────────────────────────────────────────────────────
 
 
@@ -234,7 +236,8 @@ class TestInstallServerUnit:
         from gpumod.services.mcp_installer import install_server_unit
 
         unit_path = tmp_path / "gpumod-mcp.service"
-        unit_path.write_text("old content")
+        # gpumod-hs69.29: only a file gpumod provably wrote is overwritten.
+        unit_path.write_text("# Managed by gpumod (service: mcp-server).\nold content")
 
         install_server_unit(
             python_bin="/usr/bin/python3",
@@ -278,6 +281,115 @@ class TestInstallServerUnit:
         )
         second = (tmp_path / "gpumod-mcp.service").read_text()
         assert first == second
+
+
+class TestInstallServerOwnership:
+    """gpumod-hs69.29: the MCP unit goes through the same ownership, shadow and
+    atomic-write rules as every other gpumod unit writer.
+    """
+
+    _ARGS: dict[str, str] = {
+        "python_bin": "/usr/bin/python3",
+        "venv_bin": "/opt/gpumod/.venv/bin",
+        "working_dir": "/opt/gpumod",
+    }
+
+    def test_hand_written_unit_refused(self, tmp_path: Path) -> None:
+        from gpumod.services.mcp_installer import install_server_unit
+        from gpumod.services.unit_ownership import UnitOwnershipError
+
+        unit_path = tmp_path / "gpumod-mcp.service"
+        unit_path.write_text("[Unit]\nDescription=my own MCP unit, mentions gpumod\n")
+        with pytest.raises(UnitOwnershipError, match="--adopt"):
+            install_server_unit(**self._ARGS, unit_dir=tmp_path)
+        assert unit_path.read_text().startswith("[Unit]\nDescription=my own")
+
+    def test_refusal_suggests_install_server_adopt(self, tmp_path: Path) -> None:
+        from gpumod.services.mcp_installer import install_server_unit
+        from gpumod.services.unit_ownership import UnitOwnershipError
+
+        (tmp_path / "gpumod-mcp.service").write_text("[Unit]\n")
+        with pytest.raises(UnitOwnershipError) as exc:
+            install_server_unit(**self._ARGS, unit_dir=tmp_path)
+        assert "gpumod install-server --adopt" in str(exc.value)
+        assert "template install" not in str(exc.value)
+
+    def test_file_marked_for_another_service_refused(self, tmp_path: Path) -> None:
+        from gpumod.services.mcp_installer import install_server_unit
+        from gpumod.services.unit_ownership import UnitOwnershipError
+
+        (tmp_path / "gpumod-mcp.service").write_text("# Managed by gpumod (service: svc-a).\n")
+        with pytest.raises(UnitOwnershipError):
+            install_server_unit(**self._ARGS, unit_dir=tmp_path)
+
+    def test_adopt_backs_up_old_file(self, tmp_path: Path) -> None:
+        from gpumod.services.mcp_installer import install_server_unit
+
+        (tmp_path / "gpumod-mcp.service").write_text("[Unit]\nDescription=mine\n")
+        install_server_unit(**self._ARGS, unit_dir=tmp_path, adopt=True)
+        bak = tmp_path / "gpumod-mcp.service.gpumod-bak"
+        assert bak.read_text() == "[Unit]\nDescription=mine\n"
+
+    def test_owned_rewrite_makes_no_backup(self, tmp_path: Path) -> None:
+        from gpumod.services.mcp_installer import install_server_unit
+
+        install_server_unit(**self._ARGS, unit_dir=tmp_path)
+        install_server_unit(**self._ARGS, unit_dir=tmp_path, adopt=True)
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["gpumod-mcp.service"]
+
+    def test_adopt_takes_over(self, tmp_path: Path) -> None:
+        from gpumod.services.mcp_installer import install_server_unit
+        from gpumod.services.unit_ownership import is_gpumod_managed
+
+        unit_path = tmp_path / "gpumod-mcp.service"
+        unit_path.write_text("[Unit]\nDescription=mine\n")
+        install_server_unit(**self._ARGS, unit_dir=tmp_path, adopt=True)
+        assert is_gpumod_managed(unit_path.read_text())
+
+    def test_pre_marker_gpumod_unit_auto_adopted(self, tmp_path: Path) -> None:
+        from gpumod.services.mcp_installer import install_server_unit, render_mcp_unit
+        from gpumod.services.unit_ownership import strip_marker
+
+        rendered = render_mcp_unit(**self._ARGS)
+        unit_path = tmp_path / "gpumod-mcp.service"
+        unit_path.write_text(strip_marker(rendered))
+        install_server_unit(**self._ARGS, unit_dir=tmp_path)
+        assert unit_path.read_text() == rendered
+
+    def test_shadowing_unit_refused(self, tmp_path: Path) -> None:
+        from unittest.mock import patch
+
+        from gpumod.services import unit_ownership
+        from gpumod.services.mcp_installer import install_server_unit
+        from gpumod.services.unit_ownership import UnitShadowError
+
+        own, vendor = tmp_path / "own", tmp_path / "vendor"
+        vendor.mkdir()
+        (vendor / "gpumod-mcp.service").write_text("[Unit]\n")
+        with (
+            patch.object(unit_ownership, "unit_search_dirs", return_value=(own, vendor)),
+            pytest.raises(UnitShadowError, match="would shadow"),
+        ):
+            install_server_unit(**self._ARGS, unit_dir=own)
+        assert not (own / "gpumod-mcp.service").exists()
+
+    def test_writes_atomically(self, tmp_path: Path) -> None:
+        from unittest.mock import patch
+
+        from gpumod.services import mcp_installer
+
+        with patch.object(mcp_installer, "atomic_write_text") as mock_write:
+            mcp_installer.install_server_unit(**self._ARGS, unit_dir=tmp_path)
+        mock_write.assert_called_once()
+        assert mock_write.call_args.args[0] == tmp_path / "gpumod-mcp.service"
+
+    def test_dry_run_runs_no_checks(self, tmp_path: Path) -> None:
+        from gpumod.services.mcp_installer import install_server_unit
+
+        unit_path = tmp_path / "gpumod-mcp.service"
+        unit_path.write_text("[Unit]\nDescription=mine\n")
+        assert install_server_unit(**self._ARGS, unit_dir=tmp_path, dry_run=True) is None
+        assert unit_path.read_text() == "[Unit]\nDescription=mine\n"
 
 
 # ── CLI command ────────────────────────────────────────────────────────

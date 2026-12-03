@@ -269,6 +269,7 @@ class TestModeCreate:
         mock_svc = MagicMock()
         mock_svc.id = "svc-1"
         mock_ctx.db.get_service = AsyncMock(return_value=mock_svc)
+        mock_ctx.db.set_sync_origin = AsyncMock()
 
         with patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)):
             result = runner.invoke(
@@ -292,6 +293,8 @@ class TestModeCreate:
         assert inserted_mode.name == "Dev Mode"
         assert inserted_mode.description == "Development mode"
         mock_ctx.db.set_mode_services.assert_awaited_once()
+        # gpumod-hs69.25: DB-only mode is marked manual so sync/prune leave it alone.
+        mock_ctx.db.set_sync_origin.assert_awaited_once_with("mode", "dev-mode", "<manual>")
 
     def test_mode_create_validates_service_ids(self) -> None:
         mock_ctx = _make_mock_context()

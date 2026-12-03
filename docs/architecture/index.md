@@ -562,6 +562,13 @@ a subsequent model load can see "30GB needed vs 714MB free" and crash the system
 | **2** | VRAM wait timeout | free_mb >= required_mb within 120s | `ModeResult(success=False)` |
 | **3** | Driver preflight (llama.cpp) | free_mb >= service.vram_mb + 512MB | `InsufficientVRAMError` |
 
+**MTP accounting (systemd `ExecStartPre` VRAMCheck):** `gpumod preflight all`
+adds a 1500 MB MTP overhead only for `--spec-type draft-mtp` services whose
+`vram_mb` cannot already include the drafter. A declared draft file (`-md` /
+`--model-draft`) or an MTP checkpoint (`model_path` contains `MTP`) means
+`vram_mb` includes it. See
+[Presets Reference: Preflight VRAMCheck and MTP accounting](https://github.com/jaigouk/gpumod/blob/main/docs/internal/presets.md#preflight-vramcheck-and-mtp-accounting).
+
 **Manual curl Attack Vector:**
 
 Direct `curl POST /models/load` bypasses gpumod's ServiceManager. Mitigation:

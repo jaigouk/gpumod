@@ -16,6 +16,28 @@ from typing import Any
 
 import httpx
 
+# gpumod-hs69.21: OpenAI / llama-server protocol helpers live in
+# gpumod.benchmarks.llama_server; re-exported here (``X as X``) so existing
+# imports from this module keep working.
+from gpumod.benchmarks.llama_server import (
+    TOKENIZE_TIMEOUT_SECONDS as TOKENIZE_TIMEOUT_SECONDS,
+)
+from gpumod.benchmarks.llama_server import (
+    _token_count_from_response as _token_count_from_response,
+)
+from gpumod.benchmarks.llama_server import (
+    _tokenize_request_kwargs as _tokenize_request_kwargs,
+)
+from gpumod.benchmarks.llama_server import (
+    _tokenize_url as _tokenize_url,
+)
+from gpumod.benchmarks.llama_server import (
+    count_tokens_sync as count_tokens_sync,
+)
+from gpumod.benchmarks.llama_server import (
+    usage_reasoning_tokens as usage_reasoning_tokens,
+)
+
 
 class LlamaCppClient:
     """Client for llama.cpp OpenAI-compatible API.
@@ -33,6 +55,9 @@ class LlamaCppClient:
         self.timeout = timeout
         self._client: httpx.AsyncClient | None = None
         self.last_timing: dict[str, Any] | None = None
+        # Raw OpenAI-style ``usage`` block of the last response (vLLM puts
+        # ``completion_tokens_details.reasoning_tokens`` here). Resets per call.
+        self.last_usage: dict[str, Any] | None = None
         # Thinking-mode models (Qwen3.6) emit chain-of-thought in
         # `message.reasoning_content`. Resets per call.
         self.last_reasoning_content: str = ""
@@ -59,9 +84,13 @@ class LlamaCppClient:
         TimeoutError:
             If the request times out.
         """
-        if self._client is None:
-            self._client = httpx.AsyncClient(timeout=self.timeout)
+        # gpumod-hs69.3: reset per-call state BEFORE the request so a failed
+        # call never leaves the previous call's timing/usage behind.
+        self.last_timing = None
+        self.last_usage = None
+        self.last_reasoning_content = ""
 
+        client = self._get_client()
         url = f"{self.base_url}/v1/chat/completions"
 
         request_body: dict[str, Any] = {
@@ -70,7 +99,7 @@ class LlamaCppClient:
         }
 
         try:
-            response = await self._client.post(url, json=request_body)
+            response = await client.post(url, json=request_body)
         except httpx.ConnectError as e:
             msg = f"Cannot connect to llama.cpp server at {self.base_url}. Is it running?"
             raise ConnectionError(msg) from e
@@ -82,11 +111,12 @@ class LlamaCppClient:
         data: dict[str, Any] = response.json()
 
         # Extract timing from response body (preferred) or headers (fallback)
+        usage = data.get("usage")
+        self.last_usage = usage if isinstance(usage, dict) else None
         self._extract_timing(data, response.headers)
 
         choices: list[dict[str, Any]] = data.get("choices", [])
         if not choices:
-            self.last_reasoning_content = ""
             return ""
 
         message: dict[str, Any] = choices[0].get("message", {})
@@ -113,6 +143,9 @@ class LlamaCppClient:
             # for non-MTP runs so callers can distinguish absence from zero.
             self.last_timing = {
                 "prompt_tokens": body_timings.get("prompt_n", 0),
+                # Prompt tokens served from the prompt cache; prompt_n
+                # excludes them. None when the build does not report it.
+                "cached_tokens": body_timings.get("cache_n"),
                 "generated_tokens": body_timings.get("predicted_n", 0),
                 "prompt_ms": body_timings.get("prompt_ms", 0.0),
                 "generation_ms": body_timings.get("predicted_ms", 0.0),
@@ -152,6 +185,33 @@ class LlamaCppClient:
                     timing["generation_ms"] = float(value)
 
         self.last_timing = timing or None
+
+    @property
+    def last_reasoning_tokens(self) -> int | None:
+        """Server-reported reasoning tokens of the last call (vLLM), else None."""
+        return usage_reasoning_tokens(self.last_usage)
+
+    async def count_tokens(self, text: str) -> int | None:
+        """Count tokens in *text* via llama-server's ``POST /tokenize``.
+
+        llama-server never reports ``reasoning_tokens`` in ``usage``, so the
+        benchmark tokenizes ``reasoning_content`` itself. Returns ``None`` on
+        any transport error, non-2xx status, or unexpected body (e.g. a vLLM
+        endpoint without ``/tokenize``) so callers can record "unknown".
+        """
+        client = self._get_client()
+        try:
+            response = await client.post(
+                _tokenize_url(self.base_url), **_tokenize_request_kwargs(text)
+            )
+        except httpx.HTTPError:
+            return None
+        return _token_count_from_response(response)
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=self.timeout)
+        return self._client
 
     async def close(self) -> None:
         """Close the HTTP client."""

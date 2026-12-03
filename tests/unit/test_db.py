@@ -699,14 +699,14 @@ def _make_model_info(
 class TestSchemaV2:
     """Tests for schema-v2-introduced tables (kept; class name preserved)."""
 
-    async def test_schema_version_is_4(self, tmp_path: Path) -> None:
-        """Schema version should be 4 after connect (bumped for kv_cache_profile)."""
+    async def test_schema_version_is_current(self, tmp_path: Path) -> None:
+        """Schema version should be current (5) after connect (hs69.25: sync_origins)."""
         async with Database(tmp_path / "test.db") as db:
             conn = db._ensure_conn()
             cursor = await conn.execute("SELECT version FROM schema_version")
             row = await cursor.fetchone()
             assert row is not None
-            assert row[0] == 4
+            assert row[0] == 5
 
 
 class TestSchemaV3Migration:
@@ -1298,14 +1298,14 @@ class TestPopulateModeServices:
 class TestSchemaV4Migration:
     """Tests for v3→v4 migration: kv_cache_profile column on models table."""
 
-    async def test_schema_version_is_4(self, tmp_path: Path) -> None:
-        """Schema version should be 4 after connect."""
+    async def test_schema_version_is_current(self, tmp_path: Path) -> None:
+        """Schema version is current (5, hs69.25) after connect; v4 added kv_cache_profile."""
         async with Database(tmp_path / "test.db") as db:
             conn = db._ensure_conn()
             cursor = await conn.execute("SELECT version FROM schema_version")
             row = await cursor.fetchone()
             assert row is not None
-            assert row[0] == 4
+            assert row[0] == 5
 
     async def test_models_table_has_kv_cache_profile_column(self, tmp_path: Path) -> None:
         """Fresh DB should have kv_cache_profile column in models table."""

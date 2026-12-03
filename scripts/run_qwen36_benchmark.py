@@ -36,6 +36,11 @@ from gpumod.benchmarks.coding.levels import (
 )
 from gpumod.benchmarks.coding.llm_client import LlamaCppClient
 from gpumod.benchmarks.coding.metrics_collector import DefaultMetricsCollector
+from gpumod.benchmarks.coding.result_schema import (
+    TIMING_LEVEL_KEYS,
+    LevelArtifact,
+    serialize_level,
+)
 from gpumod.benchmarks.coding.scoring import calculate_confidence_interval, calculate_stats
 from gpumod.benchmarks.model_registry import REGISTRY, ModelSpec
 from gpumod.benchmarks.normalizers import CodeAnswerNormalizer, _strip_think_blocks
@@ -65,17 +70,28 @@ def _model_identity(model: ModelSpec) -> dict[str, Any]:
     }
 
 
-@dataclass
-class LevelArtifact:
-    level: int
-    name: str
-    points_possible: int
-    prompt: str
-    response: str
-    validation: dict[str, Any]
-    points_earned: int
-    duration_seconds: float
-    timestamp: str
+async def _level_perf_fields(client: Any, *, errored: bool) -> dict[str, Any]:
+    """Per-level token/timing fields for ``LevelArtifact`` (gpumod-hs69.3).
+
+    Every field is ``None`` when the request errored, so a previous level's
+    timing can never be recorded against a failed one. ``reasoning_tokens``
+    resolves as: usage details (vLLM) -> ``client.count_tokens(reasoning)``
+    (llama-server, which never reports it) when reasoning is non-empty -> None.
+    """
+    fields: dict[str, Any] = dict.fromkeys((*TIMING_LEVEL_KEYS, "reasoning_tokens"))
+    if errored:
+        return fields
+
+    timing = client.last_timing or {}
+    for key in TIMING_LEVEL_KEYS:
+        fields[key] = timing.get(key)
+
+    reasoning_tokens = client.last_reasoning_tokens
+    reasoning = client.last_reasoning_content
+    if reasoning_tokens is None and reasoning:
+        reasoning_tokens = await client.count_tokens(reasoning)
+    fields["reasoning_tokens"] = reasoning_tokens
+    return fields
 
 
 @dataclass
@@ -204,6 +220,7 @@ class ArchitectureBenchmark:
             start_time = time.perf_counter()
             timestamp = datetime.now(UTC).isoformat()
 
+            errored = False
             try:
                 response = await self.client.generate(
                     level_def.prompt,
@@ -212,6 +229,7 @@ class ArchitectureBenchmark:
                 )
             except Exception as e:
                 response = f"ERROR: {e}"
+                errored = True
             # gpumod-76l.3: Prefer `content` (the model's final answer);
             # `reasoning_content` holds the chain-of-thought, which often
             # contains DRAFT code the model later refined or rejected.
@@ -219,7 +237,9 @@ class ArchitectureBenchmark:
             # the polished final code. Only fall back to reasoning when
             # content has no code fence at all (model burned its budget
             # thinking without reaching final code).
-            reasoning = self.client.last_reasoning_content
+            # gpumod-hs69.3: an errored call has no reasoning of its own; never
+            # carry a previous level's reasoning into this artifact.
+            reasoning = "" if errored else self.client.last_reasoning_content
             # gpumod-nor9: extraction goes through the model's ResponseNormalizer
             # (default CodeAnswerNormalizer when the spec leaves it None). The
             # normalizer strips closed <think> blocks first so the fence search
@@ -241,27 +261,14 @@ class ArchitectureBenchmark:
             end_time = time.perf_counter()
             duration = end_time - start_time
 
-            draft_n: int | None = None
-            draft_n_accepted: int | None = None
-            if self.client.last_timing:
-                tokens = self.client.last_timing.get("generated_tokens", 0)
-                gen_ms = self.client.last_timing.get("generation_ms", 0.0)
-                ttft = self.client.last_timing.get("prompt_ms", 0) / 1000
-                gen_duration = gen_ms / 1000 if gen_ms > 0 else duration
-                draft_n = self.client.last_timing.get("draft_n")
-                draft_n_accepted = self.client.last_timing.get("draft_n_accepted")
-            else:
-                tokens = len(response) // 4 if response else 0
-                ttft = duration * 0.1
-                gen_duration = duration
+            # gpumod-hs69.3: an errored level records NO generation sample.
+            # Its timing may be stale, and a fabricated token count from the
+            # "ERROR: ..." text would drag mean_tps (and summary.tps.mean)
+            # towards zero.
+            if not errored:
+                self._record_generation(response, duration)
 
-            self.metrics_collector.record_generation(
-                tokens=tokens,
-                duration_seconds=gen_duration,
-                ttft_seconds=ttft,
-                draft_n=draft_n,
-                draft_n_accepted=draft_n_accepted,
-            )
+            perf = await _level_perf_fields(self.client, errored=errored)
 
             code = extract_code(extract_source)
             validation_result = self.validator.validate(code, level_def.test_code)
@@ -294,6 +301,7 @@ class ArchitectureBenchmark:
                 points_earned=points,
                 duration_seconds=duration,
                 timestamp=timestamp,
+                **perf,
             )
             level_artifacts.append(artifact)
 
@@ -306,6 +314,32 @@ class ArchitectureBenchmark:
             levels_passed=levels_passed,
             metrics=metrics,
             timestamp=datetime.now(UTC).isoformat(),
+        )
+
+    def _record_generation(self, response: str, duration: float) -> None:
+        """Feed one successful level's timing into the metrics collector."""
+        assert self.client is not None
+        draft_n: int | None = None
+        draft_n_accepted: int | None = None
+        timing = self.client.last_timing
+        if timing:
+            tokens = timing.get("generated_tokens", 0)
+            gen_ms = timing.get("generation_ms", 0.0)
+            ttft = timing.get("prompt_ms", 0) / 1000
+            gen_duration = gen_ms / 1000 if gen_ms > 0 else duration
+            draft_n = timing.get("draft_n")
+            draft_n_accepted = timing.get("draft_n_accepted")
+        else:
+            tokens = len(response) // 4 if response else 0
+            ttft = duration * 0.1
+            gen_duration = duration
+
+        self.metrics_collector.record_generation(
+            tokens=tokens,
+            duration_seconds=gen_duration,
+            ttft_seconds=ttft,
+            draft_n=draft_n,
+            draft_n_accepted=draft_n_accepted,
         )
 
     def _save_artifacts(self, run: BenchmarkRun) -> None:
@@ -346,16 +380,8 @@ class ArchitectureBenchmark:
                         "levels_passed": iteration.levels_passed,
                         "metrics": iteration.metrics,
                         "timestamp": iteration.timestamp,
-                        "levels": [
-                            {
-                                "level": lv.level,
-                                "name": lv.name,
-                                "points_earned": lv.points_earned,
-                                "validation": lv.validation,
-                                "duration_seconds": lv.duration_seconds,
-                            }
-                            for lv in iteration.levels
-                        ],
+                        # gpumod-hs69.3: same serializer as result_<model>.json.
+                        "levels": [serialize_level(lv) for lv in iteration.levels],
                     },
                     f,
                     indent=2,
@@ -374,18 +400,7 @@ class ArchitectureBenchmark:
                     "levels_passed": it.levels_passed,
                     "metrics": it.metrics,
                     "timestamp": it.timestamp,
-                    "levels": [
-                        {
-                            "level": lv.level,
-                            "name": lv.name,
-                            "points_possible": lv.points_possible,
-                            "points_earned": lv.points_earned,
-                            "validation": lv.validation,
-                            "duration_seconds": lv.duration_seconds,
-                            "timestamp": lv.timestamp,
-                        }
-                        for lv in it.levels
-                    ],
+                    "levels": [serialize_level(lv) for lv in it.levels],
                 }
                 for it in run.iterations
             ],

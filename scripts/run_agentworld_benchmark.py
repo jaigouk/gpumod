@@ -18,17 +18,22 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
+import httpx
 from openai import OpenAI
 
 from gpumod.benchmarks.agentworld.dataset import DOMAINS, load_samples
 from gpumod.benchmarks.agentworld.judge import ClaudeJudge
 from gpumod.benchmarks.agentworld.prompt import build_messages
 from gpumod.benchmarks.agentworld.scorer import DimensionScores, aggregate
+from gpumod.benchmarks.llama_server import count_tokens_sync, usage_reasoning_tokens
 from gpumod.benchmarks.normalizers import TextAnswerNormalizer
 
 
@@ -57,6 +62,90 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
+def _gen_metrics(resp: Any) -> dict[str, Any]:
+    """Per-request token/timing metrics from an OpenAI ``ChatCompletion`` (gpumod-hs69.6).
+
+    ``usage`` is standard OpenAI; ``timings`` is llama-server's non-standard
+    block, reachable via ``model_extra`` because the SDK model is
+    ``extra='allow'``. Every field is ``None`` when the server omits it
+    (``draft_*`` are absent on non-speculative runs; ``reasoning_tokens`` is
+    vLLM-only). The raw ``prompt_n``/``prompt_ms``/``predicted_n``/
+    ``predicted_ms`` are kept so throughput can be token-weighted later.
+    A malformed (non-dict) ``timings`` is ignored rather than raising.
+    """
+    usage = resp.usage.model_dump() if resp.usage is not None else None
+    raw_timings = (resp.model_extra or {}).get("timings")
+    timings: dict[str, Any] = raw_timings if isinstance(raw_timings, dict) else {}
+    return {
+        "prompt_tokens": usage.get("prompt_tokens") if usage else None,
+        "completion_tokens": usage.get("completion_tokens") if usage else None,
+        "reasoning_tokens": usage_reasoning_tokens(usage),
+        "prompt_n": timings.get("prompt_n"),
+        "prompt_ms": timings.get("prompt_ms"),
+        "predicted_n": timings.get("predicted_n"),
+        "predicted_ms": timings.get("predicted_ms"),
+        "prompt_per_second": timings.get("prompt_per_second"),
+        "predicted_per_second": timings.get("predicted_per_second"),
+        "draft_n": timings.get("draft_n"),
+        "draft_n_accepted": timings.get("draft_n_accepted"),
+    }
+
+
+def _server_root(base_url: str) -> str:
+    """Server root from the OpenAI-compatible URL (gpumod-hs69.20).
+
+    ``/tokenize`` lives at the server root, not under ``/v1``. Keeps scheme,
+    host and any path prefix (e.g. behind a gateway); drops a trailing
+    ``/v1`` (case-insensitive), the query string and the fragment.
+    """
+    url = httpx.URL(base_url)
+    path = url.path.rstrip("/")
+    if path.lower().endswith("/v1"):
+        path = path[: -len("/v1")]
+    return str(url.copy_with(path=path or "/", query=None, fragment=None)).rstrip("/")
+
+
+class _ReasoningTokenCounter:
+    """Counts reasoning tokens via the server's /tokenize (gpumod-hs69.20).
+
+    Wraps :func:`count_tokens_sync` and prints a one-time stderr warning the
+    first time counting fails, so a run that records only null
+    ``reasoning_tokens`` is visible instead of silent.
+    """
+
+    def __init__(self, server_root: str, *, http: httpx.Client) -> None:
+        self._root = server_root
+        self._http = http
+        self._warned = False
+
+    def __call__(self, text: str) -> int | None:
+        count = count_tokens_sync(self._root, text, http=self._http)
+        if count is None and not self._warned:
+            self._warned = True
+            print(
+                f"WARNING: POST {self._root}/tokenize failed; reasoning_tokens will be "
+                "null for samples that need the /tokenize fallback.",
+                file=sys.stderr,
+            )
+        return count
+
+
+def _fill_reasoning_tokens(
+    metrics: dict[str, Any],
+    reasoning: str | None,
+    count_tokens: Callable[[str], int | None],
+) -> None:
+    """Fill ``metrics["reasoning_tokens"]`` via /tokenize when usage lacks it (gpumod-hs69.20).
+
+    llama-server never reports reasoning tokens in ``usage``; re-tokenizing
+    ``reasoning_content`` gives an approximate count (same approach as the
+    coding runner). Skipped when usage already had it (vLLM) or there is no
+    reasoning; ``count_tokens`` returns ``None`` on any error.
+    """
+    if metrics.get("reasoning_tokens") is None and reasoning:
+        metrics["reasoning_tokens"] = count_tokens(reasoning)
+
+
 def main() -> int:
     args = parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -71,50 +160,60 @@ def main() -> int:
     # gpumod-nor9: strip <think> traces / route reasoning_content so reasoning
     # models are scored on their final prediction, not the raw CoT dump.
     normalizer = TextAnswerNormalizer()
-
     scored: list[tuple[str, DimensionScores]] = []
-    records: list[dict] = []
-    for i, s in enumerate(samples, 1):
-        messages = build_messages(s)
-        t0 = time.time()
-        try:
-            resp = gen.chat.completions.create(
-                model=args.model,
-                messages=messages,  # type: ignore[arg-type]
-                max_tokens=args.gen_max_tokens,
-                temperature=args.gen_temp,
-            )
-            msg = resp.choices[0].message
-            content = msg.content or ""
-            # openai SDK exposes non-standard fields (reasoning_content) via
-            # model_extra/getattr; absent -> None -> normalizer degrades to
-            # stripped content.
-            reasoning = getattr(msg, "reasoning_content", None)
-            prediction = normalizer.extract_answer(content, reasoning)
-        except Exception as exc:
-            print(f"[{i}/{len(samples)}] {s.task} GEN ERROR: {exc}")
-            continue
-        gen_s = time.time() - t0
-        try:
-            ds = judge.score(s.task, prediction, s.ground_truth)
-        except Exception as exc:
-            print(f"[{i}/{len(samples)}] {s.task} JUDGE ERROR: {exc}")
-            continue
-
-        scored.append((s.task, ds))
-        records.append(
-            {
-                "task": s.task,
-                "id": s.id,
-                "turn_idx": s.turn_idx,
-                "score_0_100": ds.score_0_100(),
-                "dimensions": asdict(ds),
-                "gen_seconds": round(gen_s, 2),
-                "prediction": prediction,
-                "ground_truth": s.ground_truth,
-            }
+    records: list[dict[str, Any]] = []
+    # gpumod-hs69.20: /tokenize fallback for reasoning_tokens. Called only
+    # after gen_seconds is measured, so it never inflates generation timing.
+    with httpx.Client() as tokenize_http:
+        count_reasoning_tokens = _ReasoningTokenCounter(
+            _server_root(args.base_url), http=tokenize_http
         )
-        print(f"[{i}/{len(samples)}] {s.task:9} score={ds.score_0_100():.1f}  ({gen_s:.1f}s gen)")
+        for i, s in enumerate(samples, 1):
+            messages = build_messages(s)
+            t0 = time.time()
+            try:
+                resp = gen.chat.completions.create(
+                    model=args.model,
+                    messages=messages,  # type: ignore[arg-type]
+                    max_tokens=args.gen_max_tokens,
+                    temperature=args.gen_temp,
+                )
+                msg = resp.choices[0].message
+                content = msg.content or ""
+                # openai SDK exposes non-standard fields (reasoning_content) via
+                # model_extra/getattr; absent -> None -> normalizer degrades to
+                # stripped content.
+                reasoning = getattr(msg, "reasoning_content", None)
+                prediction = normalizer.extract_answer(content, reasoning)
+                metrics = _gen_metrics(resp)
+            except Exception as exc:
+                print(f"[{i}/{len(samples)}] {s.task} GEN ERROR: {exc}")
+                continue
+            gen_s = time.time() - t0
+            try:
+                ds = judge.score(s.task, prediction, s.ground_truth)
+            except Exception as exc:
+                print(f"[{i}/{len(samples)}] {s.task} JUDGE ERROR: {exc}")
+                continue
+
+            _fill_reasoning_tokens(metrics, reasoning, count_reasoning_tokens)
+            scored.append((s.task, ds))
+            records.append(
+                {
+                    "task": s.task,
+                    "id": s.id,
+                    "turn_idx": s.turn_idx,
+                    "score_0_100": ds.score_0_100(),
+                    "dimensions": asdict(ds),
+                    "gen_seconds": round(gen_s, 2),
+                    **metrics,
+                    "prediction": prediction,
+                    "ground_truth": s.ground_truth,
+                }
+            )
+            print(
+                f"[{i}/{len(samples)}] {s.task:9} score={ds.score_0_100():.1f}  ({gen_s:.1f}s gen)"
+            )
 
     summary = aggregate(scored)
     result = {

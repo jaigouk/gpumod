@@ -5,6 +5,7 @@ TDD Phase: RED - Write failing tests first.
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -404,6 +405,254 @@ class TestLlamaCppClientTiming:
 
 
 # ---------------------------------------------------------------------------
+# gpumod-hs69.3: usage capture, per-call reset, cache_n, /tokenize
+# ---------------------------------------------------------------------------
+
+
+def _mock_response(body: dict[str, Any], status_code: int = 200) -> MagicMock:
+    response = MagicMock()
+    response.json.return_value = body
+    response.headers = {}
+    response.status_code = status_code
+    return response
+
+
+class TestLlamaCppClientUsageAndReset:
+    """last_usage capture, cache_n capture, and per-call state reset."""
+
+    @pytest.mark.asyncio
+    async def test_last_usage_captured_alongside_timings(self) -> None:
+        # llama-server emits BOTH `timings` and `usage`; the timings branch
+        # used to return early so usage was dropped. vLLM's
+        # completion_tokens_details.reasoning_tokens lives only in usage.
+        from gpumod.benchmarks.coding.llm_client import LlamaCppClient
+
+        client = LlamaCppClient(base_url="http://localhost:8080")
+        usage = {
+            "prompt_tokens": 50,
+            "completion_tokens": 64,
+            "completion_tokens_details": {"reasoning_tokens": 40},
+        }
+        client._client = AsyncMock()
+        client._client.post = AsyncMock(
+            return_value=_mock_response(
+                {
+                    "choices": [{"message": {"content": "x"}}],
+                    "timings": {"prompt_n": 21, "predicted_n": 64},
+                    "usage": usage,
+                }
+            )
+        )
+
+        await client.generate("prompt")
+
+        assert client.last_usage == usage
+        assert client.last_timing is not None
+        assert client.last_timing.get("generated_tokens") == 64
+
+    @pytest.mark.asyncio
+    async def test_captures_cache_n_as_cached_tokens(self) -> None:
+        # timings.prompt_n excludes prompt-cache hits; cache_n carries them.
+        from gpumod.benchmarks.coding.llm_client import LlamaCppClient
+
+        client = LlamaCppClient(base_url="http://localhost:8080")
+        client._client = AsyncMock()
+        client._client.post = AsyncMock(
+            return_value=_mock_response(
+                {
+                    "choices": [{"message": {"content": "x"}}],
+                    "timings": {"prompt_n": 21, "cache_n": 300, "predicted_n": 64},
+                }
+            )
+        )
+
+        await client.generate("prompt")
+
+        assert client.last_timing is not None
+        assert client.last_timing.get("cached_tokens") == 300
+
+    @pytest.mark.asyncio
+    async def test_last_timing_reset_each_call(self) -> None:
+        # Bug: on a failed call, last_timing still held the PREVIOUS call's
+        # values and the runner re-recorded them for the errored level.
+        import httpx
+
+        from gpumod.benchmarks.coding.llm_client import LlamaCppClient
+
+        client = LlamaCppClient(base_url="http://localhost:8080")
+        client._client = AsyncMock()
+        client._client.post = AsyncMock(
+            return_value=_mock_response(
+                {
+                    "choices": [{"message": {"content": "x", "reasoning_content": "r"}}],
+                    "timings": {"prompt_n": 21, "predicted_n": 64},
+                    "usage": {"prompt_tokens": 21, "completion_tokens": 64},
+                }
+            )
+        )
+        await client.generate("first")
+        assert client.last_timing is not None
+        assert client.last_usage is not None
+
+        client._client.post = AsyncMock(side_effect=httpx.ReadTimeout("slow"))
+        with pytest.raises(TimeoutError):
+            await client.generate("second")
+
+        assert client.last_timing is None
+        assert client.last_usage is None
+        assert client.last_reasoning_content == ""
+
+
+class TestLlamaCppClientReasoningTokens:
+    """gpumod-hs69.6: OpenAI usage parsing shared by coding + AgentWorld runners."""
+
+    @pytest.mark.asyncio
+    async def test_last_reasoning_tokens_from_usage_details(self) -> None:
+        # vLLM reports reasoning tokens in usage.completion_tokens_details.
+        from gpumod.benchmarks.coding.llm_client import LlamaCppClient
+
+        client = LlamaCppClient(base_url="http://localhost:8080")
+        client._client = AsyncMock()
+        client._client.post = AsyncMock(
+            return_value=_mock_response(
+                {
+                    "choices": [{"message": {"content": "x"}}],
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 900,
+                        "completion_tokens_details": {"reasoning_tokens": 700},
+                    },
+                }
+            )
+        )
+
+        await client.generate("prompt")
+
+        assert client.last_reasoning_tokens == 700
+
+    @pytest.mark.asyncio
+    async def test_last_reasoning_tokens_none_without_details(self) -> None:
+        # llama-server's usage has no completion_tokens_details.
+        from gpumod.benchmarks.coding.llm_client import LlamaCppClient
+
+        client = LlamaCppClient(base_url="http://localhost:8080")
+        client._client = AsyncMock()
+        client._client.post = AsyncMock(
+            return_value=_mock_response(
+                {
+                    "choices": [{"message": {"content": "x"}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 900},
+                }
+            )
+        )
+
+        await client.generate("prompt")
+
+        assert client.last_reasoning_tokens is None
+
+    def test_last_reasoning_tokens_none_before_any_call(self) -> None:
+        from gpumod.benchmarks.coding.llm_client import LlamaCppClient
+
+        assert LlamaCppClient(base_url="http://localhost:8080").last_reasoning_tokens is None
+
+    @pytest.mark.parametrize(
+        "usage",
+        [
+            None,
+            {},
+            {"completion_tokens_details": None},
+            {"completion_tokens_details": {}},
+            {"completion_tokens_details": {"reasoning_tokens": "7"}},
+            {"completion_tokens_details": {"reasoning_tokens": True}},
+        ],
+    )
+    def test_usage_reasoning_tokens_none_on_missing_or_malformed(
+        self, usage: dict[str, Any] | None
+    ) -> None:
+        from gpumod.benchmarks.coding.llm_client import usage_reasoning_tokens
+
+        assert usage_reasoning_tokens(usage) is None
+
+    def test_usage_reasoning_tokens_reads_details(self) -> None:
+        from gpumod.benchmarks.coding.llm_client import usage_reasoning_tokens
+
+        usage = {"completion_tokens_details": {"reasoning_tokens": 0}}
+        assert usage_reasoning_tokens(usage) == 0
+
+
+class TestLlamaCppClientCountTokens:
+    """count_tokens() via llama-server's /tokenize endpoint."""
+
+    @pytest.mark.asyncio
+    async def test_count_tokens_posts_content_to_tokenize(self) -> None:
+        from gpumod.benchmarks.coding.llm_client import LlamaCppClient
+
+        client = LlamaCppClient(base_url="http://localhost:8080/")
+        client._client = AsyncMock()
+        client._client.post = AsyncMock(return_value=_mock_response({"tokens": [1, 2, 3, 4]}))
+
+        count = await client.count_tokens("some reasoning")
+
+        assert count == 4
+        client._client.post.assert_awaited_once()
+        args, kwargs = client._client.post.await_args
+        assert args == ("http://localhost:8080/tokenize",)
+        assert kwargs["json"] == {"content": "some reasoning"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "outcome",
+        ["status_404", "connect_error", "timeout"],
+    )
+    async def test_count_tokens_none_on_http_error(self, outcome: str) -> None:
+        import httpx
+
+        from gpumod.benchmarks.coding.llm_client import LlamaCppClient
+
+        client = LlamaCppClient(base_url="http://localhost:8080")
+        client._client = AsyncMock()
+        if outcome == "status_404":
+            # e.g. vLLM has no /tokenize at this path.
+            client._client.post = AsyncMock(
+                return_value=_mock_response({"error": "not found"}, status_code=404)
+            )
+        elif outcome == "connect_error":
+            client._client.post = AsyncMock(side_effect=httpx.ConnectError("refused"))
+        else:
+            client._client.post = AsyncMock(side_effect=httpx.ReadTimeout("hung"))
+
+        assert await client.count_tokens("text") is None
+
+    @pytest.mark.asyncio
+    async def test_count_tokens_uses_short_request_timeout(self) -> None:
+        # A hung server must not stall a level for the full generate()
+        # timeout (900 s in the coding runner).
+        from gpumod.benchmarks.coding.llm_client import (
+            TOKENIZE_TIMEOUT_SECONDS,
+            LlamaCppClient,
+        )
+
+        client = LlamaCppClient(base_url="http://localhost:8080", timeout=900.0)
+        client._client = AsyncMock()
+        client._client.post = AsyncMock(return_value=_mock_response({"tokens": [1]}))
+
+        await client.count_tokens("text")
+
+        assert TOKENIZE_TIMEOUT_SECONDS <= 30.0
+        assert client._client.post.await_args.kwargs["timeout"] == TOKENIZE_TIMEOUT_SECONDS
+
+    @pytest.mark.asyncio
+    async def test_count_tokens_none_on_malformed_body(self) -> None:
+        from gpumod.benchmarks.coding.llm_client import LlamaCppClient
+
+        client = LlamaCppClient(base_url="http://localhost:8080")
+        client._client = AsyncMock()
+        client._client.post = AsyncMock(return_value=_mock_response({"unexpected": True}))
+
+        assert await client.count_tokens("text") is None
+
+
+# ---------------------------------------------------------------------------
 # LlamaCppClient protocol compliance tests
 # ---------------------------------------------------------------------------
 
@@ -424,3 +673,84 @@ class TestLlamaCppClientProtocol:
 
         # This should not raise - if it does, protocol is not satisfied
         accepts_llm_client(client)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# gpumod-hs69.20: synchronous /tokenize helper shared with the AgentWorld runner
+# ---------------------------------------------------------------------------
+
+
+class TestCountTokensSync:
+    """count_tokens_sync() shares /tokenize handling with LlamaCppClient.count_tokens.
+
+    Uses ``httpx.MockTransport``; nothing leaves the process.
+    """
+
+    @staticmethod
+    def _client(handler: Any) -> Any:
+        import httpx
+
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    def test_posts_content_to_tokenize_with_short_timeout(self) -> None:
+        import json
+
+        import httpx
+
+        from gpumod.benchmarks.coding.llm_client import (
+            TOKENIZE_TIMEOUT_SECONDS,
+            count_tokens_sync,
+        )
+
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json={"tokens": [1, 2, 3]})
+
+        with self._client(handler) as http:
+            count = count_tokens_sync("http://localhost:7112/", "some reasoning", http=http)
+
+        assert count == 3
+        assert len(seen) == 1
+        assert seen[0].method == "POST"
+        assert str(seen[0].url) == "http://localhost:7112/tokenize"
+        assert json.loads(seen[0].content) == {"content": "some reasoning"}
+        assert seen[0].extensions["timeout"]["read"] == TOKENIZE_TIMEOUT_SECONDS
+
+    @pytest.mark.parametrize(
+        "outcome",
+        ["status_404", "connect_error", "timeout", "malformed", "json_list", "no_tokens_key"],
+    )
+    def test_none_on_any_error(self, outcome: str) -> None:
+        import httpx
+
+        from gpumod.benchmarks.coding.llm_client import count_tokens_sync
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if outcome == "status_404":
+                return httpx.Response(404, json={"error": "not found"})
+            if outcome == "connect_error":
+                raise httpx.ConnectError("refused", request=request)
+            if outcome == "timeout":
+                raise httpx.ReadTimeout("hung", request=request)
+            if outcome == "json_list":
+                return httpx.Response(200, json=[1, 2])
+            if outcome == "no_tokens_key":
+                return httpx.Response(200, json={"n_tokens": 2})
+            return httpx.Response(200, text="not json")
+
+        with self._client(handler) as http:
+            assert count_tokens_sync("http://localhost:7112", "text", http=http) is None
+
+    def test_sync_and_async_share_request_shape(self) -> None:
+        # Review fix: one helper builds the /tokenize body + timeout for both paths.
+        from gpumod.benchmarks.coding.llm_client import (
+            TOKENIZE_TIMEOUT_SECONDS,
+            _tokenize_request_kwargs,
+        )
+
+        assert _tokenize_request_kwargs("abc") == {
+            "json": {"content": "abc"},
+            "timeout": TOKENIZE_TIMEOUT_SECONDS,
+        }

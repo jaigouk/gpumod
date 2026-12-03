@@ -6,6 +6,7 @@ metadata and system information.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -84,6 +85,9 @@ class PresetGenerator:
 
     # Characters not allowed in service IDs
     _INVALID_ID_CHARS = re.compile(r"[^a-z0-9-]")
+    # validate_service_id allows at most 64 chars; long ids get a hash suffix.
+    _MAX_ID_LEN = 64
+    _ID_HASH_LEN = 8
 
     # Default port range for auto-assignment
     _PORT_RANGE = (7000, 7999)
@@ -205,7 +209,22 @@ class PresetGenerator:
         if not service_id:
             service_id = "model"
 
-        return service_id
+        return self._cap_service_id(service_id)
+
+    @classmethod
+    def _cap_service_id(cls, service_id: str) -> str:
+        """Cap an id at ``_MAX_ID_LEN`` chars so it passes ``validate_service_id``.
+
+        Ids at or under the limit are returned unchanged. Longer ids keep a
+        clean prefix (no trailing '-') plus ``-<8 hex>``: the start of the
+        sha256 of the full id, so the result is deterministic and two long
+        names sharing a prefix do not collide (gpumod-hs69.23).
+        """
+        if len(service_id) <= cls._MAX_ID_LEN:
+            return service_id
+        digest = hashlib.sha256(service_id.encode()).hexdigest()[: cls._ID_HASH_LEN]
+        prefix = service_id[: cls._MAX_ID_LEN - cls._ID_HASH_LEN - 1].rstrip("-")
+        return f"{prefix}-{digest}"
 
     def _derive_human_name(self, repo_id: str, gguf_file: GGUFFile) -> str:
         """Derive a human-readable name.

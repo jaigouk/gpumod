@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from gpumod.validation import validate_service_id
 from gpumod.visualization import ComparisonView
 
 if TYPE_CHECKING:
@@ -23,7 +24,10 @@ _console = Console()
 # Helpers
 # ---------------------------------------------------------------------------
 
-_CONTEXT_RE = re.compile(r"^([a-zA-Z0-9][a-zA-Z0-9_\-]{0,63})=(\d+)$")
+# gpumod-hs69.16: split "key=tokens" here; the key itself is checked by the
+# shared validate_service_id rule (dotted preset ids allowed).
+# [0-9], not \d: \d also matches non-ASCII digits (gpumod-hs69.24).
+_CONTEXT_RE = re.compile(r"([^=]+)=([0-9]+)")
 
 
 def _parse_context_overrides(raw: list[str] | None) -> dict[str, int] | None:
@@ -49,11 +53,11 @@ def _parse_context_overrides(raw: list[str] | None) -> dict[str, int] | None:
 
     overrides: dict[str, int] = {}
     for entry in raw:
-        match = _CONTEXT_RE.match(entry)
+        match = _CONTEXT_RE.fullmatch(entry)
         if not match:
             msg = f"Invalid context override format: {entry!r} (expected 'service_id=tokens')"
             raise ValueError(msg)
-        overrides[match.group(1)] = int(match.group(2))
+        overrides[validate_service_id(match.group(1))] = int(match.group(2))
     return overrides or None
 
 

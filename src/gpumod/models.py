@@ -5,7 +5,9 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
+
+from gpumod.validation import validate_service_id
 
 
 class ModelSource(StrEnum):
@@ -263,6 +265,18 @@ class PresetConfig(BaseModel):
     compat: dict[str, str] | None = None
     unit_template: str | None = None
     unit_vars: dict[str, Any] = {}
+
+    @field_validator("id")
+    @classmethod
+    def _id_is_safe_service_id(cls, value: str) -> str:
+        """Reject ids that are unsafe as a unit name / ExecStartPre argument.
+
+        gpumod-hs69.24: the id becomes ``<id>.service`` and is rendered into
+        ``gpumod preflight all --service-id <id>``, so it must pass the shared
+        ``validate_service_id`` rule (dots allowed, max 64 chars). Invalid
+        preset files are skipped (with a warning) by ``load_directory``.
+        """
+        return validate_service_id(value)
 
 
 class SimulationAlternative(BaseModel):

@@ -30,6 +30,7 @@ from gpumod.benchmarks.coding.levels import (
 )
 from gpumod.benchmarks.coding.llm_client import LlamaCppClient
 from gpumod.benchmarks.coding.metrics_collector import DefaultMetricsCollector
+from gpumod.benchmarks.coding.result_schema import LevelArtifact, serialize_level
 from gpumod.benchmarks.coding.sampler_config import THINKING_CODING
 from gpumod.benchmarks.coding.scoring import calculate_confidence_interval, calculate_stats
 
@@ -85,21 +86,6 @@ PROVIDERS: dict[str, ProviderConfig] = {
 # ---------------------------------------------------------------------------
 # Result Data Classes
 # ---------------------------------------------------------------------------
-
-
-@dataclass
-class LevelArtifact:
-    """Artifact for a single level attempt."""
-
-    level: int
-    name: str
-    points_possible: int
-    prompt: str
-    response: str
-    validation: dict[str, Any]
-    points_earned: int
-    duration_seconds: float
-    timestamp: str
 
 
 @dataclass
@@ -380,16 +366,7 @@ class Qwen35Benchmark:
                         "levels_passed": iteration.levels_passed,
                         "metrics": iteration.metrics,
                         "timestamp": iteration.timestamp,
-                        "levels": [
-                            {
-                                "level": lv.level,
-                                "name": lv.name,
-                                "points_earned": lv.points_earned,
-                                "validation": lv.validation,
-                                "duration_seconds": lv.duration_seconds,
-                            }
-                            for lv in iteration.levels
-                        ],
+                        "levels": [serialize_level(lv) for lv in iteration.levels],
                     },
                     f,
                     indent=2,
@@ -409,19 +386,8 @@ class Qwen35Benchmark:
                     "levels_passed": it.levels_passed,
                     "metrics": it.metrics,
                     "timestamp": it.timestamp,
-                    "levels": [
-                        {
-                            "level": lv.level,
-                            "name": lv.name,
-                            "points_possible": lv.points_possible,
-                            "points_earned": lv.points_earned,
-                            "validation": lv.validation,
-                            "duration_seconds": lv.duration_seconds,
-                            "timestamp": lv.timestamp,
-                            # Store response in artifacts, not in main JSON
-                        }
-                        for lv in it.levels
-                    ],
+                    # Response text lives in artifacts, not in the main JSON.
+                    "levels": [serialize_level(lv) for lv in it.levels],
                 }
                 for it in run.iterations
             ],

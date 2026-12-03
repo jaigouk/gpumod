@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 import aiosqlite
@@ -25,11 +26,12 @@ from gpumod.models import (
 from gpumod.validation import validate_extra_config, validate_model_id, validate_vram_mb
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
 
 _CREATE_TABLES = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -95,6 +97,16 @@ CREATE TABLE IF NOT EXISTS models (
     fetched_at TIMESTAMP,
     notes TEXT
 );
+
+-- gpumod-hs69.25 (v5): the YAML search dir each synced preset/mode came
+-- from, so a sync only deletes items whose origin dir it can see.
+CREATE TABLE IF NOT EXISTS sync_origins (
+    kind TEXT NOT NULL CHECK (kind IN ('preset', 'mode')),
+    item_id TEXT NOT NULL,
+    origin_dir TEXT NOT NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (kind, item_id)
+);
 """
 
 
@@ -104,6 +116,7 @@ class Database:
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
         self._conn: aiosqlite.Connection | None = None
+        self._in_tx = False
 
     async def connect(self) -> None:
         """Open the database connection and ensure the schema exists."""
@@ -115,6 +128,9 @@ class Database:
         await self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.row_factory = aiosqlite.Row
 
+        # Read the stored version before anything bumps it (gpumod-hs69.25).
+        previous_version = await self._stored_version()
+
         await self._conn.executescript(_CREATE_TABLES)
 
         # Migrations for databases created on an older schema. CREATE TABLE
@@ -122,6 +138,7 @@ class Database:
         # column added after the initial release needs an ALTER here.
         await self._migrate_services_v3()
         await self._migrate_models_v4()
+        await self._migrate_sync_origins_v5(previous_version)
 
         # Manage schema version: insert if empty, update if outdated.
         cursor = await self._conn.execute("SELECT COUNT(*) FROM schema_version")
@@ -165,6 +182,89 @@ class Database:
             await self._conn.execute(
                 "ALTER TABLE models ADD COLUMN kv_cache_profile TEXT",
             )
+
+    async def _stored_version(self) -> int | None:
+        """Schema version recorded in the file, or ``None`` for a new DB."""
+        assert self._conn is not None
+        cursor = await self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'"
+        )
+        if await cursor.fetchone() is None:
+            return None
+        cursor = await self._conn.execute("SELECT MAX(version) FROM schema_version")
+        row = await cursor.fetchone()
+        return int(row[0]) if row is not None and row[0] is not None else None
+
+    async def _migrate_sync_origins_v5(self, previous_version: int | None) -> None:
+        """Ensure ``sync_origins`` exists and is trustworthy (v4 → v5).
+
+        The table is new in v5 (no column changes), so ``_CREATE_TABLES``
+        already creates it on a v4 DB; this check makes the step explicit and
+        fails loudly if it did not happen. Existing services/modes get no
+        origin rows: their origin is "unknown" until the next sync that
+        discovers them records it.
+
+        Downgrade then re-upgrade (gpumod-hs69.25 review): a v4 build opening
+        a v5 DB sets the version to 4 and syncs without maintaining
+        ``sync_origins``, so recorded origins may be stale (a preset moved
+        dirs). When the stored version is below 5 and origin rows exist, they
+        are all cleared: every origin becomes unknown, which sync keeps.
+        Safe to re-run.
+        """
+        assert self._conn is not None
+        cursor = await self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='sync_origins'"
+        )
+        if await cursor.fetchone() is None:
+            msg = "schema v5 migration failed: sync_origins table missing"
+            raise RuntimeError(msg)
+        if previous_version is not None and previous_version < 5:
+            cursor = await self._conn.execute("SELECT COUNT(*) FROM sync_origins")
+            row = await cursor.fetchone()
+            if row is not None and row[0]:
+                await self._conn.execute("DELETE FROM sync_origins")
+                logger.warning(
+                    "Database was opened by an older gpumod (schema v%d); cleared %d "
+                    "recorded preset/mode origin(s). Affected items are kept until a "
+                    "sync finds their YAML again.",
+                    previous_version,
+                    row[0],
+                )
+
+    @property
+    def in_transaction(self) -> bool:
+        """True inside :meth:`transaction`."""
+        return self._in_tx
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[None]:
+        """Run the body as one ``BEGIN IMMEDIATE`` transaction (gpumod-hs69.25).
+
+        Takes the write lock up front, so another process cannot write between
+        the body's reads and deletes. Commits on success, rolls back on error.
+        Methods that normally commit per call defer to this transaction.
+        """
+        conn = self._ensure_conn()
+        if self._in_tx:
+            msg = "nested Database.transaction() is not supported"
+            raise RuntimeError(msg)
+        await conn.commit()  # close any implicit transaction first
+        await conn.execute("BEGIN IMMEDIATE")
+        self._in_tx = True
+        try:
+            yield
+        except BaseException:
+            await conn.rollback()
+            raise
+        else:
+            await conn.commit()
+        finally:
+            self._in_tx = False
+
+    async def _commit(self) -> None:
+        """Commit unless inside :meth:`transaction` (which commits at its end)."""
+        if not self._in_tx:
+            await self._ensure_conn().commit()
 
     async def close(self) -> None:
         """Close the database connection."""
@@ -375,7 +475,10 @@ class Database:
         """Delete a service by ID."""
         conn = self._ensure_conn()
         await conn.execute("DELETE FROM services WHERE id = ?", (service_id,))
-        await conn.commit()
+        await conn.execute(
+            "DELETE FROM sync_origins WHERE kind = 'preset' AND item_id = ?", (service_id,)
+        )
+        await self._commit()
         logger.debug("Deleted service %r", service_id)
 
     # ------------------------------------------------------------------
@@ -469,7 +572,10 @@ class Database:
         """Delete a mode by ID."""
         conn = self._ensure_conn()
         await conn.execute("DELETE FROM modes WHERE id = ?", (mode_id,))
-        await conn.commit()
+        await conn.execute(
+            "DELETE FROM sync_origins WHERE kind = 'mode' AND item_id = ?", (mode_id,)
+        )
+        await self._commit()
         logger.debug("Deleted mode %r", mode_id)
 
     async def get_mode_services(self, mode_id: str) -> list[Service]:
@@ -514,6 +620,33 @@ class Database:
     # ------------------------------------------------------------------
     # Settings
     # ------------------------------------------------------------------
+
+    # ------------------------------------------------------------------
+    # Sync origins (gpumod-hs69.25)
+    # ------------------------------------------------------------------
+
+    async def get_sync_origins(self, kind: str) -> dict[str, str]:
+        """Return ``{item_id: origin_dir}`` for *kind* (``"preset"`` or ``"mode"``)."""
+        conn = self._ensure_conn()
+        cursor = await conn.execute(
+            "SELECT item_id, origin_dir FROM sync_origins WHERE kind = ?", (kind,)
+        )
+        return {str(row["item_id"]): str(row["origin_dir"]) for row in await cursor.fetchall()}
+
+    async def set_sync_origin(self, kind: str, item_id: str, origin_dir: str) -> None:
+        """Upsert the origin dir of one synced preset or mode."""
+        conn = self._ensure_conn()
+        await conn.execute(
+            """
+            INSERT INTO sync_origins (kind, item_id, origin_dir, updated_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(kind, item_id) DO UPDATE SET
+                origin_dir = excluded.origin_dir,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (kind, item_id, origin_dir),
+        )
+        await self._commit()
 
     async def get_setting(self, key: str, default: str | None = None) -> str | None:
         """Return the value for a setting key, or *default* if not found."""

@@ -1,4 +1,8 @@
-"""Doctor CLI — `gpumod doctor venv` (gpumod-ng7).
+"""Doctor CLI — `gpumod doctor venv|sysctl|oom-protection|units`.
+
+``units`` (gpumod-hs69.28) audits the systemd user unit directory; see
+:mod:`gpumod.services.unit_audit`. The rest of this docstring is about
+``venv`` (gpumod-ng7).
 
 Validates a service's driver venv against the PEP 440 specifiers declared
 in either the service's inline ``compat`` field, or a shipped profile
@@ -177,3 +181,89 @@ def oom_protection_command() -> None:
 
     sys.stderr.write(f"[oom-protection] {result.remediation}\n")
     raise typer.Exit(code=1)
+
+
+@doctor_app.command("units")
+def units_command(
+    unit_dir: str = typer.Option(
+        None,
+        "--unit-dir",
+        help="systemd user unit directory to audit (default: ~/.config/systemd/user).",
+    ),
+) -> None:
+    """Audit unit files against registered services (gpumod-hs69.28). Report only.
+
+    Findings: gpumod-marked unit files with no registered service (orphaned),
+    registered services with no unit file (missing), and unmarked files at a
+    registered service's path that gpumod will not overwrite without
+    ``--adopt``. Unmarked, unregistered files (not gpumod's) are only counted.
+    Nothing is modified or deleted.
+
+    Exit codes:
+      0 — no findings
+      1 — at least one finding
+    """
+    from pathlib import Path
+
+    from gpumod.cli import cli_context, run_async
+    from gpumod.services.unit_audit import RegisteredUnit, audit_units
+    from gpumod.services.unit_installer import _SYSTEMD_UNIT_DIR, _build_settings
+    from gpumod.validation import safe_unit_stem
+
+    target = Path(unit_dir).expanduser() if unit_dir else _SYSTEMD_UNIT_DIR
+
+    async def _cmd() -> None:
+        async with cli_context(no_sync=True) as ctx:
+            services = await ctx.registry.list_all()
+            settings = await _build_settings(ctx.db)
+            registered: dict[str, RegisteredUnit] = {}
+            for svc in services:
+                if not svc.unit_name:
+                    continue
+                try:
+                    name = f"{safe_unit_stem(svc.unit_name)}.service"
+                except ValueError:
+                    continue
+                try:
+                    rendered: str | None = ctx.template_engine.render_service_unit(
+                        svc, settings, unit_vars=svc.extra_config.get("unit_vars")
+                    )
+                except Exception:
+                    rendered = None
+                registered[name] = RegisteredUnit(svc.id, rendered)
+
+        result = audit_units(target, registered)
+        typer.echo(f"unit dir: {_display_path(target)}")
+        for ref in result.orphaned:
+            owner = ref.service_id or "unknown"
+            typer.echo(f"[orphaned] {ref.file} (gpumod marker, service {owner} not registered)")
+        for ref in result.missing:
+            typer.echo(f"[missing] {ref.service_id}: no unit file {ref.file}")
+        for ref in result.needs_adopt:
+            typer.echo(
+                f"[needs-adopt] {ref.file} (service {ref.service_id}): not gpumod-marked; "
+                f"run `gpumod template install {ref.service_id} --yes --adopt` to take it over"
+            )
+        if result.auto_adoptable:
+            typer.echo(
+                f"[info] {len(result.auto_adoptable)} unmarked unit(s) match the current "
+                "render and will be adopted automatically on the next install"
+            )
+        typer.echo(
+            f"units: {len(result.managed)} managed, {len(result.orphaned)} orphaned, "
+            f"{len(result.missing)} missing, {len(result.needs_adopt)} need --adopt; "
+            f"ignored {result.ignored_count} unmarked, unregistered unit file(s) "
+            "(not managed by gpumod)"
+        )
+        raise typer.Exit(code=0 if result.ok else 1)
+
+    run_async(_cmd())
+
+
+def _display_path(path: object) -> str:
+    """Show the home directory as ``~`` (output may be pasted into public issues)."""
+    from pathlib import Path
+
+    text = str(path)
+    home = str(Path.home())
+    return "~" + text[len(home) :] if home not in ("", "/") and text.startswith(home) else text

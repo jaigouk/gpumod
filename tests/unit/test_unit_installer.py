@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -33,6 +34,11 @@ def _make_service(
         unit_name=unit_name,
         extra_config={"unit_vars": {"gpu_mem_util": 0.35}},
     )
+
+
+def _files_under(root: Path) -> list[Path]:
+    """All regular files below *root* (sync helper for async tests)."""
+    return [p for p in root.rglob("*") if p.is_file()]
 
 
 def _make_installer(tmp_path: Path) -> tuple[UnitFileInstaller, MagicMock, AsyncMock]:
@@ -99,18 +105,25 @@ class TestUnitFileInstaller:
     async def test_regenerates_unit_file_when_content_changed(self, tmp_path: Path) -> None:
         """When unit file exists but config changed, it should be regenerated."""
         installer, mock_engine, _ = _make_installer(tmp_path)
+        # gpumod-hs69.26: the render carries this service's marker, and an
+        # existing file is only rewritten if its marker names the same service.
+        mock_engine.render_service_unit = MagicMock(
+            return_value="# Managed by gpumod (service: vllm-chat). x\n[Unit]\nDescription=NEW\n"
+        )
         service = _make_service()
 
         # Pre-create the file with DIFFERENT content (old config)
         unit_path = tmp_path / "vllm-chat.service"
-        unit_path.write_text("[Unit]\nDescription=OLD CONFIG\n")
+        unit_path.write_text(
+            "# Managed by gpumod (service: vllm-chat).\n[Unit]\nDescription=OLD\n"
+        )
 
         await installer.ensure_unit_file(service)
 
         # Should be overwritten with new rendered content
         new_content = unit_path.read_text()
         assert "[Unit]" in new_content
-        assert "OLD CONFIG" not in new_content
+        assert "OLD" not in new_content
         mock_engine.render_service_unit.assert_called_once()
         # Daemon reload needed since file changed
         assert installer._daemon_reload_needed
@@ -189,6 +202,170 @@ class TestUnitFileInstaller:
         assert (tmp_path / "svc-a.service").exists()
         assert (tmp_path / "svc-b.service").exists()
 
+    # gpumod-hs69.16(a): same name-safety rule as `gpumod template install`.
+    @pytest.mark.asyncio
+    async def test_installs_dotted_unit_name(self, tmp_path: Path) -> None:
+        installer, _, _ = _make_installer(tmp_path)
+        svc = _make_service("laguna-s-2.1-q2kxl", "laguna-s-2.1-q2kxl.service")
+
+        await installer.ensure_unit_file(svc)
+
+        assert (tmp_path / "laguna-s-2.1-q2kxl.service").exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "unit_name", ["../evil.service", "sub/evil.service", ".hidden.service", "a..b.service"]
+    )
+    async def test_rejects_unsafe_unit_name_without_writing(
+        self, tmp_path: Path, unit_name: str
+    ) -> None:
+        unit_dir = tmp_path / "units"
+        installer = UnitFileInstaller(
+            db=AsyncMock(get_setting=AsyncMock(return_value=None)),
+            template_engine=MagicMock(render_service_unit=MagicMock(return_value="[Unit]\n")),
+            unit_dir=unit_dir,
+        )
+        svc = _make_service("svc-a", unit_name)
+
+        with pytest.raises(ValueError, match="Unsafe unit name"):
+            await installer.ensure_unit_file(svc)
+
+        assert _files_under(tmp_path) == []
+        assert installer._daemon_reload_needed is False
+
+
+class TestHs6924InstallerHardening:
+    """gpumod-hs69.24 items 3-5: file name from the validated stem, atomic writes."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("unit_name", "expected_file"),
+        [("svc-a", "svc-a.service"), ("laguna-s-2.1-q2kxl.service", "laguna-s-2.1-q2kxl.service")],
+    )
+    async def test_writes_stem_dot_service(
+        self, tmp_path: Path, unit_name: str, expected_file: str
+    ) -> None:
+        installer, _, _ = _make_installer(tmp_path)
+        await installer.ensure_unit_file(_make_service("svc-a", unit_name))
+        assert sorted(p.name for p in _files_under(tmp_path)) == [expected_file]
+
+    def test_atomic_write_text_replaces_content(self, tmp_path: Path) -> None:
+        from gpumod.services.unit_installer import atomic_write_text
+
+        target = tmp_path / "x.service"
+        target.write_text("old")
+        atomic_write_text(target, "new")
+        assert target.read_text() == "new"
+        assert [p.name for p in tmp_path.iterdir()] == ["x.service"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("unit_name", ["default.target", "default.target.service"])
+    async def test_rejects_other_unit_type_suffix(self, tmp_path: Path, unit_name: str) -> None:
+        # hs69.24 review MINOR-1: writing default.target.service while drivers
+        # start/stop the real default.target must be impossible.
+        installer, _, _ = _make_installer(tmp_path)
+        with pytest.raises(ValueError, match="Unsafe unit name"):
+            await installer.ensure_unit_file(_make_service("svc-a", unit_name))
+        assert _files_under(tmp_path) == []
+
+    # hs69.24 review MINOR-2: unit files can carry tokens in Environment= lines,
+    # so they are never made more readable than the umask (or existing file) allows.
+    @pytest.mark.parametrize(("umask", "expected"), [(0o022, 0o644), (0o077, 0o600)])
+    def test_new_file_mode_follows_umask(self, tmp_path: Path, umask: int, expected: int) -> None:
+        from gpumod.services.unit_installer import atomic_write_text
+
+        target = tmp_path / "x.service"
+        old = os.umask(umask)
+        try:
+            atomic_write_text(target, "new")
+        finally:
+            os.umask(old)
+        assert target.stat().st_mode & 0o777 == expected
+
+    def test_existing_file_mode_preserved(self, tmp_path: Path) -> None:
+        from gpumod.services.unit_installer import atomic_write_text
+
+        target = tmp_path / "x.service"
+        target.write_text("old")
+        target.chmod(0o600)
+        old = os.umask(0o022)
+        try:
+            atomic_write_text(target, "new")
+        finally:
+            os.umask(old)
+        assert target.read_text() == "new"
+        assert target.stat().st_mode & 0o777 == 0o600
+
+    def test_max_length_stem_can_be_written(self, tmp_path: Path) -> None:
+        # MINOR-3: any stem UNIT_NAME_RE accepts (245 chars) must be writable;
+        # a temp name derived from the target name would exceed NAME_MAX.
+        from gpumod.services.unit_installer import atomic_write_text
+        from gpumod.validation import safe_unit_stem
+
+        stem = safe_unit_stem("x" * 245 + ".service")
+        target = tmp_path / f"{stem}.service"
+        atomic_write_text(target, "new")
+        assert target.read_text() == "new"
+        assert [p.name for p in tmp_path.iterdir()] == [target.name]
+
+    def test_fdopen_failure_closes_fd_and_removes_temp(self, tmp_path: Path) -> None:
+        # NIT: the mkstemp fd must not leak if os.fdopen raises.
+        from gpumod.services import unit_installer
+
+        real_close = os.close
+        with (
+            patch.object(unit_installer.os, "fdopen", side_effect=OSError("fdopen")),
+            patch.object(unit_installer.os, "close", side_effect=real_close) as mock_close,
+            pytest.raises(OSError, match="fdopen"),
+        ):
+            unit_installer.atomic_write_text(tmp_path / "x.service", "new")
+        mock_close.assert_called_once()
+        assert list(tmp_path.iterdir()) == []
+
+    def test_symlinked_target_link_replaced_outside_untouched(self, tmp_path: Path) -> None:
+        # The symlink itself is replaced by a regular file; the file it pointed
+        # to (possibly outside the unit dir) is never written.
+        from gpumod.services.unit_installer import atomic_write_text
+
+        unit_dir = tmp_path / "units"
+        outside = tmp_path / "outside.service"
+        unit_dir.mkdir()
+        outside.write_text("outside")
+        outside.chmod(0o644)
+        link = unit_dir / "x.service"
+        link.symlink_to(outside)
+        old = os.umask(0o077)
+        try:
+            atomic_write_text(link, "new")
+        finally:
+            os.umask(old)
+        assert not link.is_symlink()
+        assert link.read_text() == "new"
+        assert outside.read_text() == "outside"
+        # A symlink's target mode is not inherited; the umask default applies.
+        assert link.stat().st_mode & 0o777 == 0o600
+
+    def test_atomic_write_text_failure_keeps_old_file(self, tmp_path: Path) -> None:
+        from gpumod.services.unit_installer import atomic_write_text
+
+        target = tmp_path / "x.service"
+        target.write_text("old")
+        with (
+            patch("gpumod.services.unit_installer.os.replace", side_effect=OSError("boom")),
+            pytest.raises(OSError, match="boom"),
+        ):
+            atomic_write_text(target, "new")
+        assert target.read_text() == "old"
+        assert [p.name for p in tmp_path.iterdir()] == ["x.service"]  # no temp left
+
+    @pytest.mark.asyncio
+    async def test_installer_writes_atomically(self, tmp_path: Path) -> None:
+        installer, _, _ = _make_installer(tmp_path)
+        with patch("gpumod.services.unit_installer.atomic_write_text") as mock_write:
+            await installer.ensure_unit_file(_make_service())
+        mock_write.assert_called_once()
+        assert mock_write.call_args[0][0] == tmp_path / "vllm-chat.service"
+
 
 class TestDaemonReload:
     """Tests for daemon_reload_if_needed."""
@@ -223,6 +400,110 @@ class TestDaemonReload:
         await installer.daemon_reload_if_needed()
 
         mock_exec.assert_not_called()
+
+
+class TestOwnershipAndShadowing:
+    """gpumod-hs69.26: the auto-installer never adopts unowned files and never
+    installs a unit that shadows one in another systemd user unit directory.
+    """
+
+    _MARKED = "# Managed by gpumod (service: vllm-chat). x\n"
+    _BODY = "[Unit]\nDescription=Test\n[Service]\nExecStart=/usr/bin/test\n"
+
+    def _installer(self, tmp_path: Path) -> tuple[UnitFileInstaller, MagicMock]:
+        installer, mock_engine, _ = _make_installer(tmp_path)
+        mock_engine.render_service_unit = MagicMock(return_value=self._MARKED + self._BODY)
+        return installer, mock_engine
+
+    @pytest.mark.asyncio
+    async def test_hand_written_file_refused(self, tmp_path: Path) -> None:
+        from gpumod.services.unit_ownership import UnitOwnershipError
+
+        installer, _ = self._installer(tmp_path)
+        unit_path = tmp_path / "vllm-chat.service"
+        unit_path.write_text("[Unit]\nDescription=mine, mentions gpumod\n")
+        with pytest.raises(UnitOwnershipError, match="--adopt"):
+            await installer.ensure_unit_file(_make_service())
+        assert unit_path.read_text() == "[Unit]\nDescription=mine, mentions gpumod\n"
+        assert installer._daemon_reload_needed is False
+
+    @pytest.mark.asyncio
+    async def test_pre_marker_gpumod_file_auto_adopted(self, tmp_path: Path) -> None:
+        installer, _ = self._installer(tmp_path)
+        unit_path = tmp_path / "vllm-chat.service"
+        unit_path.write_text(self._BODY)  # identical to the render minus the marker
+        await installer.ensure_unit_file(_make_service())
+        assert unit_path.read_text() == self._MARKED + self._BODY
+        assert installer._daemon_reload_needed is True
+
+    @pytest.mark.asyncio
+    async def test_dangling_symlink_refused(self, tmp_path: Path) -> None:
+        from gpumod.services.unit_ownership import UnitOwnershipError
+
+        installer, _ = self._installer(tmp_path)
+        link = tmp_path / "vllm-chat.service"
+        link.symlink_to(tmp_path / "gone.service")
+        with pytest.raises(UnitOwnershipError):
+            await installer.ensure_unit_file(_make_service())
+        assert link.is_symlink()
+        assert installer._daemon_reload_needed is False
+
+    @pytest.mark.asyncio
+    async def test_file_marked_for_other_service_refused(self, tmp_path: Path) -> None:
+        from gpumod.services.unit_ownership import UnitOwnershipError
+
+        installer, _ = self._installer(tmp_path)
+        unit_path = tmp_path / "vllm-chat.service"
+        unit_path.write_text("# Managed by gpumod (service: other). x\n[Unit]\n")
+        with pytest.raises(UnitOwnershipError):
+            await installer.ensure_unit_file(_make_service())
+
+    @pytest.mark.asyncio
+    async def test_shadowing_unit_refused(self, tmp_path: Path) -> None:
+        from gpumod.services import unit_ownership
+        from gpumod.services.unit_ownership import UnitShadowError
+
+        own, vendor = tmp_path / "own", tmp_path / "vendor"
+        vendor.mkdir()
+        (vendor / "vllm-chat.service").write_text("[Unit]\n")
+        installer, _ = self._installer(own)
+        with (
+            patch.object(unit_ownership, "unit_search_dirs", return_value=(own, vendor)),
+            pytest.raises(UnitShadowError, match="would shadow"),
+        ):
+            await installer.ensure_unit_file(_make_service())
+        assert not (own / "vllm-chat.service").exists()
+
+
+class TestDaemonReloadHardening:
+    """hs69.24 review MINOR-5: daemon-reload uses the systemd env and logs failures."""
+
+    @pytest.mark.asyncio
+    async def test_reload_passes_systemd_env(self, tmp_path: Path) -> None:
+        proc = AsyncMock(returncode=0)
+        proc.communicate = AsyncMock(return_value=(b"", b""))
+        env = {"XDG_RUNTIME_DIR": "/run/user/1000", "DBUS_SESSION_BUS_ADDRESS": "x"}
+        installer, _, _ = _make_installer(tmp_path)
+        installer._daemon_reload_needed = True
+        with (
+            patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)) as mock_exec,
+            patch("gpumod.services.unit_installer.get_systemd_env", return_value=env),
+        ):
+            await installer.daemon_reload_if_needed()
+        assert mock_exec.call_args.kwargs["env"] == env
+
+    @pytest.mark.asyncio
+    async def test_reload_logs_nonzero_return_code(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        proc = AsyncMock(returncode=1)
+        proc.communicate = AsyncMock(return_value=(b"", b"Failed to connect to bus"))
+        installer, _, _ = _make_installer(tmp_path)
+        installer._daemon_reload_needed = True
+        with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)):
+            await installer.daemon_reload_if_needed()
+        assert "daemon-reload failed" in caplog.text
+        assert "Failed to connect to bus" in caplog.text
 
 
 class TestLifecycleIntegration:
@@ -260,6 +541,57 @@ class TestLifecycleIntegration:
 
         mock_installer.ensure_unit_file.assert_called_once_with(service)
         mock_installer.daemon_reload_if_needed.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_lifecycle_reloads_even_when_ensure_unit_file_raises(self) -> None:
+        """gpumod-hs69.24 item 4: units already written still get daemon-reload."""
+        from gpumod.services.lifecycle import LifecycleManager
+
+        service = _make_service()
+        mock_registry = AsyncMock()
+        mock_registry.get = AsyncMock(return_value=service)
+        mock_installer = AsyncMock()
+        mock_installer.ensure_unit_file = AsyncMock(side_effect=ValueError("Unsafe unit name"))
+        mock_installer.daemon_reload_if_needed = AsyncMock()
+        lifecycle = LifecycleManager(mock_registry, unit_installer=mock_installer, db=AsyncMock())
+
+        with pytest.raises(ValueError, match="Unsafe unit name"):
+            await lifecycle.start("vllm-chat")
+
+        mock_installer.daemon_reload_if_needed.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_reload_failure_does_not_mask_original_error(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """MINOR-5: a failing reload in the cleanup path is logged, not raised."""
+        from gpumod.services.lifecycle import LifecycleManager
+
+        mock_registry = AsyncMock()
+        mock_registry.get = AsyncMock(return_value=_make_service())
+        mock_installer = AsyncMock()
+        mock_installer.ensure_unit_file = AsyncMock(side_effect=ValueError("Unsafe unit name"))
+        mock_installer.daemon_reload_if_needed = AsyncMock(side_effect=RuntimeError("no bus"))
+        lifecycle = LifecycleManager(mock_registry, unit_installer=mock_installer, db=AsyncMock())
+
+        with pytest.raises(ValueError, match="Unsafe unit name"):
+            await lifecycle.start("vllm-chat")
+        assert "no bus" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_reload_failure_on_success_path_still_raises(self) -> None:
+        """Without an in-flight error, a reload failure keeps its old behaviour."""
+        from gpumod.services.lifecycle import LifecycleManager
+
+        mock_registry = AsyncMock()
+        mock_registry.get = AsyncMock(return_value=_make_service())
+        mock_installer = AsyncMock()
+        mock_installer.ensure_unit_file = AsyncMock()
+        mock_installer.daemon_reload_if_needed = AsyncMock(side_effect=RuntimeError("no bus"))
+        lifecycle = LifecycleManager(mock_registry, unit_installer=mock_installer, db=AsyncMock())
+
+        with pytest.raises(RuntimeError, match="no bus"):
+            await lifecycle.start("vllm-chat")
 
     @pytest.mark.asyncio
     async def test_lifecycle_works_without_installer(self) -> None:

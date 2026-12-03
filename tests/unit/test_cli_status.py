@@ -269,61 +269,47 @@ class TestInitCommand:
         assert result.exit_code == 0
         # create_context was called (which connects the db)
 
-    def test_init_discovers_presets(self) -> None:
-        """Init command calls discover_presets on the preset loader."""
-        mock_ctx = _make_mock_context()
+    # gpumod-hs69.19: init runs sync_presets/sync_modes itself (cli_context with
+    # no_sync=True) and reports their counts; it no longer has its own
+    # insert loop that always reported "loaded 0, skipped N".
 
-        with patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)):
+    @staticmethod
+    def _invoke_with_sync(
+        preset_result: PresetSyncResult, mode_result: ModeSyncResult
+    ) -> tuple[typer.testing.Result, MagicMock, AsyncMock, AsyncMock]:
+        mock_ctx = _make_mock_context()
+        sync_p = AsyncMock(return_value=preset_result)
+        sync_m = AsyncMock(return_value=mode_result)
+        with (
+            patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)),
+            patch("gpumod.cli.sync_presets", new=sync_p),
+            patch("gpumod.cli.sync_modes", new=sync_m),
+        ):
             result = runner.invoke(app, ["init"])
+        return result, mock_ctx, sync_p, sync_m
+
+    def test_init_syncs_presets_and_modes_once(self) -> None:
+        """Init runs exactly one preset sync and one mode sync on the context."""
+        result, ctx, sync_p, sync_m = self._invoke_with_sync(
+            PresetSyncResult(inserted=0, updated=0, unchanged=0, deleted=0),
+            ModeSyncResult(inserted=0, updated=0, unchanged=0, deleted=0),
+        )
 
         assert result.exit_code == 0
-        mock_ctx.preset_loader.discover_presets.assert_called_once()
-
-    def test_init_loads_presets_into_db(self) -> None:
-        """Init command inserts each preset as a service into the database."""
-        from gpumod.models import PresetConfig
-
-        preset1 = PresetConfig(
-            id="preset-1", name="Preset One", driver=DriverType.VLLM, vram_mb=4096
-        )
-        preset2 = PresetConfig(
-            id="preset-2", name="Preset Two", driver=DriverType.LLAMACPP, vram_mb=2048
-        )
-        svc1 = _make_service(id="preset-1", name="Preset One")
-        svc2 = _make_service(id="preset-2", name="Preset Two")
-
-        mock_ctx = _make_mock_context()
-        mock_ctx.preset_loader.discover_presets = MagicMock(return_value=[preset1, preset2])
-        mock_ctx.preset_loader.to_service = MagicMock(side_effect=[svc1, svc2])
-
-        with patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)):
-            result = runner.invoke(app, ["init"])
-
-        assert result.exit_code == 0
-        assert mock_ctx.db.insert_service.await_count == 2
+        sync_p.assert_awaited_once_with(ctx.db, ctx.preset_loader)
+        sync_m.assert_awaited_once_with(ctx.db, ctx.mode_loader)
 
     def test_init_shows_summary(self) -> None:
-        """Init command shows the number of presets found."""
-        from gpumod.models import PresetConfig
-
-        preset1 = PresetConfig(
-            id="preset-1", name="Preset One", driver=DriverType.VLLM, vram_mb=4096
+        """Init reports the sync counts for presets and modes."""
+        result, _, _, _ = self._invoke_with_sync(
+            PresetSyncResult(inserted=2, updated=1, unchanged=3, deleted=1),
+            ModeSyncResult(inserted=1, updated=0, unchanged=0, deleted=0),
         )
-        preset2 = PresetConfig(
-            id="preset-2", name="Preset Two", driver=DriverType.LLAMACPP, vram_mb=2048
-        )
-        svc1 = _make_service(id="preset-1", name="Preset One")
-        svc2 = _make_service(id="preset-2", name="Preset Two")
 
-        mock_ctx = _make_mock_context()
-        mock_ctx.preset_loader.discover_presets = MagicMock(return_value=[preset1, preset2])
-        mock_ctx.preset_loader.to_service = MagicMock(side_effect=[svc1, svc2])
-
-        with patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)):
-            result = runner.invoke(app, ["init"])
-
+        out = " ".join(result.output.split())
         assert result.exit_code == 0
-        assert "2" in result.output
+        assert "6 preset(s): 2 inserted, 1 updated, 3 unchanged, 1 deleted" in out
+        assert "1 mode(s): 1 inserted, 0 updated, 0 unchanged, 0 deleted" in out
 
     def test_init_custom_db_path(self) -> None:
         """Init command with --db-path option passes custom path to create_context."""
@@ -344,32 +330,68 @@ class TestInitCommand:
         assert str(called_path) == "/tmp/custom.db" or called_path == Path("/tmp/custom.db")
 
     def test_init_idempotent(self) -> None:
-        """Init command handles IntegrityError on duplicate insert gracefully."""
-        import sqlite3
-
-        from gpumod.models import PresetConfig
-
-        preset1 = PresetConfig(
-            id="preset-1", name="Preset One", driver=DriverType.VLLM, vram_mb=4096
+        """A re-run reports everything unchanged rather than 'skipped'."""
+        result, _, _, _ = self._invoke_with_sync(
+            PresetSyncResult(inserted=0, updated=0, unchanged=1, deleted=0),
+            ModeSyncResult(inserted=0, updated=0, unchanged=0, deleted=0),
         )
-        svc1 = _make_service(id="preset-1", name="Preset One")
 
+        assert result.exit_code == 0
+        assert "0 inserted, 0 updated, 1 unchanged" in " ".join(result.output.split())
+        assert "skipped" not in result.output.lower()
+
+    def test_init_sync_error_fails(self) -> None:
+        """A preset sync error (e.g. duplicate ids) fails init instead of being hidden."""
         mock_ctx = _make_mock_context()
-        mock_ctx.preset_loader.discover_presets = MagicMock(return_value=[preset1])
-        mock_ctx.preset_loader.to_service = MagicMock(return_value=svc1)
-        # Simulate IntegrityError on insert (duplicate key)
-        mock_ctx.db.insert_service = AsyncMock(
-            side_effect=sqlite3.IntegrityError("UNIQUE constraint failed"),
-        )
-
-        with patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)):
+        with (
+            patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)),
+            patch("gpumod.cli.sync_presets", new=AsyncMock(side_effect=ValueError("dup"))),
+            patch("gpumod.cli.sync_modes", new=AsyncMock()) as sync_m,
+        ):
             result = runner.invoke(app, ["init"])
 
-        # Should not crash — handles duplicate gracefully
+        assert result.exit_code == 1
+        assert "dup" in result.output
+        sync_m.assert_not_awaited()
+
+    def test_init_reports_mode_deletes_skipped(self) -> None:
+        """gpumod-hs69.27/25: kept modes are reported like presets, split by reason."""
+        result, _, _, _ = self._invoke_with_sync(
+            PresetSyncResult(inserted=0, updated=0, unchanged=1, deleted=0),
+            ModeSyncResult(
+                inserted=0,
+                updated=0,
+                unchanged=1,
+                deleted=0,
+                deletes_skipped=2,
+                kept_by_reason={"missing": 1, "unknown": 1},
+            ),
+        )
+
         assert result.exit_code == 0
-        # Should mention skipping or already existing
-        output_lower = result.output.lower()
-        assert "skip" in output_lower or "already" in output_lower or "1" in result.output
+        out = " ".join(result.output.split())
+        assert "Kept 2 mode(s): 1 in a missing dir, 1 with unknown origin" in out
+
+    def test_init_reports_service_kept_reasons(self) -> None:
+        """hs69.25 review minor 8: the kept message names each reason, not just 'missing'."""
+        result, _, _, _ = self._invoke_with_sync(
+            PresetSyncResult(
+                inserted=0,
+                updated=0,
+                unchanged=1,
+                deleted=0,
+                deletes_skipped=4,
+                kept_by_reason={"missing": 1, "empty": 1, "unconfigured": 2},
+            ),
+            ModeSyncResult(inserted=0, updated=0, unchanged=0, deleted=0),
+        )
+
+        out = " ".join(result.output.split())
+        assert (
+            "Kept 4 service(s): 1 in a missing dir, 1 in a dir with no YAML, "
+            "2 from a dir not configured now" in out
+        )
+        assert "gpumod prune" in out
 
     def test_init_closes_db(self) -> None:
         """Init command closes the database connection on completion."""
@@ -430,6 +452,59 @@ class TestCliContext:
         with patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)):
             async with cli_context() as ctx:
                 assert ctx is mock_ctx
+
+    async def test_cli_context_skips_mode_sync_when_preset_sync_fails(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """gpumod-hs69.27: no mode sync against a stale services table."""
+        import logging
+
+        from gpumod.cli import cli_context
+        from gpumod.templates.presets import DuplicatePresetIdError
+
+        mock_ctx = _make_mock_context()
+        err = DuplicatePresetIdError("x", Path("/opt/gpumod/a.yaml"), Path("/opt/gpumod/b.yaml"))
+        with (
+            patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)),
+            patch("gpumod.cli.sync_presets", new=AsyncMock(side_effect=err)),
+            patch("gpumod.cli.sync_modes", new=AsyncMock()) as sync_m,
+            caplog.at_level(logging.WARNING),
+        ):
+            async with cli_context():
+                pass
+
+        sync_m.assert_not_awaited()
+        assert "Mode sync skipped because preset sync failed" in caplog.text
+
+    async def test_cli_context_skips_mode_sync_on_any_preset_sync_error(self) -> None:
+        from gpumod.cli import cli_context
+
+        mock_ctx = _make_mock_context()
+        with (
+            patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)),
+            patch("gpumod.cli.sync_presets", new=AsyncMock(side_effect=RuntimeError("db"))),
+            patch("gpumod.cli.sync_modes", new=AsyncMock()) as sync_m,
+        ):
+            async with cli_context():
+                pass
+
+        sync_m.assert_not_awaited()
+
+    async def test_cli_context_runs_mode_sync_after_good_preset_sync(self) -> None:
+        from gpumod.cli import cli_context
+
+        mock_ctx = _make_mock_context()
+        ok = PresetSyncResult(inserted=0, updated=0, unchanged=0, deleted=0)
+        modes_ok = ModeSyncResult(inserted=0, updated=0, unchanged=0, deleted=0)
+        with (
+            patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)),
+            patch("gpumod.cli.sync_presets", new=AsyncMock(return_value=ok)),
+            patch("gpumod.cli.sync_modes", new=AsyncMock(return_value=modes_ok)) as sync_m,
+        ):
+            async with cli_context():
+                pass
+
+        sync_m.assert_awaited_once()
 
     async def test_cli_context_closes_db(self) -> None:
         """cli_context() closes the database on normal exit."""
