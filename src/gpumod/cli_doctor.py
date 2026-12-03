@@ -1,7 +1,9 @@
-"""Doctor CLI — `gpumod doctor venv|sysctl|oom-protection|units`.
+"""Doctor CLI — `gpumod doctor venv|sysctl|oom-protection|units|offload`.
 
 ``units`` (gpumod-hs69.28) audits the systemd user unit directory; see
-:mod:`gpumod.services.unit_audit`. The rest of this docstring is about
+:mod:`gpumod.services.unit_audit`. ``offload`` (gpumod-wgb4) flags llamacpp
+presets at risk of silent CPU offload; see :mod:`gpumod.services.offload_audit`.
+The rest of this docstring is about
 ``venv`` (gpumod-ng7).
 
 Validates a service's driver venv against the PEP 440 specifiers declared
@@ -258,6 +260,69 @@ def units_command(
         raise typer.Exit(code=0 if result.ok else 1)
 
     run_async(_cmd())
+
+
+@doctor_app.command("offload")
+def offload_command(
+    gpu_mb: int | None = typer.Option(
+        None,
+        "--gpu-mb",
+        min=1,
+        help="Card VRAM in MiB (default: read-only query of GPU 0 via nvidia-smi/NVML).",
+    ),
+    margin_mb: int | None = typer.Option(
+        None,
+        "--margin-mb",
+        min=0,
+        help="Flag presets with less headroom than this (default 1536 MiB).",
+    ),
+) -> None:
+    """Flag llamacpp presets that risk silent CPU offload (gpumod-wgb4). Report only.
+
+    A preset with ``n_gpu_layers`` -1 / auto / unset runs llama.cpp in AUTO
+    mode with ``--fit on``: if it does not fit, layers move to the CPU
+    without an error. Presets whose ``vram_mb`` is within the margin of the
+    card are listed; measure them and pin ``n_gpu_layers: 999``.
+
+    Exit codes:
+      0 — no findings
+      1 — at least one finding, or the card size could not be determined
+    """
+    from gpumod.cli import cli_context, run_async
+    from gpumod.services.offload_audit import DEFAULT_MARGIN_MB, audit_auto_offload
+
+    margin = margin_mb if margin_mb is not None else DEFAULT_MARGIN_MB
+
+    async def _cmd() -> None:
+        total = gpu_mb if gpu_mb is not None else await _query_gpu_total_mb()
+        async with cli_context(no_sync=True) as ctx:
+            presets = ctx.preset_loader.discover_presets()
+        risks = audit_auto_offload(presets, gpu_total_mb=total, margin_mb=margin)
+        for r in risks:
+            typer.echo(
+                f"[auto-offload-risk] {r.preset_id}: n_gpu_layers AUTO, vram_mb {r.vram_mb}, "
+                f"headroom {r.headroom_mb} MiB (< {margin}); llama.cpp --fit may run layers "
+                "on the CPU. Measure, then pin n_gpu_layers 999 and set vram_mb to the peak."
+            )
+        if risks:
+            typer.echo(f"offload: {len(risks)} preset(s) at risk on a {total} MiB card")
+            raise typer.Exit(code=1)
+        typer.echo(f"offload OK: no AUTO-layer llamacpp preset within {margin} MiB of {total} MiB")
+        raise typer.Exit(code=0)
+
+    run_async(_cmd())
+
+
+async def _query_gpu_total_mb() -> int:
+    """Read the card size (read-only nvidia-smi/NVML query); exit 1 with a hint on failure."""
+    from gpumod.services.vram import NvidiaSmiError, VRAMTracker
+
+    try:
+        info = await VRAMTracker().get_gpu_info()
+    except NvidiaSmiError as exc:
+        typer.echo(f"[offload] cannot read GPU size ({exc}); pass --gpu-mb <MiB>")
+        raise typer.Exit(code=1) from None
+    return info.vram_total_mb
 
 
 def _display_path(path: object) -> str:

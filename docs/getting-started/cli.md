@@ -765,3 +765,31 @@ over from removed presets that predate the marker) are only counted as
 "ignored", not listed.
 
 Exit codes: 0 = no findings, 1 = at least one finding.
+
+### doctor offload
+
+Flag llama.cpp presets that risk silently running layers on the CPU. Report
+only: nothing is modified.
+
+A llamacpp preset whose `unit_vars.n_gpu_layers` is `-1`, `auto` or unset runs
+llama-server in AUTO mode with `--fit on` (the default on current builds). When
+the weights, KV cache and extras do not fit, llama.cpp moves layers to the CPU
+instead of failing, and decode can drop by more than half. The check lists every
+such preset whose `vram_mb` is within the margin of the card.
+
+```bash
+# Card size from a read-only nvidia-smi query of GPU 0
+gpumod doctor offload
+
+# Explicit card size (no GPU query) and a wider margin
+gpumod doctor offload --gpu-mb 24564 --margin-mb 2048
+```
+
+Findings are printed as `[auto-offload-risk] <id>: ...` lines, tightest
+headroom first. The check reads the declared `vram_mb`, so a preset whose
+`vram_mb` was measured while AUTO was already offloading can be under-counted
+and slip through. The fix is to measure the preset, pin `n_gpu_layers: 999`, and
+set `vram_mb` to the measured peak.
+
+Exit codes: 0 = no findings, 1 = at least one finding or the card size could
+not be read (pass `--gpu-mb`).
