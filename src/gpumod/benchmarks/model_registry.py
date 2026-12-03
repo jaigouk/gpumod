@@ -383,11 +383,12 @@ REGISTRY: dict[str, ModelSpec] = {
         sampler=LAGUNA_CODING,
     ),
     # gpumod-hs69.7: bench arms of epic gpumod-hs69, all on the common bench block
-    # (98304 ctx, q8_0 KV, --parallel 1, llama.cpp v1.1.0); id == service_id ==
-    # preset id. Bench twin of qwen36-27b-mtp-q4 (prod preset untouched).
+    # (--parallel 1, llama.cpp v1.1.0; per-arm ctx/KV from hs69.8/hs69.30 live in the
+    # presets); id == service_id == preset id. Bench twin of qwen36-27b-mtp-q4 (prod
+    # preset untouched).
     "qwen36-27b-mtp-q4-b96k": ModelSpec(
         id="qwen36-27b-mtp-q4-b96k",
-        name="Qwen3.6-27B MTP (bench twin, 96K q8_0)",
+        name="Qwen3.6-27B MTP (bench twin, 192K q4_0)",
         architecture="dense-27B+mtp",
         repo="unsloth/Qwen3.6-27B-MTP-GGUF",
         quant="UD-Q4_K_XL",

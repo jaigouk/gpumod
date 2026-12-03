@@ -7,6 +7,11 @@ KV, --parallel 1, flash-attn on, pinned memory, localhost, llama.cpp v1.1.0) so 
 comparison is apples-to-apples; these tests pin that block plus each arm's own flags.
 gpumod-hs69.8 added the measured vram_mb / kv_cache_per_1k values, -ub 128 for the
 Inkling family (its pp compute buffer scales with ctx x ubatch) and per-arm dspark n-max.
+gpumod-hs69.30 moved the arms that passed the 256K probe's decision rule onto their
+largest passing ctx with q4_0 K/V: Inkling Q4_K_XL at 262144 (-ub 32), and the Qwen arms,
+which do not fit 262144, at 196608 / 163840 with q8_0 drafter KV (-ctkd/-ctvd).
+Caveling fits 262144 but lost 17% decode, and the NVFP4 control was only screened at one
+needle depth, so both keep the hs69.8 block (98304, q8_0 K/V, -ub 128).
 
 PresetConfig is extra="forbid" and llamacpp.service.j2 reads driver flags only from
 unit_vars, so a misplaced field passes yaml.safe_load yet is skipped by
@@ -38,7 +43,34 @@ _LLM_DIR = _PRESETS_ROOT / "llm"
 
 _LLAMACPP_BIN = "$HOME/bin/llama.cpp-v1.1.0/build/bin/llama-server"
 _MODELS = "$HOME/bin/models"
-_COMMON_CTX = 98304
+
+
+@dataclass(frozen=True)
+class Adopted:
+    """gpumod-hs69.30 adopted rung (smoke/hs69_9b_256k.md)."""
+
+    ctx: int
+    kv: str  # --cache-type-k and --cache-type-v
+    kvd: str | None  # -ctkd/-ctvd; None = llama.cpp default (f16)
+    ub: str | None  # -ub; None = llama.cpp default (512)
+
+
+_HS69_8_INKLING = Adopted(98304, "q8_0", None, "128")  # kept: hs69.30 rule not met
+_ADOPTED = {
+    "qwen36-27b-mtp-q4-b96k": Adopted(196608, "q4_0", "q8_0", None),
+    "qwen38-27b-pi-q4xl-mtp": Adopted(163840, "q4_0", "q8_0", None),
+    "inkling2-mini-q4xl-dspark": Adopted(262144, "q4_0", None, "32"),
+    "caveling2-mini-nvfp4-dspark": _HS69_8_INKLING,
+    "inkling2-mini-nvfp4-dspark": _HS69_8_INKLING,
+}
+# MiB per 1K tokens from the load logs: target KV + drafter KV, rounded.
+_KV_PER_1K = {
+    "qwen36-27b-mtp-q4-b96k": 20,  # hs69.30: (3456 + 408) / 196.608
+    "qwen38-27b-pi-q4xl-mtp": 20,  # hs69.30: (2880 + 340) / 163.84
+    "inkling2-mini-q4xl-dspark": 13,  # hs69.30: (2304 + 1024 f16 drafter) / 262.144
+    "caveling2-mini-nvfp4-dspark": 21,  # hs69.8, q8_0 at 98304
+    "inkling2-mini-nvfp4-dspark": 21,  # hs69.8, q8_0 at 98304
+}
 # Explicit full offload (> any arm's layer count); "-1" is AUTO in v1.1.0.
 _FULL_OFFLOAD = 999
 # Free VRAM on the idle 24 GB card of the eGPU host (VRAMCheck compares against free).
@@ -74,11 +106,12 @@ ARMS: dict[str, Arm] = {
     ),
 }
 _IDS = sorted(ARMS)
-# gpumod-hs69.8 measurements on the eGPU host (smoke/probes.jsonl, 2026-12-03).
+# Peak VRAM at the adopted config on the eGPU host (smoke/probes.jsonl, 2026-12-03):
+# hs69.30 max over the screen and full probes; hs69.8 for the arms that kept 98304.
 _MEASURED_PEAK_MB = {
-    "qwen36-27b-mtp-q4-b96k": 21530,
-    "qwen38-27b-pi-q4xl-mtp": 22412,
-    "inkling2-mini-q4xl-dspark": 22390,
+    "qwen36-27b-mtp-q4-b96k": 23102,
+    "qwen38-27b-pi-q4xl-mtp": 23022,
+    "inkling2-mini-q4xl-dspark": 22600,
     "inkling2-mini-nvfp4-dspark": 22396,
     "caveling2-mini-nvfp4-dspark": 22876,
 }
@@ -158,21 +191,38 @@ class TestBenchArmPresetCommonBlock:
         assert uv["jinja"] is True
         assert raw["model_path"] == uv["model_path"] == ARMS[preset_id].model_path
 
-    def test_flash_attn_on_for_q8_v_cache(self, preset_id: str) -> None:
-        # q8_0 V cache needs FA; an omitted key renders no flag (llama.cpp auto).
+    def test_flash_attn_on_for_quantized_v_cache(self, preset_id: str) -> None:
+        # A quantized V cache needs FA; an omitted key renders no flag (llama.cpp auto).
         assert _raw(preset_id)["unit_vars"]["flash_attn"] is True
-        assert _flag(_raw_tokens(preset_id), "--cache-type-v") == "q8_0"
+        assert _flag(_raw_tokens(preset_id), "--cache-type-v") == _ADOPTED[preset_id].kv
         assert "--flash-attn on" in _render(preset_id)
 
-    def test_ctx_98304_q8_kv_parallel_1(self, preset_id: str) -> None:
+    def test_adopted_ctx_kv_parallel_1(self, preset_id: str) -> None:
+        adopted = _ADOPTED[preset_id]
         raw = _raw(preset_id)
-        assert raw["context_size"] == _COMMON_CTX
-        assert raw["unit_vars"]["context_size"] == _COMMON_CTX
+        assert raw["context_size"] == adopted.ctx
+        assert raw["unit_vars"]["context_size"] == adopted.ctx
         tokens = _raw_tokens(preset_id)
-        assert _flag(tokens, "--cache-type-k") == "q8_0"
-        assert _flag(tokens, "--cache-type-v") == "q8_0"
+        assert _flag(tokens, "--cache-type-k") == adopted.kv
+        assert _flag(tokens, "--cache-type-v") == adopted.kv
         assert _flag(tokens, "--parallel") == "1"
-        assert "--ctx-size 98304" in _render(preset_id)
+        assert f"--ctx-size {adopted.ctx}" in _render(preset_id)
+
+    def test_drafter_kv_type(self, preset_id: str) -> None:
+        # hs69.30: the drafter/MTP KV is f16 unless -ctkd/-ctvd is set; q8_0 there is
+        # what lets the Qwen arms reach their adopted ctx.
+        tokens = _raw_tokens(preset_id)
+        assert _flag(tokens, "-ctkd") == _ADOPTED[preset_id].kvd
+        assert _flag(tokens, "-ctvd") == _ADOPTED[preset_id].kvd
+
+    def test_ubatch(self, preset_id: str) -> None:
+        # inkling2_loop's pp compute buffer is ~ctx x ubatch: 2429 MiB at 98304 / ub 128
+        # (hs69.8); 3195 MiB at 262144 / ub 64 OOMs, ub 32 -> 1598 MiB (hs69.30).
+        # Qwen arms keep the default ub.
+        assert _flag(_raw_tokens(preset_id), "-ub") == _ADOPTED[preset_id].ub
+
+    def test_kv_cache_per_1k_matches_measured(self, preset_id: str) -> None:
+        assert _raw(preset_id)["kv_cache_per_1k"] == _KV_PER_1K[preset_id]
 
     def test_llamacpp_bin_pinned_to_v1_1_0(self, preset_id: str) -> None:
         assert _raw(preset_id)["unit_vars"]["llamacpp_bin"] == _LLAMACPP_BIN
@@ -227,7 +277,7 @@ class TestBenchArmPresetCommonBlock:
         assert re.search(r"^kv_cache_per_1k: \d+\s+# measured", text, re.MULTILINE)
 
     def test_vram_mb_matches_measured_peak(self, preset_id: str) -> None:
-        # vram_mb = measured peak at 98304 (hs69.8 probes.jsonl) + ~300, rounded up.
+        # vram_mb = measured peak at the adopted config (probes.jsonl) + ~300, rounded up.
         peak = _MEASURED_PEAK_MB[preset_id]
         assert peak + 300 <= _raw(preset_id)["vram_mb"] <= peak + 400
 
@@ -279,9 +329,3 @@ class TestBenchArmSpecificFlags:
         assert _flag(tokens, "--spec-type") == "draft-dspark"
         assert _flag(tokens, "--spec-draft-n-max") == _DSPARK_N_MAX[preset_id]
         assert _flag(tokens, "--n-gpu-layers-draft") == str(_FULL_OFFLOAD)
-
-    @pytest.mark.parametrize("preset_id", sorted(_DSPARK_DRAFTERS))
-    def test_inkling_family_ubatch_128(self, preset_id: str) -> None:
-        # inkling2_loop materializes attention scores in the pp compute buffer
-        # (~ctx x ubatch): 9717 MiB at 98304 / ub 512 OOMs; ub 128 -> 2429 MiB (hs69.8).
-        assert _flag(_raw_tokens(preset_id), "-ub") == "128"
