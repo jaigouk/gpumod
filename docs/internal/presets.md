@@ -26,7 +26,7 @@ Each preset file must conform to the `PresetConfig` Pydantic schema in
 
 ```yaml
 # Required fields
-id: gemma4-26b-a4b-q4-multi           # unique service identifier
+id: gemma4-26b-a4b-q4-multi           # unique service id (rule below)
 name: Gemma 4 26B-A4B Multi-Agent     # human-readable name
 driver: llamacpp                       # vllm | llamacpp | fastapi | docker
 vram_mb: 20000                         # additive VRAM budget in MB
@@ -51,6 +51,16 @@ unit_vars:                             # variables passed to the Jinja2 template
   flash_attn: true
   extra_args: "--parallel 3 --cont-batching ..."   # raw driver-specific flags
 ```
+
+`id` must be a valid service id: 1-64 characters from letters, digits, `-`,
+`_` and `.`, starting with a letter or digit, with no leading/trailing or
+doubled dot (so `laguna-s-2.1-q2kxl` is fine). It becomes the unit file name
+`<id>.service` and the `--service-id` argument of `ExecStartPre`, so a preset
+file with an invalid id is skipped with a warning when presets are loaded.
+The id must also not match a unit that already exists in another systemd user
+unit directory (for example `pipewire` while `/usr/lib/systemd/user/pipewire.service`
+exists): gpumod refuses to install such a unit, and `gpumod discover` refuses to
+generate the preset, because the user unit would shadow the system one.
 
 `unit_vars.extra_args` is the most flexible field — it's appended verbatim to
 the driver's `ExecStart` so any driver-specific flag works without changing
@@ -231,6 +241,36 @@ When `preflight_required: true`, gpumod's `ExecStartPre` runs
 `gpumod preflight all` which refuses to boot if MemAvailable is below
 `model_size × 1.1 + 1024 MB`. Empirically calibrated; don't relax without
 a fresh `GGML_CUDA_NO_PINNED` benchmark on the new floor.
+
+### Preflight VRAMCheck and MTP accounting
+
+The same `gpumod preflight all` also runs a VRAM check. It compares
+`vram_mb + MTP overhead + 512 MB margin` against **free** VRAM (not the card
+total). The MTP overhead (default 1500 MB, for the draft head and draft KV
+cache) is charged only when a preset uses MTP and its `vram_mb` cannot already
+include the drafter.
+
+**Contract: a declared draft file means `vram_mb` includes the drafter.**
+
+| Preset shape | MTP overhead |
+|---|---|
+| No `--spec-type draft-mtp` (including `draft-dspark` and other spec types) | 0 |
+| `draft-mtp` and `model_path` contains `MTP` (MTP checkpoint, e.g. Qwen3.6-27B-MTP) | 0 |
+| `draft-mtp` and a separate draft file via `--spec-draft-model` (llama.cpp v1.1.0 name) or its aliases `-md` / `--model-draft`, including the `--flag=path` form | 0 |
+| `draft-mtp` with an embedded MTP head and no draft file | 1500 MB |
+
+So when you add a preset with `-md` / `--model-draft`, budget the drafter, its
+KV cache and any draft scratch inside `vram_mb` yourself. Both the flag and
+the drafter are detected as shell tokens in `unit_vars.extra_args`, so line
+breaks from YAML block scalars, double spaces and `--flag=value` forms all
+work. If `extra_args` cannot be shell-parsed (for example, unbalanced
+quotes), the check stays conservative: it falls back to a raw
+`--spec-type draft-mtp` text match and does not recognize a draft file, so
+the overhead is charged.
+
+The logic lives in
+[`src/gpumod/preflight/vram_check.py`](https://github.com/jaigouk/gpumod/blob/main/src/gpumod/preflight/vram_check.py)
+(`VRAMCheck._compute_mtp_overhead`).
 
 ## Vision-enabled vs text-only
 

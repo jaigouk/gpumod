@@ -1238,3 +1238,64 @@ class TestTemplateSecurity:
         malicious = "{% for c in [].__class__.__bases__[0].__subclasses__() %}{{ c }}{% endfor %}"
         with pytest.raises(SecurityError):
             engine.render_string(malicious, {})
+
+
+class TestRenderValidatesServiceId:
+    """hs69.24 review MINOR-6: the engine refuses unsafe ids before rendering,
+    since the id lands in ExecStartPre (``--service-id``). Enforced here rather
+    than on the Service model so legacy DB rows still load.
+    """
+
+    @pytest.mark.parametrize("bad_id", ["-Mfoo", "a b", "a;b", "../x", "x" * 65])
+    def test_unsafe_id_rejected(self, bad_id: str) -> None:
+        from gpumod.templates.engine import TemplateEngine
+
+        service = Service(id=bad_id, name="n", driver=DriverType.LLAMACPP, port=7000, vram_mb=1)
+        with pytest.raises(ValueError, match="Invalid service_id"):
+            TemplateEngine().render_service_unit(service, {}, unit_vars={"model_path": "/m"})
+
+    def test_dotted_id_renders(self) -> None:
+        from gpumod.templates.engine import TemplateEngine
+
+        service = Service(
+            id="laguna-s-2.1-q2kxl", name="n", driver=DriverType.LLAMACPP, port=7000, vram_mb=1
+        )
+        out = TemplateEngine().render_service_unit(service, {}, unit_vars={"model_path": "/m"})
+        assert "ExecStart=" in out
+
+
+class TestOwnershipMarker:
+    """gpumod-hs69.26: every unit template's first rendered line is the gpumod
+    ownership marker, which the installers require before overwriting a file.
+    """
+
+    def test_every_systemd_template_starts_with_marker(self) -> None:
+        from pathlib import Path
+
+        from gpumod.services.unit_ownership import MARKER_PREFIX
+
+        tpl_dir = Path(__file__).resolve().parents[2] / "src" / "gpumod" / "templates" / "systemd"
+        templates = sorted(tpl_dir.glob("*.j2"))
+        assert len(templates) == 5
+        for tpl in templates:
+            assert tpl.read_text().startswith(MARKER_PREFIX), tpl.name
+
+    def test_rendered_service_unit_marker_names_service(self) -> None:
+        from gpumod.services.unit_ownership import is_gpumod_managed
+        from gpumod.templates.engine import TemplateEngine
+
+        service = Service(
+            id="laguna-s-2.1-q2kxl", name="n", driver=DriverType.LLAMACPP, port=7000, vram_mb=1
+        )
+        out = TemplateEngine().render_service_unit(service, {}, unit_vars={"model_path": "/m"})
+        first = out.split("\n", 1)[0]
+        assert is_gpumod_managed(out)
+        assert "laguna-s-2.1-q2kxl" in first
+        assert out.split("\n", 2)[1] == "[Unit]"
+
+    def test_rendered_mcp_unit_has_marker(self) -> None:
+        from gpumod.services.mcp_installer import render_mcp_unit
+        from gpumod.services.unit_ownership import is_gpumod_managed
+
+        out = render_mcp_unit(python_bin="/usr/bin/python3", venv_bin="/opt/v", working_dir="/opt")
+        assert is_gpumod_managed(out)

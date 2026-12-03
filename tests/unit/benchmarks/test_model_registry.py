@@ -70,6 +70,12 @@ EXPECTED_IDS = {
     "ornith1-35b-q4km",
     "laguna-s-2.1-q2kxl",
     "laguna-xs-2.1-q4km",
+    # gpumod-hs69.7 bench arms
+    "qwen36-27b-mtp-q4-b96k",
+    "qwen38-27b-pi-q4xl-mtp",
+    "inkling2-mini-q4xl-dspark",
+    "caveling2-mini-nvfp4-dspark",
+    "inkling2-mini-nvfp4-dspark",
 }
 
 

@@ -14,10 +14,16 @@ Combined-result schema (one dict per model)::
       "gguf_gb": float | None,
       "verdict": str | None,
       "coding": {"mean", "std", "min", "max", "ci": [lo, hi], "tps",
-                 "vram_idle_mb", "iterations", "per_level": {"L1".."L5": pass_count}},
+                 "vram_idle_mb", "iterations", "per_level": {"L1".."L5": pass_count},
+                 # gpumod-hs69.6 perf fields, None for legacy results:
+                 "prefill_tps", "draft_acceptance", "median_answer_s",
+                 "max_ctx_tokens", "median_reasoning_tokens"},
       "agentworld": {"overall", "n", "n_loaded", "judge_model", "sample_per_domain",
                      "per_domain": {<domain>: score_0_100},
-                     "dimensions": {<dim>: mean_1_5}, "vram_idle_mb"},
+                     "dimensions": {<dim>: mean_1_5}, "vram_idle_mb",
+                     # gpumod-hs69.6 perf fields, None for legacy results:
+                     "prefill_tps", "decode_tps", "draft_acceptance",
+                     "median_reasoning_tokens"},
     }
 """
 
@@ -83,6 +89,39 @@ def tldr_table(results: list[dict[str, Any]]) -> str:
             f"| {r['model_name']} | {_f(c.get('mean'))} | {_f(c.get('std'), 2)} | "
             f"{_minmax(c)} | {_ci(c)} | {_f(c.get('tps'))} | {_f(a.get('overall'))} | "
             f"{_vram(r)} | {_gguf(r)} | {r.get('verdict') or '—'} |"
+        )
+    return "\n".join(lines)
+
+
+def _pct(value: Any) -> str:
+    if value is None or not isinstance(value, int | float) or isinstance(value, bool):
+        return "—"
+    if isinstance(value, float) and math.isnan(value):
+        return "—"
+    return f"{value * 100:.1f}%"
+
+
+def perf_table(results: list[dict[str, Any]]) -> str:
+    """Throughput / speculative-decoding / context columns (gpumod-hs69.6).
+
+    A separate table so ``tldr_table`` keeps its columns. Missing fields
+    (legacy results, or a model run on only one axis) render as "—".
+    """
+    lines = [
+        "| Model | Prefill t/s | Draft accept | Median answer (s) | Max ctx | "
+        "Median reasoning tok | AW prefill t/s | AW decode t/s | AW draft accept | "
+        "AW median reasoning tok |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for r in results:
+        c = r.get("coding", {}) or {}
+        a = r.get("agentworld", {}) or {}
+        lines.append(
+            f"| {r['model_name']} | {_f(c.get('prefill_tps'))} | "
+            f"{_pct(c.get('draft_acceptance'))} | {_f(c.get('median_answer_s'))} | "
+            f"{_f(c.get('max_ctx_tokens'), 0)} | {_f(c.get('median_reasoning_tokens'), 0)} | "
+            f"{_f(a.get('prefill_tps'))} | {_f(a.get('decode_tps'))} | "
+            f"{_pct(a.get('draft_acceptance'))} | {_f(a.get('median_reasoning_tokens'), 0)} |"
         )
     return "\n".join(lines)
 
@@ -171,6 +210,21 @@ def build_report(
         out += ["## Setup", "", setup_table(setup), ""]
 
     out += ["## Models tested", "", models_tested_table(results), ""]
+
+    if has_coding or has_agentworld:
+        out += [
+            "## Performance",
+            "",
+            "Prefill = Σprompt tokens / Σprefill time; draft accept = Σaccepted / Σdrafted; "
+            "max ctx = max(cached + prompt + generated) per coding level. "
+            "AW throughputs are token-weighted (Σtokens / Σms) from raw server timings; "
+            "older AgentWorld results without them fall back to the mean of per-request rates. "
+            "Reasoning tokens are approximate on llama-server (re-tokenized text). "
+            "— = not reported (legacy run or no drafter).",
+            "",
+            perf_table(results),
+            "",
+        ]
 
     if has_coding:
         out += [

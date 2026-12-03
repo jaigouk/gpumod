@@ -10,9 +10,11 @@ import pytest
 
 from gpumod.benchmarks.coding.sampler_config import (
     GEMMA_CODING,
+    INKLING_CODING,
     NON_THINKING,
     ORNITH_CODING,
     THINKING_CODING,
+    SamplerConfig,
     get_config,
 )
 
@@ -151,3 +153,16 @@ class TestGetConfig:
     def test_get_invalid_raises(self) -> None:
         with pytest.raises(ValueError, match="Unknown config"):
             get_config("invalid")
+
+
+class TestInklingCoding:
+    """gpumod-hs69.7: Inkling-2-Mini / Caveling-2-Mini official recipe
+    (--temp 1.0 --top-p 1.0 --top-k 0 --min-p 0.0; top_k=0 disables top-k
+    in llama.cpp). No repetition or presence penalty in the recipe.
+    """
+
+    def test_inkling_coding_matches_official_recipe(self) -> None:
+        assert SamplerConfig(1.0, 1.0, 0, 0.0, 0.0, 1.0) == INKLING_CODING
+
+    def test_configs_registry_has_new_keys(self) -> None:
+        assert get_config("inkling_coding") == INKLING_CODING

@@ -1,0 +1,256 @@
+"""Guard tests for the 5 bench-arm presets + registry entries (gpumod-hs69.7).
+
+Epic gpumod-hs69 benches Qwen3.8-27B + pi LoRA, Inkling-2-Mini (UD-Q4_K_XL and the
+ggml-org NVFP4 quant control) and Caveling-2-Mini against a 98304-ctx bench twin of
+the incumbent qwen36-27b-mtp-q4. Every arm shares one common block (98304 ctx, q8_0
+KV, --parallel 1, flash-attn on, pinned memory, localhost, llama.cpp v1.1.0) so the
+comparison is apples-to-apples; these tests pin that block plus each arm's own flags.
+
+PresetConfig is extra="forbid" and llamacpp.service.j2 reads driver flags only from
+unit_vars, so a misplaced field passes yaml.safe_load yet is skipped by
+PresetLoader.load_directory. PresetLoader also expands $HOME in every unit_vars
+string, so the privacy check must scan the RAW YAML text.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from gpumod.benchmarks.coding.sampler_config import get_config
+from gpumod.benchmarks.model_registry import REGISTRY
+from gpumod.preflight.vram_check import DEFAULT_SAFETY_MARGIN_MB, VRAMCheck
+from gpumod.templates.engine import TemplateEngine
+from gpumod.templates.presets import PresetLoader
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_PRESETS_ROOT = _REPO_ROOT / "presets"
+_LLM_DIR = _PRESETS_ROOT / "llm"
+
+_LLAMACPP_BIN = "$HOME/bin/llama.cpp-v1.1.0/build/bin/llama-server"
+_MODELS = "$HOME/bin/models"
+_COMMON_CTX = 98304
+# Explicit full offload (> any arm's layer count); "-1" is AUTO in v1.1.0.
+_FULL_OFFLOAD = 999
+# Free VRAM on the idle 24 GB card of the eGPU host (VRAMCheck compares against free).
+_IDLE_FREE_MB = 24080
+
+_INKLING_RECIPE = {"--temp": "1.0", "--top-p": "1.0", "--top-k": "0", "--min-p": "0.0"}
+
+
+@dataclass(frozen=True)
+class Arm:
+    port: int
+    model_path: str
+    sampler: str  # get_config() key; pi arm reuses NON_THINKING (thinking off)
+
+
+ARMS: dict[str, Arm] = {
+    "qwen36-27b-mtp-q4-b96k": Arm(
+        7125, f"{_MODELS}/Qwen3.6-27B-MTP-UD-Q4_K_XL.gguf", "thinking_coding"
+    ),
+    "qwen38-27b-pi-q4xl-mtp": Arm(
+        7121, f"{_MODELS}/Qwen3.8-27B/Qwen3.8-27B-UD-Q4_K_XL.gguf", "non_thinking"
+    ),
+    "inkling2-mini-q4xl-dspark": Arm(
+        7122,
+        f"{_MODELS}/Inkling-2-Mini/Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf",
+        "inkling_coding",
+    ),
+    "caveling2-mini-nvfp4-dspark": Arm(
+        7123, f"{_MODELS}/Caveling-2-Mini/Caveling-2-Mini-NVFP4.gguf", "inkling_coding"
+    ),
+    "inkling2-mini-nvfp4-dspark": Arm(
+        7124, f"{_MODELS}/Inkling-2-Mini-NVFP4/Inkling-2-Mini-NVFP4.gguf", "inkling_coding"
+    ),
+}
+_IDS = sorted(ARMS)
+_DSPARK_DRAFTERS = {
+    "inkling2-mini-q4xl-dspark": (
+        f"{_MODELS}/Inkling-2-Mini/Mainline_Support/dspark-Inkling-2-Mini-Q8_0.gguf"
+    ),
+    "inkling2-mini-nvfp4-dspark": (
+        f"{_MODELS}/Inkling-2-Mini/Mainline_Support/dspark-Inkling-2-Mini-Q8_0.gguf"
+    ),
+    # Q8_0 for parity with the Inkling control drafter (same dflash layout).
+    "caveling2-mini-nvfp4-dspark": f"{_MODELS}/Caveling-2-Mini/dspark-Caveling-2-Mini-Q8_0.gguf",
+}
+
+
+def _file(preset_id: str) -> Path:
+    return _LLM_DIR / f"{preset_id}.yaml"
+
+
+def _raw(preset_id: str) -> dict[str, Any]:
+    data: dict[str, Any] = yaml.safe_load(_file(preset_id).read_text())
+    return data
+
+
+def _raw_tokens(preset_id: str) -> list[str]:
+    return shlex.split(_raw(preset_id)["unit_vars"]["extra_args"])
+
+
+def _flag(tokens: list[str], flag: str) -> str | None:
+    """Value following ``flag`` in a token list (None when absent)."""
+    if flag not in tokens:
+        return None
+    return tokens[tokens.index(flag) + 1]
+
+
+def _render(preset_id: str) -> str:
+    loader = PresetLoader()
+    service = loader.to_service(loader.load_file(_file(preset_id)))
+    return TemplateEngine().render_service_unit(
+        service, {}, unit_vars=service.extra_config.get("unit_vars")
+    )
+
+
+@pytest.mark.parametrize("preset_id", _IDS)
+class TestBenchArmPresetCommonBlock:
+    def test_preset_loads_via_loader(self, preset_id: str) -> None:
+        preset = PresetLoader().load_file(_file(preset_id))
+        assert preset.id == preset_id
+        assert preset.port == ARMS[preset_id].port
+        assert preset.driver == "llamacpp"
+        assert preset.preflight_required is True
+
+    def test_load_directory_does_not_silently_skip(self, preset_id: str) -> None:
+        presets = PresetLoader().load_directory(_PRESETS_ROOT)
+        assert preset_id in [p.id for p in presets]
+
+    def test_driver_flags_under_unit_vars(self, preset_id: str) -> None:
+        raw = _raw(preset_id)
+        uv = raw["unit_vars"]
+        for key in (
+            "model_path",
+            "context_size",
+            "n_gpu_layers",
+            "llamacpp_bin",
+            "extra_args",
+            "jinja",
+            "flash_attn",
+        ):
+            assert key in uv, f"{key} must live under unit_vars (template reads it there)"
+        assert uv["n_gpu_layers"] == _FULL_OFFLOAD
+        assert uv["jinja"] is True
+        assert raw["model_path"] == uv["model_path"] == ARMS[preset_id].model_path
+
+    def test_flash_attn_on_for_q8_v_cache(self, preset_id: str) -> None:
+        # q8_0 V cache needs FA; an omitted key renders no flag (llama.cpp auto).
+        assert _raw(preset_id)["unit_vars"]["flash_attn"] is True
+        assert _flag(_raw_tokens(preset_id), "--cache-type-v") == "q8_0"
+        assert "--flash-attn on" in _render(preset_id)
+
+    def test_ctx_98304_q8_kv_parallel_1(self, preset_id: str) -> None:
+        raw = _raw(preset_id)
+        assert raw["context_size"] == _COMMON_CTX
+        assert raw["unit_vars"]["context_size"] == _COMMON_CTX
+        tokens = _raw_tokens(preset_id)
+        assert _flag(tokens, "--cache-type-k") == "q8_0"
+        assert _flag(tokens, "--cache-type-v") == "q8_0"
+        assert _flag(tokens, "--parallel") == "1"
+        assert "--ctx-size 98304" in _render(preset_id)
+
+    def test_llamacpp_bin_pinned_to_v1_1_0(self, preset_id: str) -> None:
+        assert _raw(preset_id)["unit_vars"]["llamacpp_bin"] == _LLAMACPP_BIN
+
+    def test_no_pinned_default_and_localhost(self, preset_id: str) -> None:
+        # hs69.7 review: rung (iii) of hs69.2 measured pinned memory at -0.6%
+        # decode (noise), so the anti-freeze template default stays on.
+        uv = _raw(preset_id)["unit_vars"]
+        assert "no_pinned" not in uv
+        assert "host" not in uv
+        rendered = _render(preset_id)
+        assert "--host 127.0.0.1" in rendered
+        assert 'Environment="GGML_CUDA_NO_PINNED=1"' in rendered
+
+    def test_explicit_full_offload(self, preset_id: str) -> None:
+        # v1.1.0: -1 means AUTO (--fit on by default) and may silently offload
+        # to CPU, so every arm sets an explicit layer count for target + drafter.
+        rendered = _render(preset_id)
+        assert f"--n-gpu-layers {_FULL_OFFLOAD}" in rendered
+        tokens = _raw_tokens(preset_id)
+        assert "-ngld" not in tokens
+        if {"-md", "--model-draft", "--spec-draft-model"} & set(tokens):
+            assert _flag(tokens, "--n-gpu-layers-draft") == str(_FULL_OFFLOAD)
+
+    def test_port_unique_across_presets(self, preset_id: str) -> None:
+        port = ARMS[preset_id].port
+        others = (
+            p for p in _PRESETS_ROOT.rglob("*.yaml") if p.resolve() != _file(preset_id).resolve()
+        )
+        taken = {yaml.safe_load(p.read_text()).get("port") for p in others}
+        assert port not in taken
+
+    def test_alias_matches_id(self, preset_id: str) -> None:
+        assert _flag(_raw_tokens(preset_id), "--alias") == preset_id
+
+    def test_raw_yaml_has_no_home_path(self, preset_id: str) -> None:
+        text = _file(preset_id).read_text()
+        assert "/home/" not in text
+        home = os.path.expanduser("~")
+        if home not in ("", "/", "~"):
+            assert home not in text
+        # Every model/binary path is $HOME-relative.
+        for path in re.findall(r"\S*/bin/\S*", text):
+            assert path.lstrip("'\"").startswith("$HOME/"), path
+
+    def test_vram_mb_marked_estimate(self, preset_id: str) -> None:
+        # Estimates until the smoke ticket (gpumod-hs69.8) writes measured values.
+        assert re.search(r"^vram_mb: \d+\s+# estimate", _file(preset_id).read_text(), re.MULTILINE)
+
+    def test_vram_fits_with_margin_and_mtp_overhead(self, preset_id: str) -> None:
+        loader = PresetLoader()
+        service = loader.to_service(loader.load_file(_file(preset_id)))
+        overhead = VRAMCheck()._compute_mtp_overhead(service)
+        assert overhead == 0  # MTP checkpoint, -md, or a non-MTP spec type
+        assert service.vram_mb + overhead + DEFAULT_SAFETY_MARGIN_MB <= _IDLE_FREE_MB
+
+    def test_registry_entry_matches_preset(self, preset_id: str) -> None:
+        spec = REGISTRY[preset_id]
+        preset = PresetLoader().load_file(_file(preset_id))
+        assert spec.id == spec.service_id == preset.id
+        assert spec.port == preset.port
+        assert spec.file == Path(ARMS[preset_id].model_path).name
+        assert spec.sampler == get_config(ARMS[preset_id].sampler)
+
+
+class TestBenchArmSpecificFlags:
+    def test_qwen36_bench_twin_mtp_thinking_on(self) -> None:
+        tokens = _raw_tokens("qwen36-27b-mtp-q4-b96k")
+        assert _flag(tokens, "--spec-type") == "draft-mtp"
+        assert _flag(tokens, "--spec-draft-n-max") == "2"
+        assert _flag(tokens, "--chat-template-kwargs") == '{"enable_thinking":true}'
+
+    def test_qwen36_prod_preset_untouched(self) -> None:
+        raw = yaml.safe_load((_LLM_DIR / "qwen36-27b-mtp-q4.yaml").read_text())
+        assert raw["port"] == 7102
+        assert raw["context_size"] == 40960
+        assert "llamacpp_bin" not in raw["unit_vars"]
+        assert "--cache-type-k" not in raw["unit_vars"]["extra_args"]
+
+    def test_qwen38_pi_lora_mtp_thinking_off(self) -> None:
+        tokens = _raw_tokens("qwen38-27b-pi-q4xl-mtp")
+        assert _flag(tokens, "--lora") == f"{_MODELS}/Qwen3.8-27B-pi/Qwen3.8-27B-pi-lora-F16.gguf"
+        assert _flag(tokens, "-md") == f"{_MODELS}/Qwen3.8-27B/mtp-Qwen3.8-27B-Q4_0.gguf"
+        assert _flag(tokens, "--n-gpu-layers-draft") == str(_FULL_OFFLOAD)
+        assert _flag(tokens, "--spec-type") == "draft-mtp"
+        assert _flag(tokens, "--spec-draft-n-max") == "2"
+        assert _flag(tokens, "--chat-template-kwargs") == '{"enable_thinking":false}'
+
+    @pytest.mark.parametrize("preset_id", sorted(_DSPARK_DRAFTERS))
+    def test_inkling_family_official_recipe_and_dspark(self, preset_id: str) -> None:
+        tokens = _raw_tokens(preset_id)
+        for flag, value in _INKLING_RECIPE.items():
+            assert _flag(tokens, flag) == value, flag
+        assert _flag(tokens, "--model-draft") == _DSPARK_DRAFTERS[preset_id]
+        assert _flag(tokens, "--spec-type") == "draft-dspark"
+        assert _flag(tokens, "--spec-draft-n-max") == "2"
+        assert _flag(tokens, "--n-gpu-layers-draft") == str(_FULL_OFFLOAD)

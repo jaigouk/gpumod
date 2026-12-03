@@ -11,6 +11,17 @@ GPUMOD_DB_PATH : str
 GPUMOD_PRESETS_DIR : str
     Path to the built-in presets directory.
     Default: auto-resolved via ``importlib.resources`` or relative path fallback.
+GPUMOD_EXTRA_MODE_DIRS : str
+    Additional mode directories, same format and rules as
+    ``GPUMOD_EXTRA_PRESET_DIRS``. Mode ids must be unique across all
+    directories.
+    Default: empty
+GPUMOD_EXTRA_PRESET_DIRS : str
+    Additional preset directories, separated by ``os.pathsep`` (``:`` on
+    Linux). Read by every CLI command, ``gpumod watch``, the TUI and the MCP
+    server, so presets from them persist across syncs. Preset ids must be
+    unique across all directories.
+    Default: empty
 GPUMOD_LOG_LEVEL : str
     Logging level. One of: DEBUG, INFO, WARNING, ERROR, CRITICAL.
     Default: ``INFO``
@@ -44,11 +55,12 @@ GPUMOD_VRAM_SAFETY_MARGIN_MB : int
 from __future__ import annotations
 
 import importlib.resources
+import os
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import Field, SecretStr, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, SecretStr, ValidationInfo, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # ---------------------------------------------------------------------------
 # Directory resolution
@@ -107,6 +119,11 @@ class GpumodSettings(BaseSettings):
     # Presets & Modes
     presets_dir: Path = Field(default_factory=_resolve_default_presets_dir)
     modes_dir: Path = Field(default_factory=_resolve_default_modes_dir)
+    # gpumod-hs69.17: persisted extra preset dirs. NoDecode: the env value is
+    # an os.pathsep-separated string, not JSON.
+    extra_preset_dirs: Annotated[list[Path], NoDecode] = Field(default_factory=list)
+    # gpumod-hs69.18: same mechanism for mode dirs (GPUMOD_EXTRA_MODE_DIRS).
+    extra_mode_dirs: Annotated[list[Path], NoDecode] = Field(default_factory=list)
 
     # Logging
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
@@ -132,6 +149,34 @@ class GpumodSettings(BaseSettings):
         le=300.0,
         description="Seconds to wait after heavy stop before allowing new heavy start.",
     )
+
+    @field_validator("extra_preset_dirs", "extra_mode_dirs", mode="before")
+    @classmethod
+    def _split_extra_dirs(cls, v: Any) -> Any:
+        """Split an ``os.pathsep``-separated string; ignore blank entries."""
+        if isinstance(v, str):
+            return [part.strip() for part in v.split(os.pathsep) if part.strip()]
+        return v
+
+    @field_validator("extra_preset_dirs", "extra_mode_dirs", mode="after")
+    @classmethod
+    def _expand_extra_dirs(cls, v: list[Path], info: ValidationInfo) -> list[Path]:
+        """Expand ``~`` (so a quoted env value still works); require absolute paths.
+
+        A relative entry would resolve against whatever directory each
+        command happens to run from, so different commands would see
+        different preset sets.
+        """
+        expanded = [p.expanduser() for p in v]
+        relative = [str(p) for p in expanded if not p.is_absolute()]
+        if relative:
+            env_name = f"GPUMOD_{(info.field_name or '').upper()}"
+            msg = (
+                f"{env_name} entries must be absolute paths "
+                f"(use $HOME/... or ~/...); got relative: {', '.join(relative)}"
+            )
+            raise ValueError(msg)
+        return expanded
 
     @field_validator("log_level", mode="before")
     @classmethod

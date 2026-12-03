@@ -227,6 +227,7 @@ class TestProductionModes:
             "multi-agent-qwen3-coder",
             "multi-agent-qwen3-next",
             "multimodal",  # gpumod-gar8 (vision + RAG; iGPU sidecars, gpumod-aj38)
+            "qwen38-27b-q4xl-mtp",  # gpumod-hs69.10 (on-demand vllm-sr router leg)
         }
         derived_expected = set(EXPECTED_MODES.keys()) | unparametrized_modes
 

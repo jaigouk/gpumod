@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Any
 from jinja2 import StrictUndefined
 from jinja2.sandbox import SandboxedEnvironment
 
+from gpumod.validation import validate_service_id
+
 if TYPE_CHECKING:
     from gpumod.models import Service
 
@@ -130,8 +132,13 @@ class TemplateEngine:
             The rendered systemd unit file content.
 
         Raises:
-            ValueError: If no template exists for the service's driver type.
+            ValueError: If the service id is unsafe (it is rendered into
+                ``ExecStartPre ... --service-id``) or no template exists for
+                the service's driver type.
         """
+        # gpumod-hs69.24 review MINOR-6: checked here, not on the Service
+        # model, so rows from a legacy DB still load and can be inspected.
+        validate_service_id(service.id)
         driver_key = str(service.driver)
         template_name = _DRIVER_TEMPLATE_MAP.get(driver_key)
         if template_name is None:

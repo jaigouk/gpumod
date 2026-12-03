@@ -30,7 +30,11 @@ gpumod status --json
 
 ## gpumod init
 
-Initialize the database and load preset configurations.
+Initialize the database: sync presets (as services) and modes from their
+YAML directories, then report what changed, for example
+`Services: 78 preset(s): 0 inserted, 1 updated, 77 unchanged, 0 deleted`.
+Running it again is safe. A sync error, such as a duplicate id, makes `init`
+fail with a non-zero exit code.
 
 ```bash
 # Use default database path (~/.config/gpumod/gpumod.db)
@@ -39,9 +43,90 @@ gpumod init
 # Specify a custom database path
 gpumod init --db-path /path/to/custom.db
 
-# Specify an additional preset directory
-gpumod init --preset-dir /path/to/my/presets
+# Extra preset directories (persisted; see below)
+export GPUMOD_EXTRA_PRESET_DIRS="$HOME/ladder-a:$HOME/ladder-b"
+gpumod init
+
+# Optionally assert that a directory is configured (repeatable)
+gpumod init --preset-dir ~/ladder-a --preset-dir ~/ladder-b
+
+# Extra mode directories work the same way
+export GPUMOD_EXTRA_MODE_DIRS="$HOME/ladder-modes"
+gpumod init --mode-dir ~/ladder-modes
 ```
+
+Extra preset directories are configured with the `GPUMOD_EXTRA_PRESET_DIRS`
+environment variable: directories separated by `:` (the OS path separator).
+They are searched in addition to the built-in `presets/` directory, not
+instead of it. Every command reads the same setting (`gpumod init`, every
+other CLI command, `gpumod watch`, the TUI and the MCP server), so presets from
+these directories survive each command's automatic preset sync. A configured
+directory that does not exist (for example an unmounted disk) is skipped
+with a warning, and the presets that came from it stay in the database until
+it is back.
+Entries must be absolute paths (`~/...` and `$HOME/...` are fine). A
+directory that is world-writable or owned by another user is used, but
+gpumod logs a warning, because its presets become systemd services that run
+as you.
+
+`--preset-dir` does not add a directory on its own. It checks that each
+given directory is the built-in directory or is listed in
+`GPUMOD_EXTRA_PRESET_DIRS`, and `init` fails otherwise (a missing directory is
+also an error).
+
+Extra **mode** directories follow the same rules with
+`GPUMOD_EXTRA_MODE_DIRS` and `--mode-dir`: searched after the built-in
+`modes/` directory, read by every command and the MCP server, absolute paths
+only, missing directories skipped without deleting their modes, and mode ids
+unique across all mode directories.
+
+**Preset ids must be unique across all preset directories.** If a preset in
+an extra directory has the same `id` as a built-in preset (or as another
+extra preset), `init` fails and names both files instead of silently letting
+one override the other. To vary a built-in preset, copy it under a new `id`.
+The same file reached through overlapping directories (for example
+`presets/` plus `presets/llm/`) is loaded once and is not a duplicate.
+
+### What a sync deletes
+
+gpumod records which directory each preset and mode was synced from. When a
+preset's (or mode's) YAML file is no longer found, a sync deletes it from the
+database **only if its recorded directory was actually scanned in this run
+and contained at least one YAML file**. (A directory below a scanned
+directory counts as scanned.) So deleting one YAML file from a configured
+directory removes its service, while these are kept with a warning:
+
+- items from a configured directory that is missing right now, or that
+  vanished while `gpumod watch` was running (including a missing built-in
+  directory);
+- items from a directory that contains no YAML files at all right now (for
+  example an empty mountpoint);
+- items from a directory that is not configured in this run, for example a
+  shell, cron job or MCP server started without `GPUMOD_EXTRA_PRESET_DIRS`;
+- items with no recorded directory (databases created before this feature).
+
+Modes created with `gpumod mode create` are database-only: syncs leave them
+alone silently and `gpumod prune` never offers them.
+
+The warning names `gpumod prune`, which removes the last three groups on
+purpose (see [gpumod prune](#gpumod-prune)). Use it after you remove a
+directory from `GPUMOD_EXTRA_PRESET_DIRS` / `GPUMOD_EXTRA_MODE_DIRS`, or empty
+one, on purpose. `gpumod init` reports how many items were kept and why.
+
+If the database is opened by an older gpumod version and then by this one
+again, the recorded directories are cleared (an older version does not keep
+them up to date), so every item is kept until a sync finds its YAML again.
+
+!!! note
+    Still set `GPUMOD_EXTRA_PRESET_DIRS` (and `GPUMOD_EXTRA_MODE_DIRS`)
+    wherever gpumod runs: in your shell profile for the CLI and TUI, and in
+    the MCP server's environment. A run without it keeps the extra presets
+    in the database, but cannot pick up changes to their YAML. If a service
+    is removed from the database while its unit is running (for example by
+    hand), the unit keeps running but gpumod no longer knows about it, so
+    `gpumod mode switch` cannot see or stop it. Stop it with
+    `systemctl --user stop <id>.service`. `gpumod prune` refuses to remove a
+    service whose unit is not stopped.
 
 ## gpumod service
 
@@ -201,6 +286,34 @@ gpumod template install llama-3-1-8b --yes
 
 The unit file is written to `~/.config/systemd/user/{service_id}.service`.
 
+**Ownership and shadowing.** Every unit gpumod writes starts with a
+`# Managed by gpumod (service: <id>) ...` marker line naming the service it
+belongs to. gpumod overwrites an existing unit file only if:
+
+- its marker names the same service id, or
+- it is byte-identical to what gpumod renders now without the marker line
+  (a gpumod unit written before the marker existed; adopted automatically), or
+- you adopt it explicitly with `--adopt` (a hand-written unit, one rendered by
+  an older gpumod template, or one marked for another service).
+
+Anything else is refused with an error that suggests
+`gpumod template install <id> --yes --adopt`. An explicit adoption first copies
+the old file to `<name>.service.gpumod-bak` (or `.gpumod-bak.1`, ... if a backup
+already exists; systemd ignores these files) and is reported as
+`Adopted (overwrote unmarked file): <path>`. The automatic install that runs
+before `gpumod service start` never adopts.
+
+gpumod also refuses to install `<id>.service` when a unit with that name exists
+in another systemd user unit directory (for example `/usr/lib/systemd/user`):
+a unit in `~/.config/systemd/user` (or `$XDG_CONFIG_HOME/systemd/user`) would
+silently override it. Rename the preset id instead. The ids `mcp-server` and
+the unit name `gpumod-mcp` are reserved for `gpumod install-server`.
+
+```bash
+# Take over an existing, unmarked unit file (old file kept as *.gpumod-bak)
+gpumod template install llama-3-1-8b --yes --adopt
+```
+
 ### template install-all
 
 Re-render every registered service against the current templates. **Mandatory
@@ -212,6 +325,58 @@ bugs that pytest misses (gpumod-56md lesson).
 ```bash
 gpumod template install-all --yes
 ```
+
+A service that cannot be installed (unsafe unit name, render failure, write
+error) is reported as `Skipped: <service-id>: <error>` and skipped; every other
+unit is still written (atomically) and `daemon-reload` runs once if anything was
+installed. The command then exits `1` if any service was skipped, so check the
+exit code in scripts. Without `--yes` (dry run) the same services are listed as
+`SKIPPED: <error>` and the exit code is also `1`. With `--json`, skipped entries
+carry `"skipped": true` and an `"error"` message.
+
+`install-all` applies the same ownership and shadow rules per service (a refused
+unit is reported as skipped). Adoption is opt-in per service:
+
+```bash
+# Adopt only these services' existing unit files (repeatable)
+gpumod template install-all --yes --adopt llama-3-1-8b --adopt qwen3-8b
+
+# Bulk migration: list every file that would be adopted (writes nothing) ...
+gpumod template install-all --adopt-all
+# ... then adopt them all
+gpumod template install-all --yes --adopt-all
+```
+
+With `--json`, adopted entries carry `"adopted": true` and the `"backup"` path.
+
+## gpumod preflight
+
+Pre-start safety checks. Services with `preflight_required: true` run
+`gpumod preflight all` from their systemd `ExecStartPre`, so a start is refused
+when the model file, VRAM or RAM checks fail.
+
+### preflight all
+
+Run the full pipeline (model file, VRAM, RAM) for one registered service.
+
+```bash
+# Silent on success (exit 0); diagnostics on stderr on failure (exit 1)
+gpumod preflight all --service-id qwen36-27b-mtp-q4
+
+# Print every check's result, even on success
+gpumod preflight all --service-id qwen36-27b-mtp-q4 --verbose
+```
+
+With `--verbose` (`-v`), each check prints one `[check] PASS|FAIL: message`
+line to stdout. The VRAM line shows the declared MiB, any MTP overhead and the
+safety margin compared against free VRAM, for example:
+
+```text
+[vram] PASS: VRAM OK: 19000 MB required +512 MB margin fits in 24080 MB free
+```
+
+Exit codes: `0` all checks pass, `1` at least one check failed, `2` unknown
+service id.
 
 ## gpumod model
 
@@ -466,6 +631,35 @@ gpumod preset sync
 gpumod preset sync --db-path /path/to/custom.db
 ```
 
+## gpumod prune
+
+Remove services and modes whose YAML file is no longer found and whose
+recorded directory is not configured in this run (or is unknown). These are
+the items a sync keeps instead of deleting; see
+[What a sync deletes](#what-a-sync-deletes).
+
+```bash
+# List what would be removed (no changes)
+gpumod prune
+
+# Remove them from the database
+gpumod prune --yes
+```
+
+`prune` lists each item with the reason, and for services the modes that
+use them; it deletes only with `--yes`. It refuses:
+
+- a service whose systemd unit is not stopped (anything other than
+  `inactive` or `failed`, including a state it cannot read);
+- a service that is part of the current mode, and the current mode itself.
+
+It exits with code 1 if anything was refused. Items from a configured
+directory that is missing right now are never pruned; items from an empty
+directory are listed, because the directory may only be unmounted.
+Pruning removes database rows only; installed unit files under
+`~/.config/systemd/user/` are left in place (check them with
+`gpumod doctor units`).
+
 ## gpumod install-server
 
 Install the gpumod MCP server as a systemd user service. Auto-detects the
@@ -483,6 +677,19 @@ gpumod install-server --host 0.0.0.0 --port 8808
 
 # Install to a custom directory, skip daemon-reload
 gpumod install-server --unit-dir /tmp/units --no-reload
+```
+
+The MCP unit follows the same rules as service units (see
+[template install](#template-install)): it is refused if a `gpumod-mcp.service`
+exists in another systemd user unit directory, and an existing
+`gpumod-mcp.service` is only overwritten if gpumod wrote it (marker line, or
+identical to the current render without the marker). A refusal is printed as
+an error and the command exits with code 1. To take over an existing
+`gpumod-mcp.service` that gpumod cannot prove it wrote, pass `--adopt`: the
+old file is backed up to `gpumod-mcp.service.gpumod-bak` first.
+
+```bash
+gpumod install-server --adopt
 ```
 
 After installation, enable and start the service:
@@ -529,3 +736,32 @@ sudo scripts/oom-protection/install.sh
 ```
 
 Exit codes: 0 = protection correctly installed, 1 = missing or misconfigured.
+
+### doctor units
+
+Audit the systemd user unit directory against the registered services. Report
+only: nothing is modified or deleted.
+
+```bash
+gpumod doctor units
+
+# Audit another directory
+gpumod doctor units --unit-dir /tmp/units
+```
+
+Findings (each printed as one line):
+
+- `[orphaned]`: a unit file carrying the gpumod marker whose service is no longer
+  registered.
+- `[missing]`: a registered service with no unit file.
+- `[needs-adopt]`: a file at a registered service's path that gpumod will not
+  overwrite until you run `gpumod template install <id> --yes --adopt`: it is
+  unmarked, marked for a different service, or a symlink.
+
+Unmarked files that are byte-identical to the current render without the marker
+are adopted automatically on the next install and are reported as `[info]`.
+Unmarked files with no registered service (hand-written units, or units left
+over from removed presets that predate the marker) are only counted as
+"ignored", not listed.
+
+Exit codes: 0 = no findings, 1 = at least one finding.

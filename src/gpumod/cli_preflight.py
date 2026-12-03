@@ -17,7 +17,7 @@ import sys
 
 import typer
 
-from gpumod.preflight import PreflightRunner
+from gpumod.preflight import CheckResult, PreflightRunner
 from gpumod.services.ram import RAMTracker, check_ram_safeguard
 from gpumod.services.running_context import format_running_services
 
@@ -34,8 +34,21 @@ def all_command(
         "--service-id",
         help="ID of the service about to start.",
     ),
+    verbose: bool = typer.Option(
+        False,
+        "--verbose",
+        "-v",
+        help=(
+            "Print every check's result to stdout, even on success "
+            "(e.g. required VRAM, MTP overhead, margin)."
+        ),
+    ),
 ) -> None:
     """Run the full preflight pipeline (model-file, VRAM, RAM) for a service.
+
+    Silent on success unless --verbose (gpumod-hs69.11), which prints one
+    ``[check] PASS|FAIL: message`` line per check to stdout. Failure
+    diagnostics always go to stderr.
 
     Exit codes:
       0 — all checks pass (safe to start)
@@ -55,6 +68,9 @@ def all_command(
             runner = PreflightRunner.startup_only()
             results = await runner.run_all(service)
 
+            if verbose:
+                sys.stdout.write(_format_check_lines(results))
+
             if runner.has_errors(results):
                 error_msg = runner.format_errors(results)
                 context_block = await format_running_services(ctx.registry, exclude_id=service.id)
@@ -66,6 +82,14 @@ def all_command(
             raise typer.Exit(code=0)
 
     run_async(_cmd())
+
+
+def _format_check_lines(results: dict[str, CheckResult]) -> str:
+    """One ``[name] PASS|FAIL: message`` line per check (for --verbose)."""
+    return "".join(
+        f"[{name}] {'PASS' if result.passed else 'FAIL'}: {result.message}\n"
+        for name, result in results.items()
+    )
 
 
 @preflight_app.command("ram")

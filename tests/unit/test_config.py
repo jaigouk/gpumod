@@ -551,3 +551,60 @@ class TestPathValidation:
         monkeypatch.setenv("GPUMOD_DB_PATH", "/var/lib/gpumod.db")
         with pytest.raises(ValidationError):
             GpumodSettings()
+
+
+# ---------------------------------------------------------------------------
+# gpumod-hs69.17: GPUMOD_EXTRA_PRESET_DIRS
+# ---------------------------------------------------------------------------
+
+
+class TestExtraPresetDirs:
+    def test_default_is_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from gpumod.config import GpumodSettings
+
+        monkeypatch.delenv("GPUMOD_EXTRA_PRESET_DIRS", raising=False)
+        assert GpumodSettings().extra_preset_dirs == []
+
+    def test_env_is_path_separated(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import os
+
+        from gpumod.config import GpumodSettings
+
+        monkeypatch.setenv(
+            "GPUMOD_EXTRA_PRESET_DIRS", os.pathsep.join(["/opt/gpumod/a", "/opt/gpumod/b"])
+        )
+        assert GpumodSettings().extra_preset_dirs == [
+            Path("/opt/gpumod/a"),
+            Path("/opt/gpumod/b"),
+        ]
+
+    def test_env_blank_entries_ignored(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import os
+
+        from gpumod.config import GpumodSettings
+
+        monkeypatch.setenv(
+            "GPUMOD_EXTRA_PRESET_DIRS", f"{os.pathsep}/opt/gpumod/a{os.pathsep} {os.pathsep}"
+        )
+        assert GpumodSettings().extra_preset_dirs == [Path("/opt/gpumod/a")]
+
+    def test_env_empty_string_is_empty_list(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from gpumod.config import GpumodSettings
+
+        monkeypatch.setenv("GPUMOD_EXTRA_PRESET_DIRS", "")
+        assert GpumodSettings().extra_preset_dirs == []
+
+    def test_tilde_is_expanded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from gpumod.config import GpumodSettings
+
+        monkeypatch.setenv("GPUMOD_EXTRA_PRESET_DIRS", "~/ladder-presets")
+        assert GpumodSettings().extra_preset_dirs == [Path.home() / "ladder-presets"]
+
+    def test_relative_entry_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from pydantic import ValidationError
+
+        from gpumod.config import GpumodSettings
+
+        monkeypatch.setenv("GPUMOD_EXTRA_PRESET_DIRS", "ladder-presets")
+        with pytest.raises(ValidationError, match="absolute"):
+            GpumodSettings()

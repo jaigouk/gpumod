@@ -14,6 +14,7 @@ Key Features:
 from __future__ import annotations
 
 import logging
+import shlex
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -29,11 +30,65 @@ logger = logging.getLogger(__name__)
 DEFAULT_SAFETY_MARGIN_MB = 512
 # gpumod-lgt: MTP (Multi-Token Prediction) variants load ~1.5 GB more than
 # the declared vram_mb because of the draft head + draft KV cache. The
-# preset's vram_mb is usually estimated from the non-MTP twin's footprint;
-# without this overhead, MTP services can OOM mid-load on tight 24 GB GPUs.
+# overhead is charged only when the preset's vram_mb cannot already include
+# the drafter: it is skipped for MTP checkpoints (model_path contains "MTP")
+# and, since gpumod-hs69.1, whenever a separate draft file is declared via
+# -md / --model-draft (the preset's vram_mb then budgets the drafter).
 DEFAULT_MTP_OVERHEAD_MB = 1500
-# Token in extra_args that marks a service as MTP-using.
+# Raw text that marks a service as MTP-using. Only consulted when extra_args
+# cannot be shell-tokenized (gpumod-hs69.14 fallback); normal detection is
+# token-based (_uses_mtp).
 MTP_FLAG_MARKER = "--spec-type draft-mtp"
+_SPEC_TYPE_FLAG = "--spec-type"
+_MTP_SPEC_TYPE = "draft-mtp"
+# gpumod-hs69.1: llama-server flags that declare a separate draft-model file.
+# Add new drafter flags here (Open/Closed) rather than in the detection logic.
+# --spec-draft-model is the canonical name in llama.cpp v1.1.0; -md and
+# --model-draft are its aliases.
+_DRAFT_MODEL_FLAGS = frozenset({"-md", "--model-draft", "--spec-draft-model"})
+
+
+def _tokenize(extra_args: str) -> list[str] | None:
+    """Shell-split ``extra_args``; None when unparseable (e.g. unbalanced quotes)."""
+    try:
+        return shlex.split(extra_args)
+    except ValueError:
+        return None
+
+
+def _uses_mtp(extra_args: str) -> bool:
+    """Return True if ``extra_args`` selects ``--spec-type draft-mtp``.
+
+    Matches ``--spec-type draft-mtp`` and ``--spec-type=draft-mtp`` as shell
+    tokens, so any whitespace (newlines from YAML literal/folded blocks,
+    double spaces) between flag and value is handled, and text inside another
+    flag's quoted value is not. Unparseable input falls back to the raw
+    MTP_FLAG_MARKER substring test (conservative: charge when it appears).
+    """
+    tokens = _tokenize(extra_args)
+    if tokens is None:
+        return MTP_FLAG_MARKER in extra_args
+    for i, token in enumerate(tokens):
+        if token == f"{_SPEC_TYPE_FLAG}={_MTP_SPEC_TYPE}":
+            return True
+        if token == _SPEC_TYPE_FLAG and tokens[i + 1 : i + 2] == [_MTP_SPEC_TYPE]:
+            return True
+    return False
+
+
+def _declares_draft_model(extra_args: str) -> bool:
+    """Return True if ``extra_args`` loads a separate draft-model file.
+
+    Matches ``-md <path>``, ``--model-draft <path>``,
+    ``--spec-draft-model <path>`` and the ``--flag=<path>`` forms as whole
+    shell tokens. Unparseable input
+    (e.g. unbalanced quotes) returns False so the caller falls back to
+    the conservative path (charging the MTP overhead).
+    """
+    tokens = _tokenize(extra_args)
+    if tokens is None:
+        return False
+    return any(token.split("=", 1)[0] in _DRAFT_MODEL_FLAGS for token in tokens)
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +267,9 @@ class VRAMCheck:
             safety_margin_mb: Extra VRAM buffer required (default 512 MB).
             mtp_overhead_mb: Additional VRAM required for MTP draft head +
                 draft KV cache when ``--spec-type draft-mtp`` is in the
-                service's ``extra_args`` (default 1500 MB). Pass 0 to
+                service's ``extra_args`` and vram_mb does not already
+                include the drafter (no MTP checkpoint, no ``-md`` /
+                ``--model-draft`` file; default 1500 MB). Pass 0 to
                 disable MTP-aware accounting.
         """
         self._vram_tracker = vram_tracker
@@ -268,9 +325,10 @@ class VRAMCheck:
             )
 
         required_mb = service.vram_mb
-        # gpumod-lgt: detect MTP and add its draft-context overhead. The
-        # preset's vram_mb usually reflects the non-MTP twin's footprint;
-        # MTP needs ~1.5 GB more for the draft head + draft KV cache.
+        # gpumod-lgt: detect embedded MTP and add its draft-context overhead
+        # (~1.5 GB for the draft head + draft KV cache). Zero when vram_mb
+        # already includes the drafter (MTP checkpoint or a declared
+        # -md / --model-draft file, gpumod-hs69.1).
         mtp_overhead = self._compute_mtp_overhead(service)
         required_with_margin = required_mb + mtp_overhead + self._safety_margin_mb
 
@@ -321,13 +379,17 @@ class VRAMCheck:
     def _compute_mtp_overhead(self, service: Service) -> int:
         """Return MTP overhead in MB if the service uses MTP, else 0.
 
-        Detection looks for ``--spec-type draft-mtp`` in
-        ``extra_config['unit_vars']['extra_args']``. Configurable via the
+        Detection looks for ``--spec-type draft-mtp`` (or
+        ``--spec-type=draft-mtp``) as shell tokens in
+        ``extra_config['unit_vars']['extra_args']`` (gpumod-hs69.14; see
+        ``_uses_mtp``). Configurable via the
         ``mtp_overhead_mb`` constructor arg; pass 0 to disable entirely.
 
-        However, if the preset's vram_mb already accounts for MTP (detected
-        by model_path containing "MTP" or extra_args containing "-md" for
-        a separate draft model), we return 0 to avoid double-counting.
+        However, if the preset's vram_mb already accounts for the drafter,
+        we return 0 to avoid double-counting. That is the case when
+        model_path contains "MTP" (MTP checkpoint) or extra_args declares a
+        separate draft file via ``-md``, ``--model-draft`` or
+        ``--model-draft=`` (gpumod-hs69.1; see ``_declares_draft_model``).
         """
         if self._mtp_overhead_mb <= 0:
             return 0
@@ -340,17 +402,18 @@ class VRAMCheck:
         extra_args = unit_vars.get("extra_args", "")
         if not isinstance(extra_args, str):
             return 0
-        if MTP_FLAG_MARKER not in extra_args:
+        if not _uses_mtp(extra_args):
             return 0
 
         # vram_mb already covers the draft model when the model itself is an
         # MTP checkpoint (path contains "MTP", e.g. Qwen3.6-27B-MTP) or a
-        # separate draft file is loaded via "-md" (e.g. Qwen3.8-27B). Adding
-        # the overhead again would double-count.
+        # separate draft file is declared via -md / --model-draft (e.g.
+        # Qwen3.8-27B, the Gemma 4 QAT+MTP presets). Adding the overhead
+        # again would double-count.
         model_path = unit_vars.get("model_path", "")
         vram_already_includes_mtp = (
             isinstance(model_path, str) and "MTP" in model_path
-        ) or "-md " in extra_args
+        ) or _declares_draft_model(extra_args)
         return 0 if vram_already_includes_mtp else self._mtp_overhead_mb
 
     def get_suggestions(self) -> list[VRAMSuggestion] | None:

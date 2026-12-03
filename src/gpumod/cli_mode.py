@@ -10,6 +10,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from gpumod.templates.sync_origins import MANUAL_ORIGIN
 from gpumod.validation import sanitize_name
 
 if TYPE_CHECKING:
@@ -248,6 +249,8 @@ def create_mode(
                 )
 
                 await ctx.db.insert_mode(mode)
+                # gpumod-hs69.25: DB-only mode -> sync keeps it silently, prune skips it.
+                await ctx.db.set_sync_origin("mode", mode_id, MANUAL_ORIGIN)
 
                 if service_ids:
                     await ctx.db.set_mode_services(mode_id, service_ids)

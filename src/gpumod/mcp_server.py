@@ -34,8 +34,18 @@ from gpumod.services.unit_installer import UnitFileInstaller
 from gpumod.services.vram import VRAMTracker
 from gpumod.simulation import SimulationEngine
 from gpumod.templates.engine import TemplateEngine
-from gpumod.templates.modes import ModeLoader, sync_modes
-from gpumod.templates.presets import PresetLoader, sync_presets
+from gpumod.templates.modes import (
+    DuplicateModeIdError,
+    ModeLoader,
+    build_mode_dirs,
+    sync_modes,
+)
+from gpumod.templates.presets import (
+    DuplicatePresetIdError,
+    PresetLoader,
+    build_preset_dirs,
+    sync_presets,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -327,23 +337,21 @@ async def gpumod_lifespan(
     simulation = SimulationEngine(db=db, vram=vram, model_registry=model_registry)
     template_engine = TemplateEngine()
 
-    # Discover built-in presets directory from centralized settings.
-    builtin_presets_dir = settings.presets_dir
-    preset_dirs: list[Path] = []
-    if builtin_presets_dir.is_dir():
-        preset_dirs.append(builtin_presets_dir)
-    preset_loader = PresetLoader(preset_dirs=preset_dirs)
+    # Built-in presets dir + GPUMOD_EXTRA_PRESET_DIRS: the same set the CLI
+    # uses (gpumod-hs69.17), so CLI and MCP syncs agree.
+    found = build_preset_dirs(settings.presets_dir, settings.extra_preset_dirs)
+    preset_loader = PresetLoader(preset_dirs=found.dirs, missing_dirs=found.missing)
 
-    # Discover built-in modes directory from centralized settings.
-    builtin_modes_dir = settings.modes_dir
-    mode_dirs: list[Path] = []
-    if builtin_modes_dir.is_dir():
-        mode_dirs.append(builtin_modes_dir)
-    mode_loader = ModeLoader(mode_dirs=mode_dirs)
+    # Built-in modes dir + GPUMOD_EXTRA_MODE_DIRS, same as the CLI (gpumod-hs69.18).
+    found_modes = build_mode_dirs(settings.modes_dir, settings.extra_mode_dirs)
+    mode_loader = ModeLoader(mode_dirs=found_modes.dirs, missing_dirs=found_modes.missing)
 
-    # Auto-sync presets and modes from YAML to DB
+    # Auto-sync presets and modes from YAML to DB. gpumod-hs69.27: skip the
+    # mode sync after a failed preset sync (stale services table), as the CLI does.
+    presets_synced = False
     try:
         preset_result = await sync_presets(db, preset_loader)
+        presets_synced = True
         logger.debug(
             "Preset sync: %d inserted, %d updated, %d unchanged, %d deleted",
             preset_result.inserted,
@@ -351,20 +359,29 @@ async def gpumod_lifespan(
             preset_result.unchanged,
             preset_result.deleted,
         )
+    except DuplicatePresetIdError as exc:
+        # Raised by discovery, before any DB write.
+        logger.warning("Preset sync skipped entirely; database unchanged: %s", exc)
     except Exception as exc:
         logger.warning("Preset sync failed: %s", exc)
 
-    try:
-        mode_result = await sync_modes(db, mode_loader)
-        logger.debug(
-            "Mode sync: %d inserted, %d updated, %d unchanged, %d deleted",
-            mode_result.inserted,
-            mode_result.updated,
-            mode_result.unchanged,
-            mode_result.deleted,
-        )
-    except Exception as exc:
-        logger.warning("Mode sync failed: %s", exc)
+    if not presets_synced:
+        logger.warning("Mode sync skipped because preset sync failed")
+    else:
+        try:
+            mode_result = await sync_modes(db, mode_loader)
+            logger.debug(
+                "Mode sync: %d inserted, %d updated, %d unchanged, %d deleted",
+                mode_result.inserted,
+                mode_result.updated,
+                mode_result.unchanged,
+                mode_result.deleted,
+            )
+        except DuplicateModeIdError as exc:
+            # Raised by discovery, before any DB write.
+            logger.warning("Mode sync skipped entirely; database unchanged: %s", exc)
+        except Exception as exc:
+            logger.warning("Mode sync failed: %s", exc)
 
     context: dict[str, Any] = {
         "db": db,

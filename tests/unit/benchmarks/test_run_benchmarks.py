@@ -116,3 +116,263 @@ class TestArgparseAppend:
         monkeypatch.setattr(sys, "argv", argv)
         args = rb.parse_args()
         assert args.verdict == ["a=x", "b=y"]
+
+
+# --------------------------------------------------------------------------- #
+# gpumod-hs69.6: perf-field aggregation in the loaders
+# --------------------------------------------------------------------------- #
+_LEGACY_DIR = _REPO_ROOT / "docs" / "benchmarks" / "20260720_gemma4_26b_a4b_vs_31b_qat"
+
+_CODING_PERF_KEYS = (
+    "prefill_tps",
+    "draft_acceptance",
+    "median_answer_s",
+    "max_ctx_tokens",
+    "median_reasoning_tokens",
+)
+_LEVEL_PERF_FIELDS = (
+    "prompt_tokens",
+    "cached_tokens",
+    "generated_tokens",
+    "prompt_ms",
+    "generation_ms",
+    "draft_n",
+    "draft_n_accepted",
+    "reasoning_tokens",
+)
+_AW_PERF_KEYS = ("prefill_tps", "decode_tps", "draft_acceptance", "median_reasoning_tokens")
+
+
+def _level(level: int, **perf: Any) -> dict[str, Any]:
+    return {
+        "level": level,
+        "name": f"L{level}",
+        "points_possible": 10,
+        "points_earned": 10,
+        "validation": {"passed": True},
+        "duration_seconds": 1.0,
+        "timestamp": "t",
+        **perf,
+    }
+
+
+def _write(path: Path, data: dict[str, Any]) -> Path:
+    import json
+
+    path.write_text(json.dumps(data))
+    return path
+
+
+class TestLoadCodingPerf:
+    def test_load_coding_aggregates_perf_fields(self, tmp_path: Path) -> None:
+        levels = [
+            _level(
+                1,
+                prompt_tokens=100,
+                cached_tokens=0,
+                generated_tokens=400,
+                prompt_ms=50.0,
+                generation_ms=1950.0,
+                draft_n=100,
+                draft_n_accepted=80,
+                reasoning_tokens=300,
+            ),
+            _level(
+                2,
+                prompt_tokens=300,
+                cached_tokens=1000,
+                generated_tokens=700,
+                prompt_ms=150.0,
+                generation_ms=3850.0,
+                draft_n=300,
+                draft_n_accepted=200,
+                reasoning_tokens=500,
+            ),
+            _level(
+                3,
+                prompt_tokens=200,
+                cached_tokens=None,  # older build without cache_n -> counted as 0
+                generated_tokens=100,
+                prompt_ms=100.0,
+                generation_ms=900.0,
+                draft_n=None,
+                draft_n_accepted=None,
+                reasoning_tokens=None,
+            ),
+            # Errored level: all perf fields null -> excluded from every aggregate.
+            _level(4, **dict.fromkeys(_LEVEL_PERF_FIELDS)),
+        ]
+        path = _write(
+            tmp_path / "result_m.json",
+            {"model": {"id": "m"}, "iterations": [{"levels": levels}], "summary": {}},
+        )
+
+        _, coding, _, _ = rb.load_coding(path)
+
+        # (100+300+200) / (50+150+100) ms * 1000
+        assert coding["prefill_tps"] == 2000.0
+        # (80+200) / (100+300)
+        assert coding["draft_acceptance"] == 0.7
+        # per-level (prompt_ms+generation_ms)/1000 = 2.0, 4.0, 1.0 -> median 2.0
+        assert coding["median_answer_s"] == 2.0
+        # max(0+100+400, 1000+300+700, 0+200+100)
+        assert coding["max_ctx_tokens"] == 2000
+        # median(300, 500)
+        assert coding["median_reasoning_tokens"] == 400.0
+
+    def test_load_coding_no_drafts_gives_null_acceptance(self, tmp_path: Path) -> None:
+        levels = [_level(1, prompt_tokens=10, prompt_ms=5.0, draft_n=None)]
+        path = _write(
+            tmp_path / "result_m.json",
+            {"model": {"id": "m"}, "iterations": [{"levels": levels}], "summary": {}},
+        )
+
+        _, coding, _, _ = rb.load_coding(path)
+
+        assert coding["draft_acceptance"] is None
+
+    def test_load_coding_legacy_json_perf_none(self) -> None:
+        _, coding, _, _ = rb.load_coding(_LEGACY_DIR / "result_gemma4-26b-a4b-qat-q4.json")
+
+        for key in _CODING_PERF_KEYS:
+            assert coding[key] is None, key
+        assert coding["iterations"] == 15  # legacy aggregates untouched
+
+
+class TestLoadAgentworldPerf:
+    def test_load_agentworld_aggregates_perf_fields(self, tmp_path: Path) -> None:
+        records = [
+            {
+                "task": "mcp",
+                "prompt_per_second": 2000.0,
+                "predicted_per_second": 60.0,
+                "draft_n": 100,
+                "draft_n_accepted": 90,
+                "reasoning_tokens": 100,
+            },
+            {
+                "task": "web",
+                "prompt_per_second": 1000.0,
+                "predicted_per_second": 40.0,
+                "draft_n": 100,
+                "draft_n_accepted": 50,
+                "reasoning_tokens": None,
+            },
+        ]
+        path = _write(
+            tmp_path / "result_agentworld_m.json",
+            {"model_name": "m", "summary": {}, "records": records},
+        )
+
+        _, a, _, _ = rb.load_agentworld(path)
+
+        assert a["prefill_tps"] == 1500.0  # mean of per-request rates
+        assert a["decode_tps"] == 50.0
+        assert a["draft_acceptance"] == 0.7
+        assert a["median_reasoning_tokens"] == 100
+
+    def test_load_agentworld_legacy_json_perf_none(self) -> None:
+        _, a, _, _ = rb.load_agentworld(
+            _LEGACY_DIR / "result_agentworld_gemma4-26b-a4b-qat-q4.json"
+        )
+
+        for key in _AW_PERF_KEYS:
+            assert a[key] is None, key
+
+
+# --------------------------------------------------------------------------- #
+# gpumod-hs69.6 review fixes
+# --------------------------------------------------------------------------- #
+def _coding_result(tmp_path: Path, levels: list[dict[str, Any]]) -> Path:
+    return _write(
+        tmp_path / "result_m.json",
+        {"model": {"id": "m"}, "iterations": [{"levels": levels}], "summary": {}},
+    )
+
+
+class TestCodingPerfReviewFixes:
+    def test_usage_only_level_gives_null_median_answer(self, tmp_path: Path) -> None:
+        # vLLM / usage-only: _extract_timing writes prompt_ms = generation_ms = 0.0.
+        # That is "not measured", not "answered in 0 s".
+        levels = [
+            _level(1, prompt_tokens=50, generated_tokens=900, prompt_ms=0.0, generation_ms=0.0)
+        ]
+
+        _, coding, _, _ = rb.load_coding(_coding_result(tmp_path, levels))
+
+        assert coding["median_answer_s"] is None
+        assert coding["prefill_tps"] is None
+
+    def test_usage_only_levels_excluded_from_median_answer(self, tmp_path: Path) -> None:
+        levels = [
+            _level(1, prompt_ms=0.0, generation_ms=0.0),
+            _level(2, prompt_ms=1000.0, generation_ms=3000.0),
+        ]
+
+        _, coding, _, _ = rb.load_coding(_coding_result(tmp_path, levels))
+
+        assert coding["median_answer_s"] == 4.0
+
+    def test_drafts_reported_but_zero_drafted_gives_null_acceptance(self, tmp_path: Path) -> None:
+        levels = [
+            _level(1, draft_n=0, draft_n_accepted=0),
+            _level(2, draft_n=0, draft_n_accepted=0),
+        ]
+
+        _, coding, _, _ = rb.load_coding(_coding_result(tmp_path, levels))
+
+        assert coding["draft_acceptance"] is None
+
+
+class TestAgentworldPerfReviewFixes:
+    def _aw(self, tmp_path: Path, records: list[dict[str, Any]]) -> dict[str, Any]:
+        path = _write(
+            tmp_path / "result_agentworld_m.json",
+            {"model_name": "m", "summary": {}, "records": records},
+        )
+        return rb.load_agentworld(path)[1]
+
+    def test_throughput_is_token_weighted_from_raw_timings(self, tmp_path: Path) -> None:
+        # Mean of rates would give prefill (1000+4000)/2 = 2500 and decode
+        # (10+100)/2 = 55. Token-weighted (Σtokens/Σms, as in coding) gives
+        # prefill 2100/1500 ms and decode 1010/1100 ms.
+        records = [
+            {
+                "prompt_n": 100,
+                "prompt_ms": 100.0,
+                "predicted_n": 10,
+                "predicted_ms": 1000.0,
+                "prompt_per_second": 1000.0,
+                "predicted_per_second": 10.0,
+            },
+            {
+                "prompt_n": 2000,
+                "prompt_ms": 500.0,
+                "predicted_n": 1000,
+                "predicted_ms": 10000.0,
+                "prompt_per_second": 4000.0,
+                "predicted_per_second": 100.0,
+            },
+        ]
+
+        a = self._aw(tmp_path, records)
+
+        assert a["prefill_tps"] == 2100 / 600.0 * 1000
+        assert a["decode_tps"] == 1010 / 11000.0 * 1000
+
+    def test_falls_back_to_mean_of_rates_without_raw_timings(self, tmp_path: Path) -> None:
+        # Records written before the raw fields existed.
+        records = [
+            {"prompt_per_second": 1000.0, "predicted_per_second": 10.0},
+            {"prompt_per_second": 4000.0, "predicted_per_second": 100.0},
+        ]
+
+        a = self._aw(tmp_path, records)
+
+        assert a["prefill_tps"] == 2500.0
+        assert a["decode_tps"] == 55.0
+
+    def test_drafts_reported_but_zero_drafted_gives_null_acceptance(self, tmp_path: Path) -> None:
+        a = self._aw(tmp_path, [{"draft_n": 0, "draft_n_accepted": 0}])
+
+        assert a["draft_acceptance"] is None

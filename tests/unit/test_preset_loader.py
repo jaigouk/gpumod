@@ -372,6 +372,177 @@ class TestDiscoverPresets:
         assert presets == []
 
 
+class TestDiscoverPresetsDuplicateIds:
+    """gpumod-zek3: a preset id may be defined only once across all preset dirs.
+
+    Previously a same-id preset in an extra ``--preset-dir`` silently replaced
+    the built-in one (sort order + sync overwrite). Duplicates are now rejected.
+    """
+
+    @staticmethod
+    def _write(directory: Path, filename: str, preset_id: str, vram_mb: int = 4096) -> Path:
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / filename
+        path.write_text(
+            yaml.dump({"id": preset_id, "name": preset_id, "driver": "vllm", "vram_mb": vram_mb})
+        )
+        return path
+
+    def test_same_id_in_builtin_and_extra_dir_raises_naming_both_files(
+        self, tmp_path: Path
+    ) -> None:
+        from gpumod.templates.presets import DuplicatePresetIdError, PresetLoader
+
+        builtin = self._write(tmp_path / "builtin" / "llm", "shared.yaml", "shared")
+        extra = self._write(tmp_path / "extra", "override.yaml", "shared", vram_mb=1)
+
+        loader = PresetLoader(preset_dirs=[tmp_path / "builtin", tmp_path / "extra"])
+
+        with pytest.raises(DuplicatePresetIdError) as exc_info:
+            loader.discover_presets()
+
+        message = str(exc_info.value)
+        assert "'shared'" in message
+        assert str(builtin.resolve()) in message
+        assert str(extra.resolve()) in message
+
+    def test_duplicate_error_is_a_value_error(self) -> None:
+        from gpumod.templates.presets import DuplicatePresetIdError
+
+        assert issubclass(DuplicatePresetIdError, ValueError)
+
+    def test_same_id_twice_within_one_dir_raises(self, tmp_path: Path) -> None:
+        from gpumod.templates.presets import DuplicatePresetIdError, PresetLoader
+
+        self._write(tmp_path / "d", "a.yaml", "dup")
+        self._write(tmp_path / "d" / "sub", "b.yaml", "dup")
+
+        with pytest.raises(DuplicatePresetIdError):
+            PresetLoader(preset_dirs=[tmp_path / "d"]).discover_presets()
+
+    def test_same_dir_listed_twice_is_not_a_duplicate(self, tmp_path: Path) -> None:
+        # e.g. `gpumod init --preset-dir presets/` with the built-in dir.
+        from gpumod.templates.presets import PresetLoader
+
+        self._write(tmp_path / "d", "a.yaml", "a")
+
+        presets = PresetLoader(preset_dirs=[tmp_path / "d", tmp_path / "d"]).discover_presets()
+
+        assert [p.id for p in presets] == ["a"]
+
+    def test_nested_dir_overlapping_parent_is_not_a_duplicate(self, tmp_path: Path) -> None:
+        # e.g. built-in presets/ plus --preset-dir presets/llm: same files.
+        from gpumod.templates.presets import PresetLoader
+
+        self._write(tmp_path / "presets" / "llm", "a.yaml", "a")
+
+        presets = PresetLoader(
+            preset_dirs=[tmp_path / "presets", tmp_path / "presets" / "llm"]
+        ).discover_presets()
+
+        assert [p.id for p in presets] == ["a"]
+
+
+class TestBuildPresetDirs:
+    """gpumod-hs69.17: one rule for built-in + extra preset dirs (CLI and MCP)."""
+
+    def test_builtin_then_extras(self, tmp_path: Path) -> None:
+        from gpumod.templates.presets import build_preset_dirs
+
+        for name in ("builtin", "a", "b"):
+            (tmp_path / name).mkdir()
+
+        result = build_preset_dirs(tmp_path / "builtin", [tmp_path / "a", tmp_path / "b"])
+
+        assert result.dirs == [tmp_path / "builtin", tmp_path / "a", tmp_path / "b"]
+        assert result.missing == []
+
+    def test_missing_builtin_reported_as_missing(self, tmp_path: Path) -> None:
+        # gpumod-hs69.25 review: a missing built-in dir is "missing" too, so
+        # its services are kept (never pruned) instead of looking unconfigured.
+        from gpumod.templates.presets import build_preset_dirs
+
+        (tmp_path / "a").mkdir()
+
+        result = build_preset_dirs(tmp_path / "nope", [tmp_path / "a"])
+
+        assert result.dirs == [tmp_path / "a"]
+        assert result.missing == [tmp_path / "nope"]
+
+    def test_missing_extra_reported_and_warned(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        import logging
+
+        from gpumod.templates.presets import build_preset_dirs
+
+        (tmp_path / "builtin").mkdir()
+
+        with caplog.at_level(logging.WARNING, logger="gpumod.templates.presets"):
+            result = build_preset_dirs(tmp_path / "builtin", [tmp_path / "gone"])
+
+        assert result.dirs == [tmp_path / "builtin"]
+        assert result.missing == [tmp_path / "gone"]
+        assert str(tmp_path / "gone") in caplog.text
+
+    def test_world_writable_extra_dir_warns(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        import logging
+
+        from gpumod.templates.presets import build_preset_dirs
+
+        extra = tmp_path / "shared"
+        extra.mkdir()
+        extra.chmod(0o777)
+
+        with caplog.at_level(logging.WARNING, logger="gpumod.templates.presets"):
+            result = build_preset_dirs(tmp_path / "nope", [extra])
+
+        assert result.dirs == [extra]  # warned, still used
+        assert "world-writable" in caplog.text
+        assert str(extra) in caplog.text
+
+    def test_extra_dir_owned_by_other_user_warns(
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import logging
+
+        from gpumod.templates import presets
+
+        extra = tmp_path / "theirs"
+        extra.mkdir()
+        extra.chmod(0o755)
+        real_uid = extra.stat().st_uid
+        monkeypatch.setattr(presets.os, "getuid", lambda: real_uid + 1)
+
+        with caplog.at_level(logging.WARNING, logger="gpumod.templates.presets"):
+            presets.build_preset_dirs(tmp_path / "nope", [extra])
+
+        assert "not owned by the current user" in caplog.text
+
+    def test_private_extra_dir_does_not_warn(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        import logging
+
+        from gpumod.templates.presets import build_preset_dirs
+
+        builtin = tmp_path / "builtin"
+        builtin.mkdir()
+        extra = tmp_path / "mine"
+        extra.mkdir()
+        extra.chmod(0o755)
+
+        with caplog.at_level(logging.WARNING, logger="gpumod.templates.presets"):
+            build_preset_dirs(builtin, [extra])
+
+        assert caplog.text == ""
+
+
 # ── Security tests ──────────────────────────────────────────────────────
 
 

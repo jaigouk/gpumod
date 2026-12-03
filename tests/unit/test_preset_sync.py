@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 import yaml
@@ -13,6 +14,8 @@ from gpumod.templates.presets import PresetLoader, sync_presets
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    import pytest
 
 runner = CliRunner()
 
@@ -296,8 +299,13 @@ class TestSyncEdgeCases:
             assert len(services) == 1
             assert services[0].id == "c"
 
-    async def test_all_yamls_deleted_empties_db(self, tmp_path: Path) -> None:
-        """If all YAML files are removed, all services should be deleted."""
+    async def test_all_yamls_deleted_keeps_services_as_empty_dir(self, tmp_path: Path) -> None:
+        """All YAML files gone from a dir -> treated like an empty mountpoint.
+
+        gpumod-hs69.25 review: a dir that yields zero YAML files keeps its
+        services (deletes skipped, reason "empty"); `gpumod prune` can remove
+        them on purpose. Previously this deleted everything.
+        """
         preset_dir = tmp_path / "presets"
         preset_dir.mkdir()
         f1 = _write_preset(preset_dir, "x.yaml", _minimal_preset(id="x"))
@@ -313,9 +321,10 @@ class TestSyncEdgeCases:
             loader2 = PresetLoader(preset_dirs=[preset_dir])
             result = await sync_presets(db, loader2)
 
-            assert result.deleted == 2
+            assert result.deleted == 0
             assert result.inserted == 0
-            assert len(await db.list_services()) == 0
+            assert result.kept_by_reason == {"empty": 2}
+            assert len(await db.list_services()) == 2
 
     async def test_manual_db_service_not_deleted(self, tmp_path: Path) -> None:
         """Services added manually (not from presets) should NOT be deleted by sync."""
@@ -480,11 +489,13 @@ class TestSyncEdgeCases:
         preset_dir = tmp_path / "presets"
         preset_dir.mkdir()
         fp = _write_preset(preset_dir, "svc.yaml", _minimal_preset(id="svc", name="V1"))
+        # Keep the dir non-empty: an empty dir skips deletes (hs69.25 review).
+        _write_preset(preset_dir, "other.yaml", _minimal_preset(id="other", port=8009))
 
         loader = PresetLoader(preset_dirs=[preset_dir])
         async with Database(tmp_path / "test.db") as db:
             r1 = await sync_presets(db, loader)
-            assert r1.inserted == 1
+            assert r1.inserted == 2  # svc + other
 
             # Remove
             fp.unlink()
@@ -530,3 +541,61 @@ class TestPresetSyncCLI:
         assert "inserted" in result.output
         assert "updated" in result.output
         assert "unchanged" in result.output
+
+
+class TestSyncPresetsMissingDirs:
+    """gpumod-hs69.17 review: never delete while a configured preset dir is missing."""
+
+    async def test_deletes_skipped_when_loader_has_missing_dirs(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        present = tmp_path / "present"
+        present.mkdir()
+        _write_preset(present, "kept.yaml", _minimal_preset(id="kept"))
+        _write_preset(present, "new.yaml", _minimal_preset(id="new-svc", port=8001))
+        db = Database(tmp_path / "t.db")
+        await db.connect()
+        try:
+            # "orphan" was synced earlier from the now-missing dir.
+            await sync_presets(db, PresetLoader(preset_dirs=[present]))
+            orphan_dir = tmp_path / "orphan-src"
+            orphan_dir.mkdir()
+            _write_preset(orphan_dir, "orphan.yaml", _minimal_preset(id="orphan", port=8002))
+            await sync_presets(db, PresetLoader(preset_dirs=[present, orphan_dir]))
+            (present / "new.yaml").unlink()
+            _write_preset(present, "added.yaml", _minimal_preset(id="added", port=8003))
+
+            loader = PresetLoader(preset_dirs=[present], missing_dirs=[orphan_dir])
+            with caplog.at_level(logging.WARNING, logger="gpumod.templates.presets"):
+                result = await sync_presets(db, loader)
+
+            ids = {s.id for s in await db.list_services()}
+        finally:
+            await db.close()
+
+        # gpumod-hs69.25: per-origin rule. "orphan" came from the missing dir
+        # -> kept; "new-svc" came from a dir still searched -> deleted.
+        assert {"kept", "orphan", "added"} <= ids
+        assert "new-svc" not in ids
+        assert result.inserted == 1  # inserts still apply
+        assert result.deleted == 1
+        assert result.deletes_skipped == 1  # orphan
+        assert "deletes skipped" in caplog.text
+        assert str(orphan_dir) in caplog.text
+
+    async def test_no_missing_dirs_still_deletes(self, tmp_path: Path) -> None:
+        d = tmp_path / "d"
+        d.mkdir()
+        _write_preset(d, "a.yaml", _minimal_preset(id="a"))
+        _write_preset(d, "b.yaml", _minimal_preset(id="b", port=8001))  # dir stays non-empty
+        db = Database(tmp_path / "t.db")
+        await db.connect()
+        try:
+            await sync_presets(db, PresetLoader(preset_dirs=[d]))
+            (d / "a.yaml").unlink()
+            result = await sync_presets(db, PresetLoader(preset_dirs=[d]))
+        finally:
+            await db.close()
+
+        assert result.deleted == 1
+        assert result.deletes_skipped == 0

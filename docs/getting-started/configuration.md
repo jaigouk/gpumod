@@ -14,7 +14,9 @@ prefix. Settings are managed by [pydantic-settings](https://docs.pydantic.dev/la
 |---------------------|------|---------|-------------|
 | `GPUMOD_DB_PATH` | `str` | `~/.config/gpumod/gpumod.db` | Path to the SQLite database file |
 | `GPUMOD_PRESETS_DIR` | `str` | Auto-resolved | Path to the built-in presets directory |
+| `GPUMOD_EXTRA_PRESET_DIRS` | `str` | empty | Extra preset directories, `:`-separated, searched after the built-in one; read by the CLI, TUI and MCP server. Preset ids must be unique. See [gpumod init](cli.md#gpumod-init) |
 | `GPUMOD_MODES_DIR` | `str` | Auto-resolved | Path to the built-in modes directory |
+| `GPUMOD_EXTRA_MODE_DIRS` | `str` | empty | Extra mode directories, `:`-separated, searched after the built-in one; same rules as `GPUMOD_EXTRA_PRESET_DIRS`. See [gpumod init](cli.md#gpumod-init) |
 | `GPUMOD_LOG_LEVEL` | `str` | `INFO` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) |
 | `GPUMOD_LLM_BACKEND` | `str` | `openai` | LLM provider backend (`openai`, `anthropic`, `ollama`) |
 | `GPUMOD_LLM_API_KEY` | `str` | None | API key for the LLM backend (stored as `SecretStr`) |

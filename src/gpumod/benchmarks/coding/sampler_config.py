@@ -133,6 +133,23 @@ LAGUNA_CODING = SamplerConfig(
     repetition_penalty=1.05,
 )
 
+# Inkling-2-Mini / Caveling-2-Mini settings (gpumod-hs69.7). Source: the official
+# recipe in unsloth/Inkling-2-Mini-GGUF Mainline_Support/README.md — "Recommended
+# sampling is temperature 1.0 with no truncation (top-p 1.0, top-k off, min-p 0)",
+# i.e. --temp 1.0 --top-p 1.0 --top-k 0 --min-p 0.0 (top_k=0 DISABLES top-k in
+# llama.cpp). thinkingmachines/Inkling-2-Mini generation_config.json also sets
+# temperature 1.0, and the Caveling-2-Mini card evaluated with the same sampler.
+# The recipe sets no repetition or presence penalty, so both stay neutral; if a
+# run shows runaway repetition, follow the GEMMA_CODING precedent (1.05).
+INKLING_CODING = SamplerConfig(
+    temperature=1.0,
+    top_p=1.0,
+    top_k=0,
+    min_p=0.0,
+    presence_penalty=0.0,
+    repetition_penalty=1.0,
+)
+
 # Registry of available configs
 _CONFIGS: dict[str, SamplerConfig] = {
     "thinking_coding": THINKING_CODING,
@@ -141,6 +158,7 @@ _CONFIGS: dict[str, SamplerConfig] = {
     "vibethinker_coding": VIBETHINKER_CODING,
     "ornith_coding": ORNITH_CODING,
     "laguna_coding": LAGUNA_CODING,
+    "inkling_coding": INKLING_CODING,
 }
 
 

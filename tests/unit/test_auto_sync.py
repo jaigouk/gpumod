@@ -314,6 +314,33 @@ class TestMCPLifespanAutoSync:
             mock_sync_presets.assert_awaited_once()
             mock_sync_modes.assert_awaited_once()
 
+    async def test_mcp_lifespan_skips_mode_sync_when_preset_sync_fails(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """gpumod-hs69.27: no mode sync against a stale services table."""
+        from fastmcp import FastMCP
+
+        from gpumod.mcp_server import gpumod_lifespan
+
+        mock_server = MagicMock(spec=FastMCP)
+
+        with (
+            patch("gpumod.mcp_server.get_settings") as mock_settings,
+            patch(
+                "gpumod.mcp_server.sync_presets", new=AsyncMock(side_effect=RuntimeError("boom"))
+            ),
+            patch("gpumod.mcp_server.sync_modes", new=AsyncMock()) as mock_sync_modes,
+            caplog.at_level(logging.WARNING),
+        ):
+            mock_settings.return_value.db_path = tmp_path / "mcp.db"
+            mock_settings.return_value.presets_dir = tmp_path / "presets"
+
+            async with gpumod_lifespan(mock_server, db_path=tmp_path / "mcp.db"):
+                pass
+
+            mock_sync_modes.assert_not_awaited()
+        assert "Mode sync skipped because preset sync failed" in caplog.text
+
     async def test_mcp_lifespan_logs_sync_result(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:

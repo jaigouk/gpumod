@@ -370,3 +370,37 @@ class TestSimulateContext:
 
         assert cli_result.exit_code != 0  # gpumod-p2gj: error_handler propagates exit code 1
         assert "error" in cli_result.output.lower() or "invalid" in cli_result.output.lower()
+
+
+class TestParseContextOverrides:
+    """gpumod-hs69.16(b): --context keys follow validate_service_id, so dotted
+    preset ids (laguna-s-2.1-q2kxl) work and unsafe keys are still rejected.
+    """
+
+    def test_dotted_service_id_accepted(self) -> None:
+        from gpumod.cli_simulate import _parse_context_overrides
+
+        assert _parse_context_overrides(["laguna-s-2.1-q2kxl=4096", "svc-a=8192"]) == {
+            "laguna-s-2.1-q2kxl": 4096,
+            "svc-a": 8192,
+        }
+
+    def test_unsafe_key_rejected(self) -> None:
+        import pytest
+
+        from gpumod.cli_simulate import _parse_context_overrides
+
+        # "svc=\u0663" is ARABIC-INDIC DIGIT THREE: \d would accept it (gpumod-hs69.24).
+        for entry in (
+            "a..b=1",
+            ".a=1",
+            "a.=1",
+            "a/b=1",
+            "=1",
+            "svc=abc",
+            "svc=",
+            "svc",
+            "svc=\u0663",
+        ):
+            with pytest.raises(ValueError, match=r"Invalid (context override format|service_id)"):
+                _parse_context_overrides([entry])

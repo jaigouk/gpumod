@@ -18,7 +18,9 @@ from typing import TYPE_CHECKING
 
 from gpumod.benchmarks.coding.sampler_config import (
     GEMMA_CODING,
+    INKLING_CODING,
     LAGUNA_CODING,
+    NON_THINKING,
     ORNITH_CODING,
     THINKING_CODING,
     VIBETHINKER_CODING,
@@ -322,8 +324,9 @@ REGISTRY: dict[str, ModelSpec] = {
     # (gguf-dump): 9B = arch qwen35 (dense, 32 blocks, head_count_kv=4); 35B = arch
     # qwen35moe (256 experts/8 used, 40 blocks, head_count_kv=2, no nextn/MTP). Both
     # 262144 native ctx; presets cap ctx (9B 131072, 35B 65536).
-    # id/service_id use "ornith1" (no dot): systemd unit names forbid dots
-    # (_SAFE_UNIT_NAME_RE = [a-zA-Z0-9_-]). Matches the repo convention of folding
+    # id/service_id use "ornith1" (no dot). Dotted ids have been valid since
+    # gpumod-hs69.16 (shared SERVICE_ID_RE / UNIT_NAME_RE rule in validation.py);
+    # the dot-free id predates that and matches the repo convention of folding
     # the version into the prefix (siq1, qwen36, gemma4). The display name keeps
     # the real "Ornith-1.0" version.
     "ornith1-9b-q8": ModelSpec(
@@ -378,5 +381,74 @@ REGISTRY: dict[str, ModelSpec] = {
         port=7119,
         service_id="laguna-xs-2.1-q4km",
         sampler=LAGUNA_CODING,
+    ),
+    # gpumod-hs69.7: bench arms of epic gpumod-hs69, all on the common bench block
+    # (98304 ctx, q8_0 KV, --parallel 1, llama.cpp v1.1.0); id == service_id ==
+    # preset id. Bench twin of qwen36-27b-mtp-q4 (prod preset untouched).
+    "qwen36-27b-mtp-q4-b96k": ModelSpec(
+        id="qwen36-27b-mtp-q4-b96k",
+        name="Qwen3.6-27B MTP (bench twin, 96K q8_0)",
+        architecture="dense-27B+mtp",
+        repo="unsloth/Qwen3.6-27B-MTP-GGUF",
+        quant="UD-Q4_K_XL",
+        file="Qwen3.6-27B-MTP-UD-Q4_K_XL.gguf",
+        port=7125,
+        service_id="qwen36-27b-mtp-q4-b96k",
+    ),
+    # Qwen3.8-27B + pi LoRA (harness-hub/Qwen3.8-27B-pi-adapted-GGUF) on the
+    # Unsloth UD-Q4_K_XL base, thinking OFF as in the adapter's training. Sampler:
+    # the existing NON_THINKING (0.7/0.8/20/pp1.5); the adapter card's 0.8 eval
+    # temperature was NOT adopted, so no new variant (recorded in gpumod-hs69.7).
+    "qwen38-27b-pi-q4xl-mtp": ModelSpec(
+        id="qwen38-27b-pi-q4xl-mtp",
+        name="Qwen3.8-27B + pi LoRA UD-Q4_K_XL MTP",
+        architecture="dense-27B+mtp+lora",
+        repo="unsloth/Qwen3.8-27B-GGUF",
+        quant="UD-Q4_K_XL",
+        file="Qwen3.8-27B-UD-Q4_K_XL.gguf",
+        port=7121,
+        service_id="qwen38-27b-pi-q4xl-mtp",
+        sampler=NON_THINKING,
+    ),
+    # Inkling-2-Mini family (26B total / 3.4B active looped MoE), mainline-layout
+    # GGUFs + dspark drafter, needs llama.cpp >= b12611. INKLING_CODING is the
+    # official recipe (temp 1.0 / top_p 1.0 / top-k off / min_p 0). normalizer=None
+    # -> suite default (reasoning_content fallback).
+    "inkling2-mini-q4xl-dspark": ModelSpec(
+        id="inkling2-mini-q4xl-dspark",
+        name="Inkling-2-Mini UD-Q4_K_XL + dspark",
+        architecture="looped-moe-26B-A3.4B+dspark",
+        repo="unsloth/Inkling-2-Mini-GGUF",
+        quant="UD-Q4_K_XL",
+        file="Inkling-2-Mini-UD-Q4_K_XL.gguf",
+        port=7122,
+        service_id="inkling2-mini-q4xl-dspark",
+        sampler=INKLING_CODING,
+    ),
+    # Caveling-2-Mini: attention-only fine-tune of Inkling-2-Mini (claims ~43%
+    # fewer reasoning tokens); same sampler as the base.
+    "caveling2-mini-nvfp4-dspark": ModelSpec(
+        id="caveling2-mini-nvfp4-dspark",
+        name="Caveling-2-Mini NVFP4 + dspark",
+        architecture="looped-moe-26B-A3.4B+dspark",
+        repo="caveman-so/caveling-2-mini-GGUF",
+        quant="NVFP4",
+        file="Caveling-2-Mini-NVFP4.gguf",
+        port=7123,
+        service_id="caveling2-mini-nvfp4-dspark",
+        sampler=INKLING_CODING,
+    ),
+    # Quant control: same base + quant as Caveling, so Caveling vs this arm
+    # isolates the fine-tune.
+    "inkling2-mini-nvfp4-dspark": ModelSpec(
+        id="inkling2-mini-nvfp4-dspark",
+        name="Inkling-2-Mini NVFP4 + dspark (quant control)",
+        architecture="looped-moe-26B-A3.4B+dspark",
+        repo="ggml-org/Inkling-2-Mini-GGUF",
+        quant="NVFP4",
+        file="Inkling-2-Mini-NVFP4.gguf",
+        port=7124,
+        service_id="inkling2-mini-nvfp4-dspark",
+        sampler=INKLING_CODING,
     ),
 }

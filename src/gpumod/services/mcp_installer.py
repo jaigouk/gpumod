@@ -16,9 +16,19 @@ from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
 
+from gpumod.services.unit_installer import atomic_write_text
+from gpumod.services.unit_ownership import (
+    WriteDecision,
+    backup_unit_file,
+    check_can_write,
+    check_not_shadowing,
+    user_unit_dir,
+)
+
 _TEMPLATES_DIR = Path(__file__).parent.parent / "templates" / "systemd"
 _UNIT_NAME = "gpumod-mcp.service"
-_SYSTEMD_UNIT_DIR = Path.home() / ".config" / "systemd" / "user"
+# gpumod-hs69.26: one shared helper for every unit writer.
+_SYSTEMD_UNIT_DIR = user_unit_dir()
 
 
 def detect_server_paths() -> dict[str, str]:
@@ -112,6 +122,7 @@ def install_server_unit(  # noqa: PLR0913
     port: int | None = None,
     unit_dir: Path | None = None,
     dry_run: bool = False,
+    adopt: bool = False,
 ) -> Path | None:
     """Render and install the MCP server systemd unit file.
 
@@ -123,7 +134,18 @@ def install_server_unit(  # noqa: PLR0913
         Target directory for the unit file. Defaults to
         ``~/.config/systemd/user/``.
     dry_run:
-        If True, render but do not write the file.
+        If True, render but do not write the file (no checks run).
+    adopt:
+        Take over an existing ``gpumod-mcp.service`` that gpumod cannot prove
+        it wrote (no marker, and not identical to the current render minus the
+        marker). Maps to ``gpumod install-server --adopt``.
+
+    Raises
+    ------
+    UnitShadowError
+        A ``gpumod-mcp.service`` exists in another systemd user unit directory.
+    UnitOwnershipError
+        The existing unit file is not gpumod's and *adopt* is False.
 
     Returns
     -------
@@ -143,7 +165,14 @@ def install_server_unit(  # noqa: PLR0913
         return None
 
     target_dir = unit_dir or _SYSTEMD_UNIT_DIR
-    target_dir.mkdir(parents=True, exist_ok=True)
     unit_path = target_dir / _UNIT_NAME
-    unit_path.write_text(rendered)
+    # gpumod-hs69.29: same rules as the service unit writers (hs69.26).
+    check_not_shadowing(_UNIT_NAME, own_dir=target_dir)
+    decision = check_can_write(
+        unit_path, rendered, adopt=adopt, adopt_command="gpumod install-server --adopt"
+    )
+    target_dir.mkdir(parents=True, exist_ok=True)
+    if decision is WriteDecision.ADOPTED:
+        backup_unit_file(unit_path)
+    atomic_write_text(unit_path, rendered)
     return unit_path

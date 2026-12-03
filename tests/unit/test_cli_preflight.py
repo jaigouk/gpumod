@@ -270,3 +270,64 @@ class TestPreflightAllUnknownService:
         result = runner.invoke(app, ["preflight", "all", "--service-id", "does-not-exist"])
         assert result.exit_code == 2
         assert "does-not-exist" in (result.stderr or "")
+
+
+# ---------------------------------------------------------------------------
+# gpumod-hs69.11: `preflight all --verbose` prints every check's message
+# ---------------------------------------------------------------------------
+
+_VRAM_MSG = "VRAM OK: 22000 MB required +1500 MB MTP overhead +512 MB margin fits in 24080 MB free"
+
+
+@pytest.fixture
+def stub_preflight_runner_pass_detailed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Passing runner whose checks carry distinct, realistic messages."""
+    from gpumod.preflight import CheckResult, PreflightRunner
+
+    fake_results: dict[str, CheckResult] = {
+        "model_file": CheckResult(passed=True, message="Model file present", severity="info"),
+        "vram": CheckResult(passed=True, message=_VRAM_MSG, severity="info"),
+        "ram": CheckResult(passed=True, message="RAM OK: 20000 MB available", severity="info"),
+    }
+    fake_runner = PreflightRunner(checks=[])
+    monkeypatch.setattr(fake_runner, "run_all", AsyncMock(return_value=fake_results))
+    monkeypatch.setattr(
+        "gpumod.cli_preflight.PreflightRunner.startup_only",
+        staticmethod(lambda: fake_runner),
+    )
+
+
+@pytest.mark.usefixtures("stub_registry_get", "stub_preflight_runner_pass_detailed")
+class TestPreflightAllVerbose:
+    def test_default_success_prints_nothing(self, runner: CliRunner) -> None:
+        # Default output unchanged: silent on success (ExecStartPre contract).
+        result = runner.invoke(app, ["preflight", "all", "--service-id", "qwen36"])
+        assert result.exit_code == 0
+        assert result.stdout == ""
+
+    @pytest.mark.parametrize("flag", ["--verbose", "-v"])
+    def test_verbose_success_prints_each_check(self, runner: CliRunner, flag: str) -> None:
+        result = runner.invoke(app, ["preflight", "all", "--service-id", "qwen36", flag])
+        assert result.exit_code == 0, result.stdout + (result.stderr or "")
+        assert "[model_file] PASS: Model file present" in result.stdout
+        assert f"[vram] PASS: {_VRAM_MSG}" in result.stdout
+        assert "[ram] PASS: RAM OK: 20000 MB available" in result.stdout
+
+
+@pytest.mark.usefixtures(
+    "stub_registry_get", "stub_preflight_runner_fail", "stub_format_running_services"
+)
+class TestPreflightAllVerboseFailure:
+    def test_verbose_failure_lists_all_checks_and_keeps_stderr(self, runner: CliRunner) -> None:
+        result = runner.invoke(app, ["preflight", "all", "--service-id", "qwen36", "--verbose"])
+        assert result.exit_code == 1
+        assert "[model_file] PASS: OK" in result.stdout
+        assert "[vram] FAIL: Insufficient VRAM: need 22000 MB, have 18000 MB" in result.stdout
+        stderr = result.stderr or ""
+        assert "Insufficient VRAM" in stderr
+        assert "Currently running" in stderr
+
+    def test_default_failure_stdout_unchanged(self, runner: CliRunner) -> None:
+        result = runner.invoke(app, ["preflight", "all", "--service-id", "qwen36"])
+        assert result.exit_code == 1
+        assert result.stdout == ""

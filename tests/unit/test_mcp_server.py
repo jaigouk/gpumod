@@ -108,6 +108,23 @@ class TestMCPLifecycle:
             assert "template_engine" in ctx
             assert "preset_loader" in ctx
 
+    async def test_preset_loader_includes_extra_preset_dirs_setting(
+        self, tmp_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # gpumod-hs69.17: MCP and CLI read the same GPUMOD_EXTRA_PRESET_DIRS.
+        from gpumod.config import _clear_settings_cache
+        from gpumod.mcp_server import create_mcp_server, gpumod_lifespan
+
+        extra = tmp_path / "ladder-presets"
+        extra.mkdir()
+        monkeypatch.setenv("GPUMOD_EXTRA_PRESET_DIRS", str(extra))
+        _clear_settings_cache()
+        try:
+            async with gpumod_lifespan(create_mcp_server(), db_path=tmp_db_path) as ctx:
+                assert extra in ctx["preset_loader"].preset_dirs
+        finally:
+            _clear_settings_cache()
+
 
 # ---------------------------------------------------------------------------
 # TestInputValidation

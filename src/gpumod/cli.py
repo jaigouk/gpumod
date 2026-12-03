@@ -8,10 +8,9 @@ the AppContext dataclass for backend dependency injection, and helper utilities
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
-import sqlite3
+import os
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +28,7 @@ from gpumod.cli_model import model_app
 from gpumod.cli_plan import plan_app
 from gpumod.cli_preflight import preflight_app
 from gpumod.cli_preset import preset_app
+from gpumod.cli_prune import prune as prune_command
 from gpumod.cli_service import service_app
 from gpumod.cli_simulate import simulate_app
 from gpumod.cli_template import template_app
@@ -43,8 +43,20 @@ from gpumod.services.unit_installer import UnitFileInstaller
 from gpumod.services.vram import VRAMTracker
 from gpumod.simulation import SimulationEngine
 from gpumod.templates.engine import TemplateEngine
-from gpumod.templates.modes import ModeLoader, sync_modes
-from gpumod.templates.presets import PresetLoader, sync_presets
+from gpumod.templates.modes import (
+    DuplicateModeIdError,
+    ModeLoader,
+    ModeSyncResult,
+    build_mode_dirs,
+    sync_modes,
+)
+from gpumod.templates.presets import (
+    DuplicatePresetIdError,
+    PresetLoader,
+    PresetSyncResult,
+    build_preset_dirs,
+    sync_presets,
+)
 from gpumod.visualization import StatusPanel
 
 logger = logging.getLogger(__name__)
@@ -94,6 +106,43 @@ def _builtin_presets_dir() -> Path:
     return get_settings().presets_dir
 
 
+def _extra_preset_dirs() -> list[Path]:
+    """Return the persisted extra preset dirs (``GPUMOD_EXTRA_PRESET_DIRS``)."""
+    return list(get_settings().extra_preset_dirs)
+
+
+def _extra_mode_dirs() -> list[Path]:
+    """Return the persisted extra mode dirs (``GPUMOD_EXTRA_MODE_DIRS``)."""
+    return list(get_settings().extra_mode_dirs)
+
+
+def _unconfigured_dirs(requested: list[Path], builtin: Path, extra: list[Path]) -> list[Path]:
+    """Dirs in *requested* that are neither *builtin* nor in *extra*."""
+    configured = {d.resolve() for d in (builtin, *extra)}
+    return [d for d in requested if d.resolve() not in configured]
+
+
+def _reject_unconfigured_dirs(
+    console: Console, option: str, env_var: str, unconfigured: list[Path], extra: list[Path]
+) -> None:
+    """Exit 1 if init was given a dir that is not persisted in *env_var*.
+
+    gpumod-hs69.17/18: a dir loaded for one init run only would be deleted by
+    the next command's sync, so ``--preset-dir`` / ``--mode-dir`` only assert
+    that the dir is configured.
+    """
+    if not unconfigured:
+        return
+    missing = os.pathsep.join(str(d) for d in unconfigured)
+    suggested = os.pathsep.join(str(d) for d in (*extra, *unconfigured))
+    console.print(
+        f"[bold red]Error:[/bold red] {option} not configured in {env_var}: {missing}. "
+        "Entries loaded only by init would be deleted by the next command's sync. "
+        f'Persist it first, e.g. export {env_var}="{suggested}"'
+    )
+    raise typer.Exit(code=1)
+
+
 def _builtin_modes_dir() -> Path:
     """Return the built-in modes directory from centralized settings."""
     return get_settings().modes_dir
@@ -141,17 +190,15 @@ async def create_context(db_path: Path | None = None) -> AppContext:
     model_registry = ModelRegistry(db)
     template_engine = TemplateEngine()
 
-    presets_dir = _builtin_presets_dir()
-    preset_dirs: list[Path] = []
-    if presets_dir.is_dir():
-        preset_dirs.append(presets_dir)
-    preset_loader = PresetLoader(preset_dirs=preset_dirs)
+    # gpumod-hs69.17: built-in dir + persisted GPUMOD_EXTRA_PRESET_DIRS, so
+    # every command's sync sees the same preset set (no silent deletion).
+    # A missing configured dir is carried on the loader so sync skips deletes.
+    found = build_preset_dirs(_builtin_presets_dir(), _extra_preset_dirs())
+    preset_loader = PresetLoader(preset_dirs=found.dirs, missing_dirs=found.missing)
 
-    modes_dir = _builtin_modes_dir()
-    mode_dirs: list[Path] = []
-    if modes_dir.is_dir():
-        mode_dirs.append(modes_dir)
-    mode_loader = ModeLoader(mode_dirs=mode_dirs)
+    # gpumod-hs69.18: same for modes (GPUMOD_EXTRA_MODE_DIRS).
+    found_modes = build_mode_dirs(_builtin_modes_dir(), _extra_mode_dirs())
+    mode_loader = ModeLoader(mode_dirs=found_modes.dirs, missing_dirs=found_modes.missing)
 
     simulation = SimulationEngine(db=db, vram=vram, model_registry=model_registry)
 
@@ -206,8 +253,13 @@ async def cli_context(
     ctx = await create_context(db_path=db_path)
     try:
         if not no_sync:
+            # gpumod-hs69.27: mode sync reads the services table; after a failed
+            # preset sync that table is stale, and syncing modes against it can
+            # trim (even empty) persisted mode service lists. Skip it, as init does.
+            presets_synced = False
             try:
                 preset_result = await sync_presets(ctx.db, ctx.preset_loader)
+                presets_synced = True
                 logger.debug(
                     "Preset sync: %d inserted, %d updated, %d unchanged, %d deleted",
                     preset_result.inserted,
@@ -215,20 +267,29 @@ async def cli_context(
                     preset_result.unchanged,
                     preset_result.deleted,
                 )
+            except DuplicatePresetIdError as exc:
+                # Raised by discovery, before any DB write.
+                logger.warning("Preset sync skipped entirely; database unchanged: %s", exc)
             except Exception as exc:
                 logger.warning("Preset sync failed: %s", exc)
 
-            try:
-                mode_result = await sync_modes(ctx.db, ctx.mode_loader)
-                logger.debug(
-                    "Mode sync: %d inserted, %d updated, %d unchanged, %d deleted",
-                    mode_result.inserted,
-                    mode_result.updated,
-                    mode_result.unchanged,
-                    mode_result.deleted,
-                )
-            except Exception as exc:
-                logger.warning("Mode sync failed: %s", exc)
+            if not presets_synced:
+                logger.warning("Mode sync skipped because preset sync failed")
+            else:
+                try:
+                    mode_result = await sync_modes(ctx.db, ctx.mode_loader)
+                    logger.debug(
+                        "Mode sync: %d inserted, %d updated, %d unchanged, %d deleted",
+                        mode_result.inserted,
+                        mode_result.updated,
+                        mode_result.unchanged,
+                        mode_result.deleted,
+                    )
+                except DuplicateModeIdError as exc:
+                    # Raised by discovery, before any DB write.
+                    logger.warning("Mode sync skipped entirely; database unchanged: %s", exc)
+                except Exception as exc:
+                    logger.warning("Mode sync failed: %s", exc)
 
         yield ctx
     finally:
@@ -325,6 +386,7 @@ app.add_typer(mode_app, name="mode")
 app.add_typer(template_app, name="template")
 app.add_typer(model_app, name="model")
 app.add_typer(preset_app, name="preset")
+app.command(name="prune")(prune_command)
 app.add_typer(simulate_app, name="simulate")
 app.add_typer(plan_app, name="plan")
 app.add_typer(discover_app, name="discover")
@@ -348,6 +410,14 @@ def install_server(
     port: int = typer.Option(None, "--port", help="Port to bind MCP server to."),
     unit_dir: str = typer.Option(None, "--unit-dir", help="Target directory for unit file."),
     no_reload: bool = typer.Option(False, "--no-reload", help="Skip systemctl daemon-reload."),
+    adopt: bool = typer.Option(
+        False,
+        "--adopt",
+        help=(
+            "Take over an existing gpumod-mcp.service gpumod cannot prove it wrote "
+            "(backed up to *.gpumod-bak)."
+        ),
+    ),
 ) -> None:
     """Install the gpumod MCP server as a systemd user service."""
     from gpumod.services.mcp_installer import (
@@ -355,6 +425,7 @@ def install_server(
         install_server_unit,
         render_mcp_unit,
     )
+    from gpumod.services.unit_ownership import UnitOwnershipError, UnitShadowError
 
     console = Console()
     paths = detect_server_paths()
@@ -372,15 +443,21 @@ def install_server(
         return
 
     target_dir = Path(unit_dir) if unit_dir else None
-    unit_path = install_server_unit(
-        python_bin=paths["python_bin"],
-        venv_bin=paths["venv_bin"],
-        working_dir=paths["working_dir"],
-        transport=transport,
-        host=host,
-        port=port,
-        unit_dir=target_dir,
-    )
+    try:
+        unit_path = install_server_unit(
+            python_bin=paths["python_bin"],
+            venv_bin=paths["venv_bin"],
+            working_dir=paths["working_dir"],
+            transport=transport,
+            host=host,
+            port=port,
+            unit_dir=target_dir,
+            adopt=adopt,
+        )
+    except (UnitOwnershipError, UnitShadowError) as exc:
+        # gpumod-hs69.29: a refusal is an expected outcome, not a traceback.
+        console.print(f"[bold red]Error:[/bold red] {exc}", soft_wrap=True)
+        raise typer.Exit(1) from exc
 
     console.print(f"[bold green]Installed:[/bold green] {unit_path}")
 
@@ -505,15 +582,31 @@ def init(
         "--db-path",
         help="Path to the SQLite database file.",
     ),
-    preset_dir: str = typer.Option(
+    preset_dir: list[Path] | None = typer.Option(  # noqa: B008
         None,
         "--preset-dir",
-        help="Additional directory to search for presets.",
+        help=(
+            "Preset directory that must already be configured in "
+            "GPUMOD_EXTRA_PRESET_DIRS (repeatable); init fails otherwise, because "
+            "presets from an unconfigured dir would be deleted by the next sync."
+        ),
+        exists=True,
+        file_okay=False,
+        dir_okay=True,
+        resolve_path=True,
     ),
-    mode_dir: str = typer.Option(
+    mode_dir: list[Path] | None = typer.Option(  # noqa: B008
         None,
         "--mode-dir",
-        help="Additional directory to search for mode definitions.",
+        help=(
+            "Mode directory that must already be configured in "
+            "GPUMOD_EXTRA_MODE_DIRS (repeatable); init fails otherwise, because "
+            "modes from an unconfigured dir would be deleted by the next sync."
+        ),
+        exists=True,
+        file_okay=False,
+        dir_okay=True,
+        resolve_path=True,
     ),
 ) -> None:
     """Initialize the gpumod database and configuration."""
@@ -521,54 +614,76 @@ def init(
 
     async def _cmd() -> None:
         resolved_path = Path(db_path) if db_path is not None else None
-        async with cli_context(db_path=resolved_path) as ctx:
-            presets = ctx.preset_loader.discover_presets()
-
-            svc_loaded = 0
-            svc_skipped = 0
-            for preset in presets:
-                svc = ctx.preset_loader.to_service(preset)
-                try:
-                    await ctx.db.insert_service(svc)
-                    svc_loaded += 1
-                except sqlite3.IntegrityError:
-                    svc_skipped += 1
-                    console.print(f"[dim]Skipped (already exists): {preset.name}[/dim]")
-
+        # gpumod-hs69.19: run the sync here (not in cli_context) so init reports
+        # what actually changed, and so a sync error (e.g. duplicate preset ids)
+        # fails init instead of being logged and hidden.
+        async with cli_context(db_path=resolved_path, no_sync=True) as ctx:
+            preset_result = await sync_presets(ctx.db, ctx.preset_loader)
             console.print(
-                f"[bold green]Services:[/bold green] "
-                f"Found {len(presets)} preset(s), "
-                f"loaded {svc_loaded}, skipped {svc_skipped}."
+                f"[bold green]Services:[/bold green] {_sync_counts(preset_result, 'preset')}"
             )
+            if preset_result.deletes_skipped:
+                console.print(f"[yellow]{_kept_message(preset_result, 'service')}[/yellow]")
 
-            modes = ctx.mode_loader.discover_modes()
-            mode_loaded = 0
-            mode_skipped = 0
-            for mode in modes:
-                with contextlib.suppress(ValueError):
-                    mode.total_vram_mb = ModeLoader.calculate_vram(mode, presets)
-                try:
-                    await ctx.db.insert_mode(mode)
-                    mode_loaded += 1
-                except sqlite3.IntegrityError:
-                    mode_skipped += 1
-                    console.print(f"[dim]Skipped (already exists): {mode.name}[/dim]")
-
-                with contextlib.suppress(sqlite3.IntegrityError):
-                    await ctx.db.set_mode_services(
-                        mode.id, mode.services, list(range(len(mode.services)))
-                    )
-
-            console.print(
-                f"[bold green]Modes:[/bold green] "
-                f"Found {len(modes)} mode(s), "
-                f"loaded {mode_loaded}, skipped {mode_skipped}."
-            )
+            mode_result = await sync_modes(ctx.db, ctx.mode_loader)
+            console.print(f"[bold green]Modes:[/bold green] {_sync_counts(mode_result, 'mode')}")
+            if mode_result.deletes_skipped:
+                console.print(f"[yellow]{_kept_message(mode_result, 'mode')}[/yellow]")
+            for warning in mode_result.warnings:
+                console.print(f"[yellow]{warning}[/yellow]")
 
             console.print("[bold green]Initialized.[/bold green]")
 
+    # gpumod-hs69.17/18: --preset-dir / --mode-dir only assert the dir is
+    # persisted; loading a dir for this run alone would let the next
+    # command's sync delete what it loaded.
+    _reject_unconfigured_dirs(
+        console,
+        "--preset-dir",
+        "GPUMOD_EXTRA_PRESET_DIRS",
+        _unconfigured_dirs(list(preset_dir or []), _builtin_presets_dir(), _extra_preset_dirs()),
+        _extra_preset_dirs(),
+    )
+    _reject_unconfigured_dirs(
+        console,
+        "--mode-dir",
+        "GPUMOD_EXTRA_MODE_DIRS",
+        _unconfigured_dirs(list(mode_dir or []), _builtin_modes_dir(), _extra_mode_dirs()),
+        _extra_mode_dirs(),
+    )
+
     with error_handler(console=console):
         run_async(_cmd())
+
+
+_KEPT_REASONS = (
+    ("missing", "in a missing dir"),
+    ("empty", "in a dir with no YAML"),
+    ("unconfigured", "from a dir not configured now"),
+    ("unknown", "with unknown origin"),
+)
+
+
+def _kept_message(result: PresetSyncResult | ModeSyncResult, noun: str) -> str:
+    """'Kept N <noun>(s): a in a missing dir, b ...' (gpumod-hs69.25 review)."""
+    parts = [
+        f"{result.kept_by_reason[reason]} {label}"
+        for reason, label in _KEPT_REASONS
+        if result.kept_by_reason.get(reason)
+    ]
+    message = f"Kept {result.deletes_skipped} {noun}(s): {', '.join(parts)}"
+    if result.kept_by_reason.get("unconfigured") or result.kept_by_reason.get("unknown"):
+        message += " (see `gpumod prune`)"
+    return message
+
+
+def _sync_counts(result: PresetSyncResult | ModeSyncResult, noun: str) -> str:
+    """'N <noun>(s): I inserted, U updated, C unchanged, D deleted' for init."""
+    total = result.inserted + result.updated + result.unchanged
+    return (
+        f"{total} {noun}(s): {result.inserted} inserted, {result.updated} updated, "
+        f"{result.unchanged} unchanged, {result.deleted} deleted"
+    )
 
 
 def _format_sync_summary(

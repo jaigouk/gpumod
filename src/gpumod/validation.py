@@ -10,7 +10,23 @@ from __future__ import annotations
 import os
 import re
 
-SERVICE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_\-]{0,63}$")
+# gpumod-hs69.16: service ids and systemd unit names share one dotted-name rule.
+# Dots are allowed (preset ids like "laguna-s-2.1-q2kxl"; systemd unit names
+# permit them) but never leading, trailing or doubled, so a name is always a
+# plain filename (no ".", "..", hidden file or "x..service"), a single URI path
+# segment and a single shell/systemctl argument. Use fullmatch: "$" would let a
+# trailing newline through.
+_NO_DOUBLE_DOT = r"(?!.*\.\.)"
+# Service id: alphanumeric first char, 1-64 chars.
+SERVICE_ID_RE = re.compile(_NO_DOUBLE_DOT + r"[a-zA-Z0-9](?:[a-zA-Z0-9_.\-]{0,62}[a-zA-Z0-9_\-])?")
+# Unit name stem (without ".service"): alphanumeric first char, because a
+# leading "-" is parsed by systemctl as an option (gpumod-hs69.24); at most
+# 245 chars so "<stem>.service" fits systemd's 255-char unit name limit.
+UNIT_NAME_RE = re.compile(_NO_DOUBLE_DOT + r"[a-zA-Z0-9](?:[a-zA-Z0-9_.\-]{0,243}[a-zA-Z0-9_\-])?")
+# gpumod-hs69.26: names owned by `gpumod install-server` (gpumod-mcp.service,
+# marker "service: mcp-server"); no preset may claim them.
+RESERVED_SERVICE_IDS: frozenset[str] = frozenset({"mcp-server"})
+RESERVED_UNIT_STEMS: frozenset[str] = frozenset({"gpumod-mcp"})
 MODE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_\-]{0,63}$")
 MODEL_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_\-./]{0,127}$")
 MAX_CONTEXT_TOKENS = 131072
@@ -34,10 +50,71 @@ def validate_service_id(value: str) -> str:
     ValueError
         If the service ID does not match the expected pattern.
     """
-    if not SERVICE_ID_RE.match(value):
+    if not SERVICE_ID_RE.fullmatch(value):
         msg = f"Invalid service_id: {value!r}"
         raise ValueError(msg)
+    if value in RESERVED_SERVICE_IDS:
+        msg = f"Invalid service_id: {value!r} is reserved for gpumod's MCP server unit"
+        raise ValueError(msg)
     return value
+
+
+def validate_unit_name(value: str) -> str:
+    """Validate a systemd unit name stem (without the ``.service`` suffix).
+
+    Shared by ``gpumod template install`` / ``install-all`` and the
+    lifecycle's ``UnitFileInstaller`` so both write unit files under the same
+    rule (gpumod-hs69.16). See ``UNIT_NAME_RE``.
+
+    Raises
+    ------
+    ValueError
+        If the name is empty or unsafe as a filename / systemctl argument.
+    """
+    if not UNIT_NAME_RE.fullmatch(value):
+        msg = f"Unsafe unit name: {value!r}"
+        raise ValueError(msg)
+    return value
+
+
+# gpumod-hs69.24 review MINOR-1: systemd unit types other than .service.
+_OTHER_UNIT_TYPE_SUFFIXES: tuple[str, ...] = (
+    ".target",
+    ".socket",
+    ".timer",
+    ".mount",
+    ".path",
+    ".slice",
+    ".scope",
+    ".device",
+    ".swap",
+    ".automount",
+)
+
+
+def safe_unit_stem(unit_name: str) -> str:
+    """Strip an optional ``.service`` suffix and validate the remaining stem.
+
+    Returns
+    -------
+    str
+        The validated stem (``"x.service"`` -> ``"x"``).
+
+    Raises
+    ------
+    ValueError
+        If the stem is unsafe (see :func:`validate_unit_name`) or ends in
+        another unit type's suffix (``x.target`` would be written as
+        ``x.target.service`` while systemctl acts on the real ``x.target``).
+    """
+    stem = validate_unit_name(unit_name.removesuffix(".service"))
+    if stem.endswith(_OTHER_UNIT_TYPE_SUFFIXES):
+        msg = f"Unsafe unit name: {unit_name!r} (not a .service unit)"
+        raise ValueError(msg)
+    if stem in RESERVED_UNIT_STEMS:
+        msg = f"Unsafe unit name: {unit_name!r} is reserved for gpumod's MCP server unit"
+        raise ValueError(msg)
+    return stem
 
 
 def validate_mode_id(value: str) -> str:

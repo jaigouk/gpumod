@@ -29,8 +29,15 @@ from gpumod.discovery.unsloth_lister import (
     UnslothModel,
     UnslothModelLister,
 )
+from gpumod.services.unit_ownership import check_not_shadowing, user_unit_dir
+from gpumod.validation import validate_service_id
 
 logger = logging.getLogger(__name__)
+
+# `gpumod discover` writes generated presets here (relative to the CWD, as before).
+_PRESETS_LLM_DIR = Path("presets/llm")
+# Where gpumod installs user units (the shadow check ignores this directory).
+_USER_UNIT_DIR = user_unit_dir()
 
 
 def _format_vram(vram_mb: int) -> str:
@@ -367,9 +374,11 @@ def discover(  # noqa: C901, PLR0913, PLR0915
 
         parsed = yaml.safe_load(yaml_str)
         service_id = parsed["id"]
-        preset_path = Path(f"presets/llm/{service_id}.yaml")
+        # gpumod-hs69.16/22: the generated id must not escape presets/llm/;
+        # gpumod-hs69.26: and its unit must not shadow an existing systemd unit.
+        preset_path = _check_new_preset_id(service_id, _PRESETS_LLM_DIR, unit_dir=_USER_UNIT_DIR)
 
-        if preset_path.exists() and not Confirm.ask(  # noqa: ASYNC240
+        if preset_path.exists() and not Confirm.ask(
             f"Overwrite existing {preset_path}?", default=False
         ):
             console.print("[dim]Cancelled.[/dim]")
@@ -378,7 +387,7 @@ def discover(  # noqa: C901, PLR0913, PLR0915
         # Ensure directory exists
         preset_path.parent.mkdir(parents=True, exist_ok=True)
 
-        preset_path.write_text(yaml_str)  # noqa: ASYNC240
+        preset_path.write_text(yaml_str)
         console.print(f"\n[green]✓[/green] Preset written to [bold]{preset_path}[/bold]")
         repo = selected_model.repo_id
         gguf = selected_gguf.filename
@@ -393,6 +402,45 @@ def discover(  # noqa: C901, PLR0913, PLR0915
 
     with error_handler(console=console):
         run_async(_discover())
+
+
+def _check_new_preset_id(service_id: object, presets_dir: Path, *, unit_dir: Path) -> Path:
+    """Validate a generated preset id and return its preset file path.
+
+    Combines the path-safety check (:func:`_resolve_preset_path`) with the
+    shadow check (gpumod-hs69.26): ``<id>.service`` must not already exist in
+    another systemd user unit directory, or installing the preset would
+    silently override that unit (e.g. ``someone/pipewire-GGUF`` -> ``pipewire``).
+
+    Raises:
+        ValueError: Invalid id or unsafe path; ``UnitShadowError`` on shadowing.
+    """
+    preset_path = _resolve_preset_path(service_id, presets_dir)
+    check_not_shadowing(f"{service_id}.service", own_dir=unit_dir)
+    return preset_path
+
+
+def _resolve_preset_path(service_id: object, presets_dir: Path) -> Path:
+    """Return ``presets_dir/<service_id>.yaml`` for a generated preset id.
+
+    The id comes from generated YAML, so it is validated with the shared
+    ``validate_service_id`` rule (no path separators, no leading/trailing or
+    doubled dots) and the resolved path must stay inside ``presets_dir``
+    (defence in depth, e.g. against a symlinked file). gpumod-hs69.22.
+
+    Raises:
+        ValueError: If the id is not a valid service id or the path escapes.
+    """
+    if not isinstance(service_id, str):
+        msg = f"Invalid service_id: {service_id!r}"
+        raise ValueError(msg)
+    validate_service_id(service_id)
+    base = presets_dir.resolve()
+    target = (base / f"{service_id}.yaml").resolve()
+    if target.parent != base:
+        msg = f"Unsafe preset path: {target} is outside {base}"
+        raise ValueError(msg)
+    return target
 
 
 def _print_system_info(console: Console, info: SystemInfo) -> None:

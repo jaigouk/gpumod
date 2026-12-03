@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 
 
-def _get_systemd_env() -> dict[str, str]:
+def get_systemd_env() -> dict[str, str]:
     """Return environment dict with D-Bus session variables set.
 
     When running in environments without D-Bus (cron, MCP servers, etc.),
@@ -51,7 +51,11 @@ ALLOWED_COMMANDS: frozenset[str] = frozenset(
     }
 )
 
-UNIT_NAME_PATTERN: re.Pattern[str] = re.compile(r"^[a-zA-Z0-9_@:.\-]+$")
+# gpumod-hs69.24: the first char may not be "-", "." "@" or ":" (a leading "-"
+# is parsed by systemctl as an option, e.g. "-Mfoo"); 255 chars max (systemd's
+# unit name limit). Anchored with \A...\Z (not "$", which accepts a trailing
+# newline) so callers using .match() stay safe too.
+UNIT_NAME_PATTERN: re.Pattern[str] = re.compile(r"\A[a-zA-Z0-9_][a-zA-Z0-9_@:.\-]{0,254}\Z")
 
 
 @dataclass
@@ -84,7 +88,7 @@ class SystemdError(Exception):
 
 def _validate_unit_name(unit: str) -> None:
     """Raise ``ValueError`` if *unit* contains shell metacharacters or is empty."""
-    if not unit or not UNIT_NAME_PATTERN.match(unit):
+    if not unit or not UNIT_NAME_PATTERN.fullmatch(unit):
         msg = f"Invalid unit name: {unit!r}"
         raise ValueError(msg)
 
@@ -124,13 +128,14 @@ async def systemctl(
     _validate_command(command)
     _validate_unit_name(unit)
 
-    argv: list[str] = ["systemctl", "--user", command, unit]
+    # "--" ends option parsing, so the unit can never be read as a flag.
+    argv: list[str] = ["systemctl", "--user", command, "--", unit]
 
     proc = await asyncio.create_subprocess_exec(
         *argv,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        env=_get_systemd_env(),
+        env=get_systemd_env(),
     )
 
     stdout_bytes, stderr_bytes = await asyncio.wait_for(
@@ -158,10 +163,11 @@ async def is_active(unit: str) -> bool:
             "systemctl",
             "--user",
             "is-active",
+            "--",
             unit,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=_get_systemd_env(),
+            env=get_systemd_env(),
         )
         stdout_bytes, _ = await proc.communicate()
         return stdout_bytes.decode().strip() == "active"
@@ -180,10 +186,11 @@ async def get_unit_state(unit: str) -> str:
             "systemctl",
             "--user",
             "is-active",
+            "--",
             unit,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=_get_systemd_env(),
+            env=get_systemd_env(),
         )
         stdout_bytes, _ = await proc.communicate()
         return stdout_bytes.decode().strip()
@@ -224,7 +231,7 @@ async def journal_logs(unit: str, lines: int = 20) -> list[str]:
             "--no-pager",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=_get_systemd_env(),
+            env=get_systemd_env(),
         )
         stdout_bytes, _ = await proc.communicate()
         if proc.returncode != 0:

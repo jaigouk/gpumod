@@ -187,6 +187,26 @@ class LifecycleManager:
     # Public API
     # ------------------------------------------------------------------
 
+    async def _install_units(self, services: list[Service]) -> None:
+        """Ensure unit files exist for *services*, then daemon-reload once.
+
+        gpumod-hs69.24: units already written still get reloaded if a later
+        ``ensure_unit_file`` raises (e.g. unsafe unit name). A reload failure in
+        that cleanup path is logged so it cannot mask the original error.
+        """
+        if self._unit_installer is None:
+            return
+        try:
+            for svc in services:
+                await self._unit_installer.ensure_unit_file(svc)
+        except BaseException:
+            try:
+                await self._unit_installer.daemon_reload_if_needed()
+            except Exception:
+                logger.exception("daemon-reload after a unit install failure also failed")
+            raise
+        await self._unit_installer.daemon_reload_if_needed()
+
     async def start(self, service_id: str, *, no_quiesce: bool = False) -> None:
         """Start a service and all its transitive dependencies in topological order.
 
@@ -198,10 +218,7 @@ class LifecycleManager:
         start_order = await self._resolve_start_order(service)
 
         # Auto-install missing unit files before starting
-        if self._unit_installer is not None:
-            for svc in start_order:
-                await self._unit_installer.ensure_unit_file(svc)
-            await self._unit_installer.daemon_reload_if_needed()
+        await self._install_units(start_order)
 
         for svc in start_order:
             driver = self._registry.get_driver(svc.driver)

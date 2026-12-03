@@ -10,11 +10,14 @@ Tests cover:
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import yaml
 
 from gpumod.preflight.vram_check import VRAMCheck, VRAMSuggestion, estimate_kv_mb
+from gpumod.templates.presets import PresetLoader
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -481,6 +484,168 @@ class TestVRAMCheckMTPOverhead:
         assert result.passed is True
         # Message should NOT mention MTP overhead since vram_mb includes it
         assert "mtp" not in result.message.lower()
+
+
+# ---------------------------------------------------------------------------
+# gpumod-hs69.1: separate draft-model detection (-md / --model-draft)
+# ---------------------------------------------------------------------------
+
+_LLM_PRESETS_DIR = Path(__file__).resolve().parents[2] / "presets" / "llm"
+
+_GEMMA_MTP_PRESETS = [
+    "gemma4-12b-qat-mtp-q4.yaml",
+    "gemma4-12b-qat-mtp-q4-multi2.yaml",
+    "gemma4-26b-a4b-qat-mtp-q4.yaml",
+    "gemma4-26b-a4b-qat-mtp-q4-multi.yaml",
+]
+
+
+def _make_service_with_args(extra_args: str, model_path: str = "") -> MagicMock:
+    """Service whose MTP accounting depends only on the given unit_vars."""
+    service = MagicMock()
+    service.id = "draft-detection-test"
+    service.driver = "llamacpp"
+    service.vram_mb = 20000
+    service.model_id = "test/model"
+    service.kv_cache_profile = None
+    unit_vars: dict[str, str] = {"extra_args": extra_args}
+    if model_path:
+        unit_vars["model_path"] = model_path
+    service.extra_config = {"unit_vars": unit_vars}
+    return service
+
+
+class TestVRAMCheckDraftModelDetection:
+    """gpumod-hs69.1: a declared draft file (-md / --model-draft) means
+    vram_mb already includes the drafter, so no MTP overhead is charged.
+    Embedded-MTP models without a draft file still pay the overhead.
+    """
+
+    @pytest.mark.parametrize(
+        "draft_arg",
+        [
+            "--model-draft $HOME/bin/models/drafter-Q8_0.gguf",
+            "--model-draft=$HOME/bin/models/drafter-Q8_0.gguf",
+            # llama.cpp v1.1.0 canonical name; -md / --model-draft are aliases.
+            "--spec-draft-model $HOME/bin/models/drafter-Q8_0.gguf",
+            "--spec-draft-model=$HOME/bin/models/drafter-Q8_0.gguf",
+        ],
+    )
+    def test_long_model_draft_flag_skips_overhead(self, draft_arg: str) -> None:
+        service = _make_service_with_args(
+            f"--parallel 1 {draft_arg} --spec-type draft-mtp --spec-draft-n-max 2",
+            model_path="$HOME/bin/models/target-UD-Q4_K_XL.gguf",
+        )
+        assert VRAMCheck(mtp_overhead_mb=1500)._compute_mtp_overhead(service) == 0
+
+    @pytest.mark.parametrize("draft_flag", ["-md", "--model-draft"])
+    def test_unbalanced_quotes_fall_back_to_overhead(self, draft_flag: str) -> None:
+        # Unparseable extra_args (unbalanced quote) must not raise, and must
+        # fall back to the conservative path: charge the overhead even though
+        # a draft flag appears in the raw string.
+        service = _make_service_with_args(
+            f"--spec-type draft-mtp {draft_flag} $HOME/bin/models/d.gguf "
+            '--chat-template-kwargs \'{"enable_thinking":true}',
+            model_path="$HOME/bin/models/target.gguf",
+        )
+        assert VRAMCheck(mtp_overhead_mb=1500)._compute_mtp_overhead(service) == 1500
+
+    @pytest.mark.parametrize("preset_file", _GEMMA_MTP_PRESETS)
+    def test_gemma_mtp_presets_regression(self, preset_file: str) -> None:
+        loader = PresetLoader()
+        preset = loader.load_file(_LLM_PRESETS_DIR / preset_file)
+        service = loader.to_service(preset)
+        assert VRAMCheck(mtp_overhead_mb=1500)._compute_mtp_overhead(service) == 0
+
+    def test_short_md_flag_skips_overhead(self) -> None:
+        # Folded multi-line YAML form: tokens separated by newlines.
+        service = _make_service_with_args(
+            "--parallel 1\n-md $HOME/bin/models/mtp-drafter-Q4_0.gguf\n"
+            "-ngld -1\n--spec-type draft-mtp --spec-draft-n-max 2",
+            model_path="$HOME/bin/models/target-UD-Q4_K_XL.gguf",
+        )
+        assert VRAMCheck(mtp_overhead_mb=1500)._compute_mtp_overhead(service) == 0
+
+    def test_spec_type_other_than_draft_mtp_never_charged(self) -> None:
+        # Guarded by MTP_FLAG_MARKER, not by draft detection: any --spec-type
+        # other than draft-mtp (here draft-dspark) is never charged overhead.
+        service = _make_service_with_args(
+            "--parallel 1 --model-draft $HOME/bin/models/dspark-Q8_0.gguf "
+            "--spec-type draft-dspark",
+            model_path="$HOME/bin/models/target-UD-Q4_K_XL.gguf",
+        )
+        assert VRAMCheck(mtp_overhead_mb=1500)._compute_mtp_overhead(service) == 0
+
+    def test_embedded_mtp_without_draft_file_charged(self) -> None:
+        service = _make_service_with_args(
+            "--parallel 1 --spec-type draft-mtp --spec-draft-n-max 2",
+            model_path="$HOME/bin/models/target-UD-Q4_K_XL.gguf",
+        )
+        assert VRAMCheck(mtp_overhead_mb=1500)._compute_mtp_overhead(service) == 1500
+
+
+# ---------------------------------------------------------------------------
+# gpumod-hs69.14: --spec-type draft-mtp detected on shell tokens
+# ---------------------------------------------------------------------------
+
+_TARGET = "$HOME/bin/models/target-UD-Q4_K_XL.gguf"
+
+
+def _extra_args_from_yaml(yaml_text: str) -> str:
+    """Parse ``extra_args`` exactly as a preset YAML would deliver it."""
+    value = yaml.safe_load(yaml_text)["extra_args"]
+    assert isinstance(value, str)
+    return value
+
+
+class TestVRAMCheckSpecTypeTokenDetection:
+    """gpumod-hs69.14: MTP use is detected from shell tokens, so layouts that
+    a raw ``"--spec-type draft-mtp"`` substring test misses are still charged.
+    """
+
+    @pytest.mark.parametrize(
+        "yaml_text",
+        [
+            # Folded scalar whose continuation line is more-indented: YAML keeps
+            # the newline, so the two tokens are split across lines.
+            "extra_args: >-\n  --parallel 1\n  --spec-type\n    draft-mtp\n",
+            # Literal block: every line break is kept.
+            "extra_args: |-\n  --parallel 1\n  --spec-type\n  draft-mtp\n",
+            # Double space between flag and value.
+            'extra_args: "--parallel 1 --spec-type  draft-mtp"\n',
+            # --flag=value form.
+            'extra_args: "--parallel 1 --spec-type=draft-mtp"\n',
+        ],
+        ids=["folded-more-indented", "literal-block", "double-space", "equals-form"],
+    )
+    def test_split_or_reformatted_spec_type_charged(self, yaml_text: str) -> None:
+        service = _make_service_with_args(_extra_args_from_yaml(yaml_text), model_path=_TARGET)
+        assert VRAMCheck(mtp_overhead_mb=1500)._compute_mtp_overhead(service) == 1500
+
+    def test_marker_inside_quoted_value_not_charged(self) -> None:
+        # The marker text appears only inside another flag's quoted value; it
+        # is not a --spec-type flag, so no MTP accounting.
+        service = _make_service_with_args(
+            "--parallel 1 --system-prompt-note 'see --spec-type draft-mtp docs'",
+            model_path=_TARGET,
+        )
+        assert VRAMCheck(mtp_overhead_mb=1500)._compute_mtp_overhead(service) == 0
+
+    def test_unparseable_args_with_marker_still_charged(self) -> None:
+        # ValueError fallback stays conservative: raw marker present -> charged.
+        service = _make_service_with_args(
+            '--spec-type draft-mtp --chat-template-kwargs \'{"enable_thinking":true}',
+            model_path=_TARGET,
+        )
+        assert VRAMCheck(mtp_overhead_mb=1500)._compute_mtp_overhead(service) == 1500
+
+    def test_folded_split_with_draft_file_not_charged(self) -> None:
+        # A declared draft file still wins after token-based MTP detection.
+        yaml_text = (
+            "extra_args: |-\n  -md $HOME/bin/models/mtp-drafter.gguf\n  --spec-type\n  draft-mtp\n"
+        )
+        service = _make_service_with_args(_extra_args_from_yaml(yaml_text), model_path=_TARGET)
+        assert VRAMCheck(mtp_overhead_mb=1500)._compute_mtp_overhead(service) == 0
 
 
 # ---------------------------------------------------------------------------
