@@ -5,6 +5,8 @@ ggml-org NVFP4 quant control) and Caveling-2-Mini against a 98304-ctx bench twin
 the incumbent qwen36-27b-mtp-q4. Every arm shares one common block (98304 ctx, q8_0
 KV, --parallel 1, flash-attn on, pinned memory, localhost, llama.cpp v1.1.0) so the
 comparison is apples-to-apples; these tests pin that block plus each arm's own flags.
+gpumod-hs69.8 added the measured vram_mb / kv_cache_per_1k values, -ub 128 for the
+Inkling family (its pp compute buffer scales with ctx x ubatch) and per-arm dspark n-max.
 
 PresetConfig is extra="forbid" and llamacpp.service.j2 reads driver flags only from
 unit_vars, so a misplaced field passes yaml.safe_load yet is skipped by
@@ -72,6 +74,20 @@ ARMS: dict[str, Arm] = {
     ),
 }
 _IDS = sorted(ARMS)
+# gpumod-hs69.8 measurements on the eGPU host (smoke/probes.jsonl, 2026-12-03).
+_MEASURED_PEAK_MB = {
+    "qwen36-27b-mtp-q4-b96k": 21530,
+    "qwen38-27b-pi-q4xl-mtp": 22412,
+    "inkling2-mini-q4xl-dspark": 22390,
+    "inkling2-mini-nvfp4-dspark": 22396,
+    "caveling2-mini-nvfp4-dspark": 22876,
+}
+# dspark n-max A/B {0, 2, 5}: n2 fastest for both Inkling arms, n5 for Caveling.
+_DSPARK_N_MAX = {
+    "inkling2-mini-q4xl-dspark": "2",
+    "inkling2-mini-nvfp4-dspark": "2",
+    "caveling2-mini-nvfp4-dspark": "5",
+}
 _DSPARK_DRAFTERS = {
     "inkling2-mini-q4xl-dspark": (
         f"{_MODELS}/Inkling-2-Mini/Mainline_Support/dspark-Inkling-2-Mini-Q8_0.gguf"
@@ -202,9 +218,18 @@ class TestBenchArmPresetCommonBlock:
         for path in re.findall(r"\S*/bin/\S*", text):
             assert path.lstrip("'\"").startswith("$HOME/"), path
 
-    def test_vram_mb_marked_estimate(self, preset_id: str) -> None:
-        # Estimates until the smoke ticket (gpumod-hs69.8) writes measured values.
-        assert re.search(r"^vram_mb: \d+\s+# estimate", _file(preset_id).read_text(), re.MULTILINE)
+    def test_no_placeholder_vram_values(self, preset_id: str) -> None:
+        # gpumod-hs69.8 replaced the hs69.7 estimates with values measured on the eGPU
+        # host. Any estimate / TODO / TBD marker left in an arm preset fails here.
+        text = _file(preset_id).read_text()
+        assert not re.search(r"#\s*estimate|\bTODO\b|\bTBD\b", text, re.IGNORECASE)
+        assert re.search(r"^vram_mb: \d+\s+# measured \d{4}-\d{2}-\d{2}", text, re.MULTILINE)
+        assert re.search(r"^kv_cache_per_1k: \d+\s+# measured", text, re.MULTILINE)
+
+    def test_vram_mb_matches_measured_peak(self, preset_id: str) -> None:
+        # vram_mb = measured peak at 98304 (hs69.8 probes.jsonl) + ~300, rounded up.
+        peak = _MEASURED_PEAK_MB[preset_id]
+        assert peak + 300 <= _raw(preset_id)["vram_mb"] <= peak + 400
 
     def test_vram_fits_with_margin_and_mtp_overhead(self, preset_id: str) -> None:
         loader = PresetLoader()
@@ -252,5 +277,11 @@ class TestBenchArmSpecificFlags:
             assert _flag(tokens, flag) == value, flag
         assert _flag(tokens, "--model-draft") == _DSPARK_DRAFTERS[preset_id]
         assert _flag(tokens, "--spec-type") == "draft-dspark"
-        assert _flag(tokens, "--spec-draft-n-max") == "2"
+        assert _flag(tokens, "--spec-draft-n-max") == _DSPARK_N_MAX[preset_id]
         assert _flag(tokens, "--n-gpu-layers-draft") == str(_FULL_OFFLOAD)
+
+    @pytest.mark.parametrize("preset_id", sorted(_DSPARK_DRAFTERS))
+    def test_inkling_family_ubatch_128(self, preset_id: str) -> None:
+        # inkling2_loop materializes attention scores in the pp compute buffer
+        # (~ctx x ubatch): 9717 MiB at 98304 / ub 512 OOMs; ub 128 -> 2429 MiB (hs69.8).
+        assert _flag(_raw_tokens(preset_id), "-ub") == "128"
