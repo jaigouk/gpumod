@@ -403,6 +403,103 @@ class TestLlamaCppClientTiming:
         await client.generate("second prompt")
         assert client.last_reasoning_content == ""
 
+    # gpumod-hs69.12: vLLM usage-only path. usage.prompt_tokens INCLUDES cache
+    # hits; LevelArtifact.prompt_tokens means evaluated (llama-server prompt_n).
+
+    @staticmethod
+    async def _timing_for(body: dict[str, Any]) -> dict[str, Any] | None:
+        from gpumod.benchmarks.coding.llm_client import LlamaCppClient
+
+        client = LlamaCppClient(base_url="http://localhost:8080")
+        client._client = AsyncMock()
+        client._client.post = AsyncMock(return_value=_mock_response(body))
+        await client.generate("prompt")
+        return client.last_timing
+
+    @pytest.mark.asyncio
+    async def test_usage_only_path_reports_cached_and_evaluated_prompt_tokens(self) -> None:
+        timing = await self._timing_for(
+            {
+                "choices": [{"message": {"content": "x"}}],
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 7,
+                    "prompt_tokens_details": {"cached_tokens": 60},
+                },
+            }
+        )
+
+        assert timing is not None
+        assert timing["prompt_tokens"] == 40
+        assert timing["cached_tokens"] == 60
+
+    @pytest.mark.asyncio
+    async def test_usage_only_path_without_details_keeps_prompt_tokens(self) -> None:
+        timing = await self._timing_for(
+            {
+                "choices": [{"message": {"content": "x"}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 7},
+            }
+        )
+
+        assert timing is not None
+        assert timing["prompt_tokens"] == 100
+        assert "cached_tokens" in timing
+        assert timing["cached_tokens"] is None
+
+    @pytest.mark.asyncio
+    async def test_usage_only_path_clamps_when_cached_exceeds_prompt(self) -> None:
+        timing = await self._timing_for(
+            {
+                "choices": [{"message": {"content": "x"}}],
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 7,
+                    "prompt_tokens_details": {"cached_tokens": 12},
+                },
+            }
+        )
+
+        assert timing is not None
+        assert timing["prompt_tokens"] == 0
+        assert timing["cached_tokens"] == 12
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw", [None, "100"])
+    async def test_usage_only_path_tolerates_malformed_prompt_tokens(self, raw: Any) -> None:
+        timing = await self._timing_for(
+            {
+                "choices": [{"message": {"content": "x"}}],
+                "usage": {
+                    "prompt_tokens": raw,
+                    "completion_tokens": 7,
+                    "prompt_tokens_details": {"cached_tokens": 60},
+                },
+            }
+        )
+
+        assert timing is not None
+        assert timing["prompt_tokens"] == raw
+
+    @pytest.mark.asyncio
+    async def test_timings_path_ignores_usage_cached_tokens(self) -> None:
+        # Regression guard: the timings branch is unchanged by hs69.12 (passes pre-fix).
+        timing = await self._timing_for(
+            {
+                "choices": [{"message": {"content": "x"}}],
+                "timings": {"prompt_n": 21, "cache_n": 300, "predicted_n": 64},
+                "usage": {
+                    "prompt_tokens": 321,
+                    "completion_tokens": 64,
+                    "prompt_tokens_details": {"cached_tokens": 5},
+                },
+            }
+        )
+
+        assert timing is not None
+        assert timing["prompt_tokens"] == 21
+        assert timing["cached_tokens"] == 300
+
 
 # ---------------------------------------------------------------------------
 # gpumod-hs69.3: usage capture, per-call reset, cache_n, /tokenize

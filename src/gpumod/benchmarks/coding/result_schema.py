@@ -51,6 +51,8 @@ class LevelArtifact:
     - ``prompt_tokens``: prompt tokens actually evaluated (``prompt_n``;
       excludes prompt-cache hits).
     - ``cached_tokens``: prompt tokens served from the cache (``cache_n``).
+    - vLLM (usage only): ``prompt_tokens = usage.prompt_tokens - cached_tokens``,
+      ``cached_tokens = usage.prompt_tokens_details.cached_tokens``.
     - ``generated_tokens``: completion tokens incl. reasoning (``predicted_n``).
     - ``prompt_ms`` / ``generation_ms``: prefill / decode wall time.
     - ``draft_n`` / ``draft_n_accepted``: speculative-decoding counters;

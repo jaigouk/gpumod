@@ -7,6 +7,8 @@ the very same objects, not copies.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 _NAMES = (
@@ -50,3 +52,36 @@ def test_agentworld_script_imports_from_neutral_module() -> None:
 
     assert "from gpumod.benchmarks.llama_server import" in source
     assert "gpumod.benchmarks.coding.llm_client" not in source
+
+
+# gpumod-hs69.12: usage.prompt_tokens_details.cached_tokens (vLLM).
+
+
+def test_usage_cached_tokens_reads_prompt_tokens_details() -> None:
+    from gpumod.benchmarks.llama_server import usage_cached_tokens
+
+    assert usage_cached_tokens({"prompt_tokens_details": {"cached_tokens": 60}}) == 60
+    assert usage_cached_tokens({"prompt_tokens_details": {"cached_tokens": 0}}) == 0
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        None,
+        {},
+        {"prompt_tokens_details": None},
+        {"prompt_tokens_details": []},
+        {"prompt_tokens_details": {"cached_tokens": True}},
+        {"prompt_tokens_details": {"cached_tokens": "60"}},
+    ],
+)
+def test_usage_cached_tokens_none_on_missing_or_malformed(usage: dict[str, Any] | None) -> None:
+    from gpumod.benchmarks.llama_server import usage_cached_tokens
+
+    assert usage_cached_tokens(usage) is None
+
+
+def test_usage_cached_tokens_defined_in_llama_server_module() -> None:
+    from gpumod.benchmarks import llama_server
+
+    assert llama_server.usage_cached_tokens.__module__ == "gpumod.benchmarks.llama_server"

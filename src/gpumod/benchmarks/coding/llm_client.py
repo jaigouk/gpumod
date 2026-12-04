@@ -34,9 +34,17 @@ from gpumod.benchmarks.llama_server import (
 from gpumod.benchmarks.llama_server import (
     count_tokens_sync as count_tokens_sync,
 )
+from gpumod.benchmarks.llama_server import usage_cached_tokens
 from gpumod.benchmarks.llama_server import (
     usage_reasoning_tokens as usage_reasoning_tokens,
 )
+
+
+def _evaluated_prompt_tokens(prompt_tokens: Any, cached: int | None) -> Any:
+    """``prompt_tokens - cached`` clamped at 0; non-int values pass through as-is."""
+    if isinstance(prompt_tokens, int) and not isinstance(prompt_tokens, bool):
+        return max(0, prompt_tokens - (cached or 0))
+    return prompt_tokens
 
 
 class LlamaCppClient:
@@ -155,8 +163,12 @@ class LlamaCppClient:
             return
 
         if usage:
+            # vLLM: usage.prompt_tokens INCLUDES cache hits; report evaluated
+            # tokens like llama-server prompt_n (gpumod-hs69.12).
+            cached = usage_cached_tokens(usage)
             self.last_timing = {
-                "prompt_tokens": usage.get("prompt_tokens", 0),
+                "prompt_tokens": _evaluated_prompt_tokens(usage.get("prompt_tokens", 0), cached),
+                "cached_tokens": cached,
                 "generated_tokens": usage.get("completion_tokens", 0),
                 "prompt_ms": 0.0,
                 "generation_ms": 0.0,
