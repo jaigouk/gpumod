@@ -22,6 +22,7 @@ Pure function, no I/O. Safe to use everywhere the script previously called
 
 from __future__ import annotations
 
+import ast
 import textwrap
 
 _REASONING_OPEN = "<reasoning_content>"
@@ -71,6 +72,29 @@ def split_artifact_response(text: str) -> tuple[str, str]:
     return reasoning, content
 
 
+def _longest_parsing_fence(text: str) -> str | None:
+    """Return the longest ``ast.parse``-able ```python block, or ``None``.
+
+    Only applies when ``text`` has more than one ```python fence. Each block
+    is dedented and stripped before parsing; ties keep the earliest block.
+    Returns ``None`` for zero or one fence, or when no block parses, so the
+    caller falls back to the first-fence rule unchanged (gpumod-a7v7).
+    """
+    parts = text.split("```python")
+    if len(parts) <= 2:
+        return None
+    best: str | None = None
+    for part in parts[1:]:
+        code = textwrap.dedent(part.split("```")[0]).strip()
+        try:
+            ast.parse(code)
+        except (SyntaxError, ValueError):
+            continue
+        if best is None or len(code) > len(best):
+            best = code
+    return best
+
+
 def extract_code(response: str) -> str:
     """Extract Python code from a model response.
 
@@ -79,7 +103,9 @@ def extract_code(response: str) -> str:
     1. Legacy artifact wrapper ``<reasoning_content>...</reasoning_content>``
        ``<content>...</content>`` — unwrap to ``<content>`` first so re-extraction
        does not pick up a draft from reasoning.
-    2. Fenced ``\\`\\`\\`python ... \\`\\`\\``` — extract the first python block.
+    2. Fenced ``\\`\\`\\`python ... \\`\\`\\``` — with more than one python
+       block, the longest block that ``ast.parse``-s (gpumod-a7v7); otherwise
+       (one block, or none parses) the first python block.
     3. Bare fenced ``\\`\\`\\` ... \\`\\`\\``` — extract the block; drop a non-Python
        header line if present.
     4. Unfenced — return the stripped response.
@@ -92,6 +118,10 @@ def extract_code(response: str) -> str:
         return ""
 
     response = _unwrap_artifact_response(response)
+
+    longest = _longest_parsing_fence(response)
+    if longest is not None:
+        return longest
 
     if "```python" in response:
         parts = response.split("```python")

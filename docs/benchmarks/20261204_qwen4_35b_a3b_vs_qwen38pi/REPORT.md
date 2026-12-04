@@ -6,7 +6,7 @@
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
 | qwen38-27b-pi-q4xl-mtp-nb | 99.0 | 3.87 | 85/100 | [96.9, 101.1] | 70.0 | 57.5 | 22960 MB | 16.4 GB | BASELINE · KEEP (74/75, Tc 6.2 s) |
 | qwen4-35b-a3b-iq4xs-nothink | 92.7 | 11.32 | 75/100 | [86.4, 98.9] | 99.7 | 45.4 | 22878 MB | 19.1 GB | FAIL 70/75 · Tc tie (−4.8%) |
-| qwen4-35b-a3b-iq4xs | 92.0 | 10.32 | 65/100 | [86.3, 97.7] | 105.3 | 38.6 | 22878 MB | 19.1 GB | FAIL 67/75 (70 re-graded) · Tc ×4.0 |
+| qwen4-35b-a3b-iq4xs | 97.0 | 9.22 | 65/100 | [91.9, 102.1] | 105.3 | 38.6 | 22878 MB | 19.1 GB | FAIL 72/75 (re-scored) · Tc ×4.0 |
 
 ## Verdict
 
@@ -14,7 +14,7 @@
 
 | | pi (v1.1.1 twin) | Qwen4 non-thinking | Qwen4 thinking |
 |---|---:|---:|---:|
-| Coding (L1-L5, 15 iterations) | **99.0**, 74/75 levels | 92.7, 70/75 | 92.0, 67/75 (97.0, 70/75 re-graded¹) |
+| Coding (L1-L5, 15 iterations) | **99.0**, 74/75 levels | 92.7, 70/75 | 97.0, 72/75¹ |
 | PASS all coding (min 100, 75/75) | no | no | no |
 | Time to finished answer, coding (Tc) | 6.24 s | **5.94 s** (−4.8%) | 25.02 s (×4.0) |
 | Time to finished answer, AgentWorld (Ta) | 37.3 s | **21.5 s** (−42%) | 24.1 s (−35%) |
@@ -30,7 +30,7 @@ Why KEEP pi:
 
 What Qwen4 does offer: 30% more context (212992 vs 163840 tokens) in the same VRAM, and the fastest decode on the card. That is not enough to trade correctness for, in a coding agent.
 
-1. Five of the thinking arm's L4 failures are a grader artefact: the extractor took a short snippet quoting the bug instead of the full fix that came after it (gpumod-a7v7). Re-graded with the full fix, the arm scores 97.0 [91.9, 102.1] with 70/75 levels and a minimum of 65. That is still a FAIL, and the verdict does not change. The table and REPORT.md show the stored grades.
+1. Re-scored by gpumod-a7v7. As first graded, the arm scored 92.0 with 67/75 levels: five of its L4 levels (iterations 1, 3, 4, 5, 15) failed because the extractor graded a short snippet quoting the bug instead of the full fix that came after it. The fixed extractor grades the longest python fence that parses; the result JSONs were re-scored in place (5 fail→pass, 0 pass→fail). Re-scored, the arm scores 97.0 [91.9, 102.1] with 72/75 levels and a minimum of 65. That is still a FAIL, and the verdict does not change. The table and REPORT.md show the re-scored grades.
 
 ## Charts
 
@@ -88,7 +88,7 @@ Per-level pass counts (of N iterations) and mean score.
 |---|---:|---:|---:|---:|---:|---:|
 | qwen38-27b-pi-q4xl-mtp-nb | 15/15 | 15/15 | 15/15 | 14/15 | 15/15 | 99.0 |
 | qwen4-35b-a3b-iq4xs-nothink | 11/15 | 15/15 | 15/15 | 15/15 | 14/15 | 92.7 |
-| qwen4-35b-a3b-iq4xs | 15/15 | 15/15 | 14/15 | 10/15 | 13/15 | 92.0 |
+| qwen4-35b-a3b-iq4xs | 15/15 | 15/15 | 14/15 | 15/15 | 13/15 | 97.0 |
 
 ## AgentWorldBench (world-modeling)
 
@@ -115,6 +115,6 @@ Five-dimensional reference-grounded judge, 0-100 per domain.
 - Context and KV differ: Qwen4 212992 q8_0 K/V, no MTP, FA auto; pi 163840 q4_0 K/V + MTP n2, FA on (q545.2 ladder).
 - Qwen4 engram (shard 2, 11 GB) is a lazy CPU mmap read from SSD; one untimed warm-up request per arm runs before iteration 1. Major faults are logged per arm in isolation.log.
 - AgentWorld --gen-temp 0.6 for every arm (overrides the Qwen4 recipe temp 1.0 / 0.7); -nothink also has server-side presence-penalty 1.5. --gen-max-tokens 32768, comparable with hs69.5 only.
-- qwen4-35b-a3b-iq4xs coding is the stored grade: 5 of its L4 failures (iterations 1, 3, 4, 5, 15) are a grader artefact. extract_code grades the first python fence, here a short snippet quoting the bug, not the full fix that follows (gpumod-a7v7). Re-graded with the largest fence: 97.0 [91.9, 102.1], 70/75 levels, min 65, still not PASS. Every other failure is real (README.md).
+- qwen4-35b-a3b-iq4xs coding is re-scored by gpumod-a7v7: 5 L4 levels (iterations 1, 3, 4, 5, 15) first failed because extract_code graded the first python fence, a short snippet quoting the bug, not the full fix that follows. The fixed extractor grades the longest fence that parses (5 fail→pass, 0 pass→fail): 92.0 → 97.0 [91.9, 102.1], 72/75 levels, min 65, still not PASS. Every remaining failure is real (README.md).
 - Decision metrics are means (README.md): Tc = mean coding-level duration (6.24 / 5.94 / 25.02 s), Ta = mean AgentWorld gen_seconds (37.3 / 21.5 / 24.1 s). The Performance table's 'Median answer' is a median and differs.
 - '—' in the Performance table: Draft accept is empty for the Qwen4 arms because they run no drafter (MTP costs ~1.4 GB VRAM; q545.2 ladder). Reasoning tok is empty for pi-nb and -nothink because thinking is off (no reasoning_content).
