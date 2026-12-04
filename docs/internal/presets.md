@@ -96,7 +96,7 @@ gpumod ships 40+ presets in `presets/llm/`, `presets/vllm/`, and
 
 | Preset | Driver | Backbone | Slots × Ctx | VRAM | Notes |
 |--------|--------|----------|-------------|------|-------|
-| `gemma4-26b-a4b-q4-multi` | llama.cpp | Gemma 4 26B-A4B | 3 × 128K | 20 GB | **Production hermes-agent / code mode** (gpumod-8xaq). 132 TPS aggregate. |
+| `gemma4-26b-a4b-q4-multi` | llama.cpp | Gemma 4 26B-A4B | 3 × 128K | 20 GB | **Production hermes-agent mode** (gpumod-8xaq; code mode moved to `qwen38-27b-pi-q4xl-mtp` in gpumod-4us0). 132 TPS aggregate. |
 | `qwen35-27b-q4-multi` | llama.cpp | Qwen 3.5 27B dense | 3 × 40K | 18 GB | |
 | `qwen35-35b-a3b-q4-multi` | llama.cpp | Qwen 3.5 35B-A3B MoE | 3 × 32K | 22 GB | |
 | `qwen3-coder-multi` / `-multi-p3` | llama.cpp | Qwen 3 Coder | varies | 18 GB | |
