@@ -13,6 +13,7 @@ from gpumod.benchmarks.coding.sampler_config import (
     INKLING_CODING,
     NON_THINKING,
     ORNITH_CODING,
+    QWEN4_THINKING,
     THINKING_CODING,
     SamplerConfig,
     get_config,
@@ -166,3 +167,19 @@ class TestInklingCoding:
 
     def test_configs_registry_has_new_keys(self) -> None:
         assert get_config("inkling_coding") == INKLING_CODING
+
+
+class TestQwen4Thinking:
+    """gpumod-q545.3: Qwen4-35B-A3B thinking recipe from https://unsloth.ai/docs/models/qwen4
+    (--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0, no penalties). The non-thinking
+    recipe (0.7 / 0.8 / 20 / 0.0, presence 1.5) is NON_THINKING unchanged.
+    """
+
+    def test_qwen4_thinking_matches_official_recipe(self) -> None:
+        assert SamplerConfig(1.0, 0.95, 20, 0.0, 0.0, 1.0) == QWEN4_THINKING
+
+    def test_configs_registry_has_qwen4_thinking(self) -> None:
+        assert get_config("qwen4_thinking") == QWEN4_THINKING
+
+    def test_qwen4_nothink_recipe_is_non_thinking(self) -> None:
+        assert SamplerConfig(0.7, 0.8, 20, 0.0, 1.5, 1.0) == NON_THINKING

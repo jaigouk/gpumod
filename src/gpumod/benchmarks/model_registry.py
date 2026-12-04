@@ -22,6 +22,7 @@ from gpumod.benchmarks.coding.sampler_config import (
     LAGUNA_CODING,
     NON_THINKING,
     ORNITH_CODING,
+    QWEN4_THINKING,
     THINKING_CODING,
     VIBETHINKER_CODING,
     SamplerConfig,
@@ -451,5 +452,42 @@ REGISTRY: dict[str, ModelSpec] = {
         port=7124,
         service_id="inkling2-mini-nvfp4-dspark",
         sampler=INKLING_CODING,
+    ),
+    # gpumod-q545 bench arms, all on the side-by-side llama.cpp v1.1.1 build.
+    # pi twin: same model/sampler as qwen38-27b-pi-q4xl-mtp, new build and port only.
+    "qwen38-27b-pi-q4xl-mtp-nb": ModelSpec(
+        id="qwen38-27b-pi-q4xl-mtp-nb",
+        name="Qwen3.8-27B + pi LoRA UD-Q4_K_XL MTP (v1.1.1 twin)",
+        architecture="dense-27B+mtp+lora",
+        repo="unsloth/Qwen3.8-27B-GGUF",
+        quant="UD-Q4_K_XL",
+        file="Qwen3.8-27B-UD-Q4_K_XL.gguf",
+        port=7128,
+        service_id="qwen38-27b-pi-q4xl-mtp-nb",
+        sampler=NON_THINKING,
+    ),
+    # Qwen4-35B-A3B (MoE, 3B active; engram = shard 2, mmapped on the CPU). No MTP:
+    # the q545.2 smoke ladder rejected it. file = shard 1 (llama.cpp finds shard 2).
+    "qwen4-35b-a3b-iq4xs": ModelSpec(
+        id="qwen4-35b-a3b-iq4xs",
+        name="Qwen4-35B-A3B UD-IQ4_XS (thinking)",
+        architecture="moe-35B-A3B+engram",
+        repo="unsloth/Qwen4-35B-A3B-GGUF",
+        quant="UD-IQ4_XS",
+        file="Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+        port=7126,
+        service_id="qwen4-35b-a3b-iq4xs",
+        sampler=QWEN4_THINKING,
+    ),
+    "qwen4-35b-a3b-iq4xs-nothink": ModelSpec(
+        id="qwen4-35b-a3b-iq4xs-nothink",
+        name="Qwen4-35B-A3B UD-IQ4_XS (non-thinking)",
+        architecture="moe-35B-A3B+engram",
+        repo="unsloth/Qwen4-35B-A3B-GGUF",
+        quant="UD-IQ4_XS",
+        file="Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+        port=7127,
+        service_id="qwen4-35b-a3b-iq4xs-nothink",
+        sampler=NON_THINKING,
     ),
 }

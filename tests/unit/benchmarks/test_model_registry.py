@@ -17,7 +17,9 @@ import pytest
 
 from gpumod.benchmarks.coding.sampler_config import (
     GEMMA_CODING,
+    NON_THINKING,
     ORNITH_CODING,
+    QWEN4_THINKING,
     THINKING_CODING,
     VIBETHINKER_CODING,
 )
@@ -76,6 +78,10 @@ EXPECTED_IDS = {
     "inkling2-mini-q4xl-dspark",
     "caveling2-mini-nvfp4-dspark",
     "inkling2-mini-nvfp4-dspark",
+    # gpumod-q545.3 bench arms
+    "qwen38-27b-pi-q4xl-mtp-nb",
+    "qwen4-35b-a3b-iq4xs",
+    "qwen4-35b-a3b-iq4xs-nothink",
 }
 
 
@@ -90,7 +96,7 @@ class TestRegistryShape:
         for key, spec in REGISTRY.items():
             assert key == spec.id
 
-    def test_all_25_ids_present(self) -> None:
+    def test_all_expected_ids_present(self) -> None:
         assert set(REGISTRY) == EXPECTED_IDS
 
     def test_key_models_present(self) -> None:
@@ -126,6 +132,28 @@ class TestModelSpecContract:
     def test_ornith_entries_use_ornith_sampler(self) -> None:
         assert REGISTRY["ornith1-9b-q8"].sampler == ORNITH_CODING
         assert REGISTRY["ornith1-35b-q4km"].sampler == ORNITH_CODING
+
+    def test_qwen4_thinking_uses_qwen4_sampler(self) -> None:
+        assert REGISTRY["qwen4-35b-a3b-iq4xs"].sampler == QWEN4_THINKING
+
+    def test_qwen4_nothink_uses_non_thinking(self) -> None:
+        assert REGISTRY["qwen4-35b-a3b-iq4xs-nothink"].sampler == NON_THINKING
+
+    def test_qwen4_entries_identity(self) -> None:
+        for key in ("qwen4-35b-a3b-iq4xs", "qwen4-35b-a3b-iq4xs-nothink"):
+            spec = REGISTRY[key]
+            assert spec.repo == "unsloth/Qwen4-35B-A3B-GGUF"
+            assert spec.quant == "UD-IQ4_XS"
+            assert spec.file == "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+            assert spec.architecture == "moe-35B-A3B+engram"
+
+    def test_pi_newbuild_twin_mirrors_pi(self) -> None:
+        pi = REGISTRY["qwen38-27b-pi-q4xl-mtp"]
+        twin = REGISTRY["qwen38-27b-pi-q4xl-mtp-nb"]
+        for field in ("repo", "quant", "file", "architecture", "sampler", "normalizer"):
+            assert getattr(twin, field) == getattr(pi, field), field
+        assert twin.port != pi.port
+        assert twin.service_id == twin.id
 
     def test_all_current_models_have_no_normalizer(self) -> None:
         assert all(spec.normalizer is None for spec in REGISTRY.values())
