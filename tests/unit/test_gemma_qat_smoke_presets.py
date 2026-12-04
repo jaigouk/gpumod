@@ -62,10 +62,11 @@ def test_uses_reasoning_not_deprecated_kwargs(name: str) -> None:
 def test_31b_vram_budget_fits_card() -> None:
     """31B vram_mb + safety margin must fit the physical card.
 
-    gpumod-1wre: the 31B now runs at 128K context (measured 22.8 GB), which fills
-    the card with NO room to re-add MTP — 128K context and MTP are mutually
-    exclusive in 24 GB. So this guards only ``vram_mb + margin <= total``; the old
-    MTP-headroom requirement is gone (gpumod-gaf2 must re-add MTP at lower context).
+    gpumod-hs69.31: the 31B runs at 24K context with full offload (n_gpu_layers
+    999, measured peak 22670 MiB); the 1wre 128K / 22.8 GB figure was a partial
+    CPU offload. The card leaves NO room to re-add MTP at this footprint, so this
+    guards only ``vram_mb + margin <= total``; the old MTP-headroom requirement is
+    gone (gpumod-gaf2 must re-add MTP at lower context).
     """
     vram_mb = _load("gemma4-31b-qat-q4.yaml")["vram_mb"]
     required = vram_mb + DEFAULT_SAFETY_MARGIN_MB
