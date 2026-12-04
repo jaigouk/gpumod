@@ -583,6 +583,54 @@ class TestVRAMCheckDraftModelDetection:
         )
         assert VRAMCheck(mtp_overhead_mb=1500)._compute_mtp_overhead(service) == 1500
 
+    # -- gpumod-q545.1: unit_vars.mtp_vram_included opt-in -------------------
+
+    _EMBEDDED_MTP_ARGS = "--parallel 1 --spec-type draft-mtp --spec-draft-n-max 2"
+
+    @staticmethod
+    def _with_mtp_vram_included(extra_args: str, value: object) -> MagicMock:
+        service = _make_service_with_args(extra_args, model_path=_TARGET)
+        service.extra_config["unit_vars"]["mtp_vram_included"] = value
+        return service
+
+    def test_mtp_vram_included_true_skips_overhead(self) -> None:
+        service = self._with_mtp_vram_included(self._EMBEDDED_MTP_ARGS, True)
+        assert VRAMCheck(mtp_overhead_mb=1500)._compute_mtp_overhead(service) == 0
+
+    def test_mtp_vram_included_false_still_charged(self) -> None:
+        service = self._with_mtp_vram_included(self._EMBEDDED_MTP_ARGS, False)
+        assert VRAMCheck(mtp_overhead_mb=1500)._compute_mtp_overhead(service) == 1500
+
+    @pytest.mark.parametrize("value", ["true", 1, "yes"])
+    def test_mtp_vram_included_non_bool_ignored(self, value: object) -> None:
+        # Strict `is True`: anything but a real bool True stays charged.
+        service = self._with_mtp_vram_included(self._EMBEDDED_MTP_ARGS, value)
+        assert VRAMCheck(mtp_overhead_mb=1500)._compute_mtp_overhead(service) == 1500
+
+    def test_mtp_vram_included_irrelevant_without_draft_mtp(self) -> None:
+        service = self._with_mtp_vram_included("--parallel 1", True)
+        assert VRAMCheck(mtp_overhead_mb=1500)._compute_mtp_overhead(service) == 0
+
+    def test_mtp_vram_included_survives_preset_load(self, tmp_path: Path) -> None:
+        # ExecStartPre reads the service from the DB, which is built from the
+        # preset YAML: the YAML `true` must arrive as a Python bool True.
+        preset_file = tmp_path / "embedded-mtp.yaml"
+        preset_file.write_text(
+            "id: embedded-mtp-test\n"
+            "name: Embedded MTP test\n"
+            "driver: llamacpp\n"
+            "port: 7999\n"
+            "vram_mb: 22000\n"
+            "unit_vars:\n"
+            "  model_path: $HOME/bin/models/target-UD-IQ4_XS-00001-of-00002.gguf\n"
+            "  extra_args: --parallel 1 --spec-type draft-mtp --spec-draft-n-max 2\n"
+            "  mtp_vram_included: true\n",
+            encoding="utf-8",
+        )
+        loader = PresetLoader()
+        service = loader.to_service(loader.load_file(preset_file))
+        assert VRAMCheck(mtp_overhead_mb=1500)._compute_mtp_overhead(service) == 0
+
 
 # ---------------------------------------------------------------------------
 # gpumod-hs69.14: --spec-type draft-mtp detected on shell tokens

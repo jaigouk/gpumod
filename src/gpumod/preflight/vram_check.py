@@ -33,7 +33,9 @@ DEFAULT_SAFETY_MARGIN_MB = 512
 # overhead is charged only when the preset's vram_mb cannot already include
 # the drafter: it is skipped for MTP checkpoints (model_path contains "MTP")
 # and, since gpumod-hs69.1, whenever a separate draft file is declared via
-# -md / --model-draft (the preset's vram_mb then budgets the drafter).
+# -md / --model-draft (the preset's vram_mb then budgets the drafter), and,
+# since gpumod-q545.1, when unit_vars.mtp_vram_included is True (vram_mb is a
+# measured peak that already includes an embedded MTP head + its KV).
 DEFAULT_MTP_OVERHEAD_MB = 1500
 # Raw text that marks a service as MTP-using. Only consulted when extra_args
 # cannot be shell-tokenized (gpumod-hs69.14 fallback); normal detection is
@@ -269,8 +271,9 @@ class VRAMCheck:
                 draft KV cache when ``--spec-type draft-mtp`` is in the
                 service's ``extra_args`` and vram_mb does not already
                 include the drafter (no MTP checkpoint, no ``-md`` /
-                ``--model-draft`` file; default 1500 MB). Pass 0 to
-                disable MTP-aware accounting.
+                ``--model-draft`` file, no ``unit_vars.mtp_vram_included:
+                true``; default 1500 MB). Pass 0 to disable MTP-aware
+                accounting.
         """
         self._vram_tracker = vram_tracker
         self._safety_margin_mb = safety_margin_mb
@@ -390,6 +393,13 @@ class VRAMCheck:
         model_path contains "MTP" (MTP checkpoint) or extra_args declares a
         separate draft file via ``-md``, ``--model-draft`` or
         ``--model-draft=`` (gpumod-hs69.1; see ``_declares_draft_model``).
+
+        A preset whose MTP head is embedded in the GGUF can opt out with
+        ``unit_vars.mtp_vram_included: true`` (gpumod-q545.1), declaring that
+        vram_mb is a measured peak already including the head and its KV.
+        The check is strict ``is True``: strings and ints are ignored and the
+        overhead is still charged (conservative). Only valid with a measured
+        peak; on an estimated vram_mb it under-budgets.
         """
         if self._mtp_overhead_mb <= 0:
             return 0
@@ -409,11 +419,15 @@ class VRAMCheck:
         # MTP checkpoint (path contains "MTP", e.g. Qwen3.6-27B-MTP) or a
         # separate draft file is declared via -md / --model-draft (e.g.
         # Qwen3.8-27B, the Gemma 4 QAT+MTP presets). Adding the overhead
-        # again would double-count.
+        # again would double-count. gpumod-q545.1: an embedded MTP head is
+        # covered only by an explicit, strictly-boolean opt-in
+        # (mtp_vram_included is True); strings/ints stay charged.
         model_path = unit_vars.get("model_path", "")
         vram_already_includes_mtp = (
-            isinstance(model_path, str) and "MTP" in model_path
-        ) or _declares_draft_model(extra_args)
+            unit_vars.get("mtp_vram_included") is True
+            or (isinstance(model_path, str) and "MTP" in model_path)
+            or _declares_draft_model(extra_args)
+        )
         return 0 if vram_already_includes_mtp else self._mtp_overhead_mb
 
     def get_suggestions(self) -> list[VRAMSuggestion] | None:
