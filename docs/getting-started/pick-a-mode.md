@@ -44,24 +44,26 @@ Start with your **primary task**:
 - **Benchmarking / measuring a model in isolation** → **`blank`** first
   (stops everything, 0 MB), then start only the service under test.
 - **Finetuning on the same GPU** → **`finetuning`** — keeps only the small
-  embedding service (2.5 GB) so the training job gets the rest.
+  embedding service, on the iGPU, so the training job gets the whole
+  discrete GPU.
 
 ## VRAM-fit table
 
-Total VRAM per bundled mode (from `gpumod mode list`) against common GPU
+Discrete-GPU VRAM per bundled mode (from `gpumod mode list`; iGPU sidecars
+use system RAM and are not counted) against common GPU
 sizes. ✓ = fits with headroom, ⚠ = fits but tight, ✗ = does not fit.
 
 | Mode | Total VRAM | 12 GB | 16 GB | 24 GB |
 |---|---:|:-:|:-:|:-:|
 | `blank` | 0 MB | ✓ | ✓ | ✓ |
-| `finetuning` | 2,500 MB | ✓ | ✓ | ✓ |
+| `finetuning` | 0 MB (iGPU embedding) | ✓ | ✓ | ✓ |
 | `rag` | 7,500 MB | ✓ | ✓ | ✓ |
 | `multi-agent-gpt-oss` | 14,000 MB | ✗ | ⚠ | ✓ |
 | `multi-agent-qwen3-coder` | 20,000 MB | ✗ | ✗ | ✓ |
 | `speak` | 22,000 MB | ✗ | ✗ | ⚠ |
 | `multi-agent-qwen3-next` | 22,000 MB | ✗ | ✗ | ⚠ |
 | `hermes-agent` | 22,000 MB | ✗ | ✗ | ⚠ |
-| `code` | 23,400 MB (+2,100 MB iGPU) | ✗ | ✗ | ⚠ |
+| `code` | 23,400 MB | ✗ | ✗ | ⚠ |
 | `nemotron` | 22,500 MB | ✗ | ✗ | ⚠ |
 | `hacker` | 22,500 MB | ✗ | ✗ | ⚠ |
 

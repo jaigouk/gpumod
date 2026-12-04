@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Docs build gate: catch `mkdocs build --strict` failures (broken cross-tree
 # links, bad nav, unresolved refs) BEFORE commit — the GitHub "Deploy docs"
-# workflow runs the same --strict build, so a green local check keeps CI green.
+# workflow runs the same --strict build on a clean checkout, so this gate builds
+# from the staged index (not the working tree) to keep a green local check = green CI.
 #
 # Only runs when docs/ or mkdocs.yml is staged (non-docs commits stay fast).
 # Invoked from .beads/hooks/pre-commit (the active hook) and from
@@ -29,9 +30,15 @@ if ! uv run --no-sync mkdocs --version >/dev/null 2>&1; then
 fi
 
 echo -n "  Docs (mkdocs --strict)... "
+# Build from the STAGED index, not the working tree (gpumod-wczq): CI checks
+# out only committed files, so a link to a gitignored local file (e.g. a
+# *.log next to a benchmark README) passes in the working tree but fails CI.
+src_dir="$(mktemp -d)"
 site_dir="$(mktemp -d)"
-trap 'rm -rf "$site_dir"' EXIT
-if uv run --no-sync mkdocs build --strict --site-dir "$site_dir" >/tmp/mkdocs-precommit.log 2>&1; then
+trap 'rm -rf "$src_dir" "$site_dir"' EXIT
+git checkout-index --all --prefix="$src_dir/"
+if uv run --no-sync mkdocs build --strict -f "$src_dir/mkdocs.yml" --site-dir "$site_dir" \
+    >/tmp/mkdocs-precommit.log 2>&1; then
     echo -e "${GREEN}OK${NC}"
     exit 0
 else

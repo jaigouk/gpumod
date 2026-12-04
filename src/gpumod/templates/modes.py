@@ -224,7 +224,10 @@ async def sync_modes(db: Database, loader: ModeLoader) -> ModeSyncResult:
       with a warning and counted in ``ModeSyncResult.deletes_skipped``; see
       :mod:`gpumod.templates.sync_origins`.
 
-    The ``total_vram_mb`` is calculated from current DB service VRAM values.
+    The ``total_vram_mb`` is calculated from current DB service VRAM values,
+    counting only discrete-GPU services: iGPU/Vulkan sidecars use GTT in
+    system RAM (gpumod-aj38), the same rule ``ServiceManager.switch_mode``
+    and the simulator apply (gpumod-mgch).
     The ``mode_services`` junction table is updated when service lists change.
 
     Returns a :class:`ModeSyncResult` with counts.
@@ -235,7 +238,7 @@ async def sync_modes(db: Database, loader: ModeLoader) -> ModeSyncResult:
 
     # Build service VRAM map from DB for VRAM calculation
     services = await db.list_services()
-    service_vram = {s.id: s.vram_mb for s in services}
+    service_vram = {s.id: s.vram_mb if s.uses_discrete_gpu else 0 for s in services}
     service_ids_in_db = set(service_vram.keys())
 
     inserted = 0

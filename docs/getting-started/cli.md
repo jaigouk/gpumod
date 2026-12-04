@@ -212,7 +212,8 @@ will list each service that was launched.
 
 Sync YAML mode files into the database. Compares each `modes/*.yaml`
 against the DB and inserts new modes or updates changed ones. Calculates
-total VRAM from member service VRAM values. **Run this after editing any
+total VRAM from member service VRAM values, counting only discrete-GPU
+services (iGPU/Vulkan sidecars use system RAM). **Run this after editing any
 mode YAML file or after `template install-all` re-renders service units —
 otherwise `mode switch` may target the stale service set.**
 

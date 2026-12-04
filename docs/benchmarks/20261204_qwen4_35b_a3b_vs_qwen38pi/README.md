@@ -4,7 +4,8 @@ The tables and charts that `scripts/run_benchmarks.py` generates are in
 [REPORT.md](REPORT.md), which `run_bench.sh` rewrites (`REPORT_ONLY=1` regenerates it from the
 committed result JSONs without the GPU). This README is written by hand. Every number in it
 comes from a committed file in this directory: the `result_*.json` files,
-[vram_peak.tsv](vram_peak.tsv), [isolation.log](isolation.log) and `smoke/`.
+[vram_peak.tsv](vram_peak.tsv) and `smoke/`. The run's `isolation.log` is cited
+below but kept off-repo (`*.log` is gitignored).
 
 **Question:** can Qwen4-35B-A3B (4-bit) replace `qwen38-27b-pi-q4xl-mtp`, the hs69.5 pick for the
 pi.dev coding agent? **Answer: no. KEEP pi** (see [Verdict](#verdict)).
@@ -80,7 +81,7 @@ read is not in iteration 1), and per-arm major page faults at start and end.
   --gen-temp 0.6 --judge-model opus`.
 - **Isolation:** the hs69.5 setup. The prod unit is blocked, the router leg is off, the daily
   agents are stopped, the eGPU integrity check passes, and a 30 s watchdog checks the GPU
-  compute apps. **Outcome:** [isolation.log](isolation.log) has **0 CONTAMINATION lines**. Each
+  compute apps. **Outcome:** `isolation.log` (off-repo) has **0 CONTAMINATION lines**. Each
   arm ran once, every warm-up returned rc=0, and the prod unit was restored with `/health` OK.
 
 ## Results
@@ -101,7 +102,7 @@ Column sources: **PASS / Levels passed:** `summary.stats.min` and
 **Decode:** coding `summary.tps.mean`. **AW decode / prefill:** token-weighted, from REPORT.md.
 **Draft accept:** Σ`draft_n_accepted` / Σ`draft_n`. **Output / Reasoning tok:** mean per coding
 level. **VRAM:** [vram_peak.tsv](vram_peak.tsv). **majflt Δ:** MainPID major faults from
-`ARM_UP` to `ARM_END` in [isolation.log](isolation.log).
+`ARM_UP` to `ARM_END` in `isolation.log`.
 
 ### Where the levels fail
 
