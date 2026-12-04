@@ -11,6 +11,7 @@ Key Requirement: Downloads are NEVER automatic. User MUST confirm.
 
 from __future__ import annotations
 
+import os
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from gpumod.preflight.base import CheckResult
+from gpumod.preflight.gguf_shards import split_shard_paths
 
 if TYPE_CHECKING:
     from gpumod.models import Service
@@ -223,6 +225,12 @@ class ModelFileCheck:
                 message="Model file check skipped (no unit_vars)",
             )
 
+        # gpumod-ixs1: a split GGUF model_path needs ALL N shards on disk;
+        # otherwise llama-server fails at ExecStart with a split error.
+        shards = self._split_shards(unit_vars.get("model_path"))
+        if shards is not None:
+            return self._check_split_shards(service.model_id, shards)
+
         models_dir = unit_vars.get("models_dir")
         model_file = unit_vars.get("model_file")
 
@@ -257,6 +265,41 @@ class ModelFileCheck:
             remediation=(
                 f"Download the model file from HuggingFace:\n"
                 f"  {self._last_download_info.wget_command}"
+            ),
+        )
+
+    @staticmethod
+    def _split_shards(raw_model_path: object) -> list[Path] | None:
+        """Expand ``unit_vars.model_path`` (as RAMCheck does) and return its
+        shard paths when it names a split GGUF, else None."""
+        if not isinstance(raw_model_path, str):
+            return None
+        resolved = os.path.expandvars(os.path.expanduser(raw_model_path))
+        return split_shard_paths(Path(resolved))
+
+    @staticmethod
+    def _check_split_shards(model_id: str, shards: list[Path]) -> CheckResult:
+        """Pass iff every shard of a split GGUF exists; list the missing ones."""
+        total = len(shards)
+        missing = [(i, p) for i, p in enumerate(shards, start=1) if not p.exists()]
+        if not missing:
+            return CheckResult(
+                passed=True,
+                severity="info",
+                message=f"All {total} GGUF shards present: {shards[0].name}",
+            )
+        indices = ", ".join(f"{i}/{total}" for i, _ in missing)
+        prefix = shards[0].name.removesuffix(f"-00001-of-{total:05d}.gguf")
+        missing_lines = "\n".join(f"  {p}" for _, p in missing)
+        return CheckResult(
+            passed=False,
+            severity="error",
+            message=f"Missing GGUF shard(s) {indices}: {shards[0].parent}",
+            remediation=(
+                f"Missing shard file(s):\n{missing_lines}\n"
+                f"Download all shards from HuggingFace:\n"
+                f"  hf download {model_id} --include '{prefix}-*-of-{total:05d}.gguf' "
+                f"--local-dir {shards[0].parent}"
             ),
         )
 
