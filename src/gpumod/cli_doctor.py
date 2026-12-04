@@ -282,14 +282,20 @@ def offload_command(
     A preset with ``n_gpu_layers`` -1 / auto / unset runs llama.cpp in AUTO
     mode with ``--fit on``: if it does not fit, layers move to the CPU
     without an error. Presets whose ``vram_mb`` is within the margin of the
-    card are listed; measure them and pin ``n_gpu_layers: 999``.
+    card are listed; measure them and pin ``n_gpu_layers: 999``. Presets with
+    an explicit ``--fit on`` in ``extra_args`` are intentional CPU/GPU splits:
+    they are printed as ``[intentional-split]`` info lines and never fail.
 
     Exit codes:
       0 — no findings
       1 — at least one finding, or the card size could not be determined
     """
     from gpumod.cli import cli_context, run_async
-    from gpumod.services.offload_audit import DEFAULT_MARGIN_MB, audit_auto_offload
+    from gpumod.services.offload_audit import (
+        DEFAULT_MARGIN_MB,
+        audit_auto_offload,
+        audit_intentional_splits,
+    )
 
     margin = margin_mb if margin_mb is not None else DEFAULT_MARGIN_MB
 
@@ -297,6 +303,8 @@ def offload_command(
         total = gpu_mb if gpu_mb is not None else await _query_gpu_total_mb()
         async with cli_context(no_sync=True) as ctx:
             presets = ctx.preset_loader.discover_presets()
+        for preset_id in audit_intentional_splits(presets):
+            typer.echo(f"[intentional-split] {preset_id}: --fit on CPU/GPU split, not audited")
         risks = audit_auto_offload(presets, gpu_total_mb=total, margin_mb=margin)
         for r in risks:
             typer.echo(
@@ -307,7 +315,9 @@ def offload_command(
         if risks:
             typer.echo(f"offload: {len(risks)} preset(s) at risk on a {total} MiB card")
             raise typer.Exit(code=1)
-        typer.echo(f"offload OK: no AUTO-layer llamacpp preset within {margin} MiB of {total} MiB")
+        typer.echo(
+            f"offload OK: no audited AUTO-layer llamacpp preset within {margin} MiB of {total} MiB"
+        )
         raise typer.Exit(code=0)
 
     run_async(_cmd())

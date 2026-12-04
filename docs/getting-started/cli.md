@@ -791,5 +791,13 @@ headroom first. The check reads the declared `vram_mb`, so a preset whose
 and slip through. The fix is to measure the preset, pin `n_gpu_layers: 999`, and
 set `vram_mb` to the measured peak.
 
+A preset whose `unit_vars.extra_args` passes `--fit on` (also `-fit on`, `--fit=on`)
+explicitly is treated as an intentional CPU/GPU split, for example a model
+larger than the card that llama.cpp spreads over GPU and host RAM on purpose.
+Pinning such a preset to the GPU would run out of VRAM, so it is not audited as
+a risk. It is printed as an informational `[intentional-split] <id>: ...` line
+and does not count toward exit code 1. Flags such as `--fit-target` do not
+count as `--fit on`.
+
 Exit codes: 0 = no findings, 1 = at least one finding or the card size could
 not be read (pass `--gpu-mb`).
