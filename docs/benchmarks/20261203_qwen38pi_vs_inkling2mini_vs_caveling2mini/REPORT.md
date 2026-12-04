@@ -1,19 +1,14 @@
 # Qwen3.8-pi vs Inkling-2-Mini vs Caveling-2-Mini vs qwen36-27b-mtp-q4 — coding (L1-L5) + AgentWorldBench (RTX 4090 eGPU, Gen1)
 
-> **Coding scores pending re-score.** A scoring bug (gpumod-hs69.33) graded the Inkling-family
-> arms' unfenced final code together with their reasoning. Their coding scores below are too low;
-> qwen36 and pi are unaffected, and AgentWorld is unaffected. This file is regenerated in place
-> once the re-score (gpumod-hs69.34) lands.
-
 ## TL;DR
 
 | Model | Coding | σ | Min/Max | 95% CI | TPS | AgentWorld | VRAM idle | GGUF | Verdict |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
 | qwen36-27b-mtp-q4-b96k | 96.0 | 8.90 | 75/100 | [91.1, 100.9] | 76.1 | 56.4 | 23073 MB | — | — |
 | qwen38-27b-pi-q4xl-mtp | 100.0 | 0.00 | 100/100 | [100.0, 100.0] | 69.7 | 55.4 | 22956 MB | — | — |
-| inkling2-mini-q4xl-dspark | 73.7 | 25.25 | 15/100 | [59.7, 87.6] | 71.3 | 44.3 | 22584 MB | — | — |
-| caveling2-mini-nvfp4-dspark | 41.7 | 24.03 | 15/90 | [28.4, 54.9] | 68.4 | 49.6 | 22780 MB | — | — |
-| inkling2-mini-nvfp4-dspark | 57.3 | 24.04 | 15/90 | [44.0, 70.6] | 69.4 | 48.6 | 22295 MB | — | — |
+| inkling2-mini-q4xl-dspark | 98.3 | 6.45 | 75/100 | [94.8, 101.9] | 71.3 | 44.3 | 22584 MB | — | — |
+| caveling2-mini-nvfp4-dspark | 98.3 | 6.45 | 75/100 | [94.8, 101.9] | 68.4 | 49.6 | 22780 MB | — | — |
+| inkling2-mini-nvfp4-dspark | 100.0 | 0.00 | 100/100 | [100.0, 100.0] | 69.4 | 48.6 | 22295 MB | — | — |
 
 ## Charts
 
@@ -75,9 +70,9 @@ Per-level pass counts (of N iterations) and mean score.
 |---|---:|---:|---:|---:|---:|---:|
 | qwen36-27b-mtp-q4-b96k | 14/15 | 15/15 | 15/15 | 14/15 | 13/15 | 96.0 |
 | qwen38-27b-pi-q4xl-mtp | 15/15 | 15/15 | 15/15 | 15/15 | 15/15 | 100.0 |
-| inkling2-mini-q4xl-dspark | 13/15 | 9/15 | 12/15 | 15/15 | 3/15 | 73.7 |
-| caveling2-mini-nvfp4-dspark | 7/15 | 3/15 | 6/15 | 15/15 | 0/15 | 41.7 |
-| inkling2-mini-nvfp4-dspark | 10/15 | 7/15 | 8/15 | 15/15 | 1/15 | 57.3 |
+| inkling2-mini-q4xl-dspark | 15/15 | 14/15 | 15/15 | 15/15 | 15/15 | 98.3 |
+| caveling2-mini-nvfp4-dspark | 15/15 | 14/15 | 15/15 | 15/15 | 15/15 | 98.3 |
+| inkling2-mini-nvfp4-dspark | 15/15 | 15/15 | 15/15 | 15/15 | 15/15 | 100.0 |
 
 ## AgentWorldBench (world-modeling)
 
@@ -108,3 +103,4 @@ Five-dimensional reference-grounded judge, 0-100 per domain.
 - Context and KV cache type differ per arm (adopted by gpumod-hs69.30); see README.md for the per-arm table.
 - Inkling-family reasoning_effort = template default 0.9 (high). AgentWorld --gen-temp 0.6 for every arm (not Inkling's recommended 1.0).
 - AgentWorld --gen-max-tokens 32768 (gpumod-8d9n): NOT comparable with older bench dirs run at 2048. reasoning_tokens on llama-server is a re-tokenization of reasoning_content (approximate).
+- Coding scores re-scored from saved responses after the gpumod-hs69.33 extraction fix (gpumod-hs69.34); generations unchanged. The 95% CI is mean ± t·s/√n over the 15 iteration scores and is not clipped at the 100-point maximum, so an upper bound can exceed 100 (e.g. 101.9).
