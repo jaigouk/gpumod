@@ -45,6 +45,32 @@ def _unwrap_artifact_response(response: str) -> str:
     return inner
 
 
+_REASONING_CLOSE_SEP = "\n</reasoning_content>\n\n<content>\n"
+
+
+def split_artifact_response(text: str) -> tuple[str, str]:
+    """Invert the runner's artifact wrapper into ``(reasoning, content)``.
+
+    The coding runner stores a level response as::
+
+        <reasoning_content>\n{reasoning}\n</reasoning_content>\n\n<content>\n{content}\n</content>
+
+    when the model produced reasoning, else the raw content. Returns
+    ``("", text)`` for an unwrapped response. A missing ``</content>`` close
+    (truncated file) keeps everything after ``<content>\n`` as the content
+    (gpumod-hs69.34).
+    """
+    head = _REASONING_OPEN + "\n"
+    if not text.startswith(head):
+        return "", text
+    sep = text.find(_REASONING_CLOSE_SEP, len(head))
+    if sep < 0:
+        return "", text
+    reasoning = text[len(head) : sep]
+    content = text[sep + len(_REASONING_CLOSE_SEP) :].removesuffix("\n" + _CONTENT_CLOSE)
+    return reasoning, content
+
+
 def extract_code(response: str) -> str:
     """Extract Python code from a model response.
 
