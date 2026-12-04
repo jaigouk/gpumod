@@ -239,8 +239,31 @@ Slot save/restore on Gemma 4 works correctly **without** `--swa-full`.
 
 When `preflight_required: true`, gpumod's `ExecStartPre` runs
 `gpumod preflight all` which refuses to boot if MemAvailable is below
-`model_size × 1.1 + 1024 MB`. Empirically calibrated; don't relax without
-a fresh `GGML_CUDA_NO_PINNED` benchmark on the new floor.
+`model_size × factor + 1024 MB`. The factor is 0.9 for CUDA services
+(gpumod-ki89, safe because of `GGML_CUDA_NO_PINNED=1`) and 1.0 for
+`backend: vulkan`. Empirically calibrated; don't relax without a fresh
+`GGML_CUDA_NO_PINNED` benchmark on the new floor.
+
+**Split GGUFs** (`<prefix>-00001-of-0000N.gguf`, gpumod-ixs1): `model_size` is
+the **sum of all shards** present on disk, not shard 1 alone — an ordinary
+split GGUF's later shards pass through the page cache like shard 1. The
+`model_file` check also verifies that **all N shards exist** and fails with
+the missing paths plus an `hf download <model_id> --include
+'<prefix>-*-of-0000N.gguf' --local-dir <dir>` remediation, instead of letting
+llama-server fail at `ExecStart`. Non-split `model_path`-only presets are
+still skipped by `model_file`.
+
+**`unit_vars.mmap_overhead_factor`** (gpumod-3kf7) overrides the factor per
+preset (valid range 0–1.1; invalid values are ignored). Use it when part of
+the model is a **permanent, lazily-mmapped CPU-resident split** that is
+demand-paged and reclaimable, so the 0.9 full-residency premise does not hold:
+
+- `laguna-s-2.1-q2kxl`: `0.5` (CPU/GPU-split MoE via `--fit`).
+- `qwen4-35b-a3b-iq4xs` (+ `-nothink`): `0.6`. Shard 1 (19566 MiB) is
+  GPU-resident; shard 2 (10986 MiB) is the engram kept on the CPU as a lazy
+  mmap, paged in only by long prompts (−5 to −6 GB MemAvailable measured in
+  q545.2). Required = 30552 × 0.6 + 1024 = 19355 MiB, against ~21223 MiB idle
+  MemAvailable on the eGPU host (the 0.9 default would require 28520 MiB).
 
 ### Preflight VRAMCheck and MTP accounting
 

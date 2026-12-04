@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from gpumod.preflight.base import CheckResult
+from gpumod.preflight.gguf_shards import split_shard_paths
 
 if TYPE_CHECKING:
     from gpumod.models import Service
@@ -206,6 +207,10 @@ class RAMCheck:
 
         Returns ``(None, None)`` when the model_path is unset, unresolvable,
         or the file does not yet exist (e.g. before download).
+
+        gpumod-ixs1: for a split GGUF (``-NNNNN-of-MMMMM.gguf``) the size is
+        the sum over every shard present on disk; missing shards are skipped
+        here and reported by ModelFileCheck.
         """
         try:
             unit_vars: Any = service.extra_config.get("unit_vars", {})
@@ -221,7 +226,16 @@ class RAMCheck:
             stat_result = Path(resolved).stat()
         except (OSError, ValueError):
             return None, None
-        size_mb = stat_result.st_size // (1024 * 1024)
+        size_bytes = stat_result.st_size
+        shards = split_shard_paths(Path(resolved))
+        if shards is not None:
+            size_bytes = 0
+            for shard in shards:
+                try:
+                    size_bytes += shard.stat().st_size
+                except OSError:
+                    continue
+        size_mb = size_bytes // (1024 * 1024)
         return resolved, size_mb
 
     def _resolve_overhead_factor(self, service: Service) -> float:

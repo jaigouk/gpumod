@@ -623,3 +623,55 @@ class TestRAMCheckAudioSidecarRss:
         svc.extra_config["unit_vars"]["host_ram_mb"] = "547"  # type: ignore[arg-type]
         result = await check.check(svc)
         assert result.passed is True  # host_ram_mb refused to coerce; falls through
+
+
+# ---------------------------------------------------------------------------
+# gpumod-ixs1: split GGUFs are sized as the sum of all present shards
+# ---------------------------------------------------------------------------
+
+
+class TestRAMCheckSplitGguf:
+    """RAMCheck sums ``st_size`` over every present shard of a split GGUF;
+    sizing shard 1 alone under-counts the page-cache load."""
+
+    @pytest.mark.asyncio
+    async def test_split_gguf_sums_all_shards(self, tmp_path: Path) -> None:
+        meminfo = tmp_path / "meminfo"
+        _write_meminfo(meminfo, mem_available_mb=2000)
+        shard1 = _make_gguf(tmp_path / "m-00001-of-00002.gguf", size_mb=1000)
+        _make_gguf(tmp_path / "m-00002-of-00002.gguf", size_mb=500)
+
+        check = RAMCheck(meminfo_path=meminfo, mmap_overhead_factor=1.0)
+        result = await check.check(_make_mock_service(model_path=str(shard1)))
+
+        # 1500 * 1.0 + 1024 = 2524 required > 2000 available
+        assert result.passed is False
+        assert "model 1500 MB" in result.message
+
+    @pytest.mark.asyncio
+    async def test_split_gguf_missing_later_shard_sums_present(self, tmp_path: Path) -> None:
+        meminfo = tmp_path / "meminfo"
+        _write_meminfo(meminfo, mem_available_mb=2000)
+        shard1 = _make_gguf(tmp_path / "m-00001-of-00002.gguf", size_mb=1000)
+
+        check = RAMCheck(meminfo_path=meminfo, mmap_overhead_factor=1.0)
+        result = await check.check(_make_mock_service(model_path=str(shard1)))
+
+        # 1000 * 1.0 + 1024 = 2024 required > 2000 available
+        assert result.passed is False
+        assert "model 1000 MB" in result.message
+
+    @pytest.mark.asyncio
+    async def test_split_gguf_fails_when_sum_exceeds_available(self, tmp_path: Path) -> None:
+        meminfo = tmp_path / "meminfo"
+        # Each shard alone fits (3000 + 1024 = 4024 <= 6000), the sum does not
+        # (6000 + 1024 = 7024 > 6000).
+        _write_meminfo(meminfo, mem_available_mb=6000)
+        shard1 = _make_gguf(tmp_path / "m-00001-of-00002.gguf", size_mb=3000)
+        _make_gguf(tmp_path / "m-00002-of-00002.gguf", size_mb=3000)
+
+        check = RAMCheck(meminfo_path=meminfo, mmap_overhead_factor=1.0)
+        result = await check.check(_make_mock_service(model_path=str(shard1)))
+
+        assert result.passed is False
+        assert result.severity == "error"

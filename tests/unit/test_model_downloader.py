@@ -144,6 +144,57 @@ class TestModelFileCheck:
         check = ModelFileCheck()
         assert check.name == "model_file"
 
+    # gpumod-ixs1: split GGUF (model_path names shard 1 of N)
+
+    @staticmethod
+    def _split_service(model_path: Path) -> MagicMock:
+        service = MagicMock()
+        service.id = "test-split"
+        service.driver_type = "llamacpp"
+        service.model_id = "unsloth/Split-GGUF"
+        service.extra_config = {"unit_vars": {"model_path": str(model_path)}}
+        return service
+
+    async def test_split_model_path_all_shards_present_passes(self, tmp_models_dir: Path) -> None:
+        """All N shards on disk -> pass naming the shard count."""
+        shard1 = tmp_models_dir / "M-IQ4_XS-00001-of-00002.gguf"
+        shard1.write_bytes(b"a")
+        (tmp_models_dir / "M-IQ4_XS-00002-of-00002.gguf").write_bytes(b"b")
+
+        check = ModelFileCheck()
+        result = await check.check(self._split_service(shard1))
+
+        assert result.passed is True
+        assert result.severity == "info"
+        assert "All 2 GGUF shards present" in result.message
+
+    async def test_split_model_path_missing_shard_fails_and_lists_it(
+        self, tmp_models_dir: Path
+    ) -> None:
+        """A missing shard 2 fails with its full path in the remediation."""
+        shard1 = tmp_models_dir / "M-IQ4_XS-00001-of-00002.gguf"
+        shard1.write_bytes(b"a")
+        shard2 = tmp_models_dir / "M-IQ4_XS-00002-of-00002.gguf"
+
+        check = ModelFileCheck()
+        result = await check.check(self._split_service(shard1))
+
+        assert result.passed is False
+        assert result.severity == "error"
+        assert result.remediation is not None
+        assert str(shard2) in result.remediation
+        assert "hf download unsloth/Split-GGUF" in result.remediation
+        assert check.get_download_info() is None
+
+    async def test_non_split_model_path_only_still_skipped(self, tmp_models_dir: Path) -> None:
+        """A non-split model_path-only preset keeps today's skip behaviour."""
+        check = ModelFileCheck()
+        result = await check.check(self._split_service(tmp_models_dir / "absent.gguf"))
+
+        assert result.passed is True
+        assert result.severity == "info"
+        assert "skipped" in result.message.lower()
+
 
 # ---------------------------------------------------------------------------
 # DownloadInfo Tests
