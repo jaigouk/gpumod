@@ -92,7 +92,7 @@ Vulkan1: NVIDIA GeForce RTX 4090            (24564 MiB, ~14 GiB free)  <- untouc
   never idle.
 
 Raw data: [`raw/concurrency_results.json`](raw/concurrency_results.json),
-[`raw/run.log`](raw/run.log), [`raw/gpu_trace.csv`](raw/gpu_trace.csv).
+[`raw/gpu_trace.csv`](raw/gpu_trace.csv). The run log (`raw/run.log`) is kept off-repo.
 
 ## Results — capacity (static, co-resident)
 

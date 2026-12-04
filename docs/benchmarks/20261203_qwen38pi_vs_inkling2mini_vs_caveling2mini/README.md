@@ -4,7 +4,8 @@ The tables and charts that `scripts/run_benchmarks.py` generates are in
 [REPORT.md](REPORT.md), which `run_bench.sh` rewrites (`REPORT_ONLY=1` regenerates it from the
 committed result JSONs without the GPU). This README is written by hand. Every number in it
 comes from a committed file in this directory: the `result_*.json` files,
-[vram_peak.tsv](vram_peak.tsv), [isolation.log](isolation.log) and `smoke/`.
+[vram_peak.tsv](vram_peak.tsv) and `smoke/`. The run's `isolation.log` is cited
+below but kept off-repo (`*.log` is gitignored).
 
 **Arms** (run in this order on the eGPU host: RTX 4090 24 GB, PCIe Gen1, llama.cpp v1.1.0):
 
@@ -67,7 +68,7 @@ command without running it.
   - The eGPU link-integrity DMA check must PASS (0 bad bytes).
   - A watchdog checks every 30 s that the only `nvidia-smi` compute apps are the arm's
     MainPID or its descendants. It also tracks peak `memory.used`.
-  - Every event goes to [isolation.log](isolation.log). Results from a contaminated attempt
+  - Every event goes to `isolation.log` (off-repo). Results from a contaminated attempt
     are renamed to `*.contaminated` and that arm is rerun.
   - **Outcome:** `isolation.log` has **0 CONTAMINATION lines**, so every kept arm ran alone
     on the card. All five arms ran once (no rerun); the prod unit restored with `/health` OK.

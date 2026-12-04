@@ -423,6 +423,46 @@ class TestSyncModesVRAM:
             assert mode is not None
             assert mode.total_vram_mb == 5000
 
+    async def test_igpu_sidecar_excluded_from_total_vram(self, tmp_path: Path) -> None:
+        """gpumod-mgch: total_vram_mb counts only discrete-GPU services.
+
+        A ``backend: vulkan`` sidecar uses GTT in system RAM, not the
+        discrete GPU's VRAM (gpumod-aj38), so it must not inflate the total.
+        """
+        mode_dir = tmp_path / "modes"
+        preset_dir = tmp_path / "presets"
+        mode_dir.mkdir()
+        preset_dir.mkdir()
+
+        _write_preset(
+            preset_dir, "llm.yaml", _minimal_preset(id="llm", driver="llamacpp", vram_mb=23400)
+        )
+        _write_preset(
+            preset_dir,
+            "embed.yaml",
+            _minimal_preset(
+                id="embed-igpu",
+                driver="llamacpp",
+                port=8211,
+                vram_mb=1400,
+                unit_vars={"backend": "vulkan"},
+            ),
+        )
+        _write_mode(
+            mode_dir, "code.yaml", _minimal_mode(id="code", services=["llm", "embed-igpu"])
+        )
+
+        async with Database(tmp_path / "test.db") as db:
+            from gpumod.templates.presets import sync_presets
+
+            await sync_presets(db, PresetLoader(preset_dirs=[preset_dir]))
+            await sync_modes(db, ModeLoader(mode_dirs=[mode_dir]))
+
+            mode = await db.get_mode("code")
+            assert mode is not None
+            assert mode.services == ["llm", "embed-igpu"]
+            assert mode.total_vram_mb == 23400
+
     async def test_empty_services_has_zero_vram(self, tmp_path: Path) -> None:
         """A mode with no services should have total_vram_mb = 0."""
         mode_dir = tmp_path / "modes"

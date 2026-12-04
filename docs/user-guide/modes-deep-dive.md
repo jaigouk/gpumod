@@ -43,10 +43,10 @@ Expected output (abbreviated):
 └──────────────┴───────────────────┴──────────────────────────┴─────────────────┘
 ```
 
-The VRAM column is the **sum of member services' `vram_mb`**, iGPU
-sidecars included. The switch's fit check counts only services on the
-discrete GPU (iGPU/Vulkan sidecars use system RAM) and refuses a switch
-that can't fit. See
+The VRAM column is the **sum of member services' `vram_mb` on the
+discrete GPU**. iGPU/Vulkan sidecars use system RAM, so they count as 0
+here; the switch's fit check uses the same rule and refuses a switch that
+can't fit. See
 [Pick a mode](../getting-started/pick-a-mode.md) for choosing one.
 
 ### 2. Simulate before switching
