@@ -85,10 +85,10 @@ Modes bundle services together and fit them within your VRAM budget.
 
 ```bash
 # Simulate VRAM usage before switching
-gpumod simulate mode coding-mode
+gpumod simulate mode code
 
 # Switch modes (starts/stops services automatically)
-gpumod mode switch coding-mode
+gpumod mode switch code
 
 # Launch interactive TUI
 gpumod tui
@@ -138,11 +138,13 @@ configuration, database path, and MCP rate limits. See
 
 On hosts where GPU services compete with desktop apps, browsers, and CI
 runners, the dominant failure mode is `cudaHostAlloc` hanging the NVIDIA
-driver when contiguous high-order pages are exhausted. gpumod ships three
+driver when contiguous high-order pages are exhausted. gpumod ships four
 layers of defense:
 
 1. **Preflight RAMCheck** — refuses to start services when MemAvailable is
-   below a safe floor (`model_size × 1.1 + 1024 MB`).
+   below a safe floor (`model_size × factor + 1024 MB`; the factor is 0.9
+   for CUDA services, 1.0 for Vulkan/iGPU ones, and a preset can override it
+   with `unit_vars.mmap_overhead_factor`; a split GGUF counts all its shards).
 2. **`vm.min_free_kbytes=1 GiB`** — installer at
    [scripts/install-gpumod-sysctl.sh](scripts/install-gpumod-sysctl.sh)
    tells the kernel to keep more contiguous pages free at all times.

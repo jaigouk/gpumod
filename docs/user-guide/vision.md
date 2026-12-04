@@ -111,9 +111,8 @@ gpumod service stop gemma4-26b-a4b-q4
 gpumod service start gemma4-26b-a4b-q4-multi
 ```
 
-Or just `gpumod mode switch hermes-agent` — [drift
-recovery](modes-deep-dive.md#drift-recovery) re-launches whatever the mode
-needs.
+No bundled mode includes the multi-slot preset any more, so start it
+directly as above.
 
 ## What happened
 

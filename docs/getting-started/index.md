@@ -138,10 +138,10 @@ gpumod status
 gpumod service list
 
 # Simulate a mode switch before committing
-gpumod simulate mode coding-mode
+gpumod simulate mode code
 
 # Switch to a mode (starts/stops services to fit VRAM budget)
-gpumod mode switch coding-mode
+gpumod mode switch code
 
 # Launch the interactive TUI
 gpumod tui
