@@ -245,3 +245,26 @@ def test_perf_table_renders_nan_acceptance_as_dash() -> None:
 
     cells = [c.strip() for c in row.strip("|").split("|")][1:]
     assert all(c == "—" for c in cells)
+
+
+# --- gpumod-ybxr: verdict section right after the TL;DR ---------------------
+
+
+def test_build_report_places_verdict_after_tldr_before_charts() -> None:
+    md = build_report(
+        [_R1],
+        title="T",
+        chart_files=[("cap", "charts/x.png")],
+        verdict="**Pick X.** Because Y.",
+    )
+    tldr, verdict, charts = md.index("## TL;DR"), md.index("## Verdict"), md.index("## Charts")
+    assert tldr < verdict < charts
+    assert "**Pick X.** Because Y." in md[verdict:charts]
+
+
+def test_build_report_omits_verdict_section_when_none() -> None:
+    assert "## Verdict" not in build_report([_R1], title="T")
+
+
+def test_build_report_omits_verdict_section_when_blank() -> None:
+    assert "## Verdict" not in build_report([_R1], title="T", verdict="  \n")

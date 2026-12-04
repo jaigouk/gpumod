@@ -203,6 +203,14 @@ samples every 30 s, so a shorter spike can be missed.
 
 ## Verdict
 
+**Pick for the pi.dev coding agent: `qwen38-27b-pi-q4xl-mtp`.** It is the only arm that scores
+100.0 on coding (every level 15/15) while answering fastest: 6.4 s per coding task and 39.8 s per
+AgentWorld sample, against 21.6 s and 60.9 s for the fastest thinking arms. Its AgentWorld score
+(55.4) is within 1.0 of the best arm and well inside that arm's CI. The pick rests on time to a
+correct answer, not on a quality gap, because coding is saturated and AgentWorld is directional
+(details below). The full rationale is in [verdict.md](verdict.md), which `run_bench.sh` also
+renders into [REPORT.md](REPORT.md). Next challenger: Qwen4-35B-A3B (gpumod-q545).
+
 - **Coding does not separate the arms after the scoring fix.** Every arm scores 96.0–100.0,
   and the CIs overlap. L1–L5 is saturated for this field.
 - **AgentWorld is directional only.** The point estimates favour the incumbent twin

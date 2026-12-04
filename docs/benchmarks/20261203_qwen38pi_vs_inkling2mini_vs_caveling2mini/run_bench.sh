@@ -237,7 +237,13 @@ write_report() {  # unified report from the result JSONs in $OUT -> $OUT/REPORT.
   run uv run python -u scripts/run_benchmarks.py --coding "${CODING[@]}" "${AW_ARGS[@]}" \
     --output-dir "$RPT" \
     --title "Qwen3.8-pi vs Inkling-2-Mini vs Caveling-2-Mini vs qwen36-27b-mtp-q4 — coding (L1-L5) + AgentWorldBench (RTX 4090 eGPU, Gen1)" \
-    "${caveats[@]}"
+    "${caveats[@]}" \
+    --verdict-file "$OUT/verdict.md" \
+    --verdict "qwen38-27b-pi-q4xl-mtp=**Pick (pi.dev coding agent)**: 100.0, fastest answer" \
+    --verdict "qwen36-27b-mtp-q4-b96k=Best AW point estimate; slowest coding answer" \
+    --verdict "caveling2-mini-nvfp4-dspark=Cheapest thinking arm; low draft accept" \
+    --verdict "inkling2-mini-q4xl-dspark=Lowest AW; 2 truncated" \
+    --verdict "inkling2-mini-nvfp4-dspark=100.0 coding; slow on AW"
   run cp "$RPT/README.md" "$OUT/REPORT.md"
   run rm -rf "$OUT/charts"
   run cp -r "$RPT/charts" "$OUT/charts"
