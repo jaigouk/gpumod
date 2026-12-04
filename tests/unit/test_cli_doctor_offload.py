@@ -50,7 +50,7 @@ def test_clean_exits_zero(presets) -> None:
     presets([_preset("small", 8000), _preset("pinned", 23500, n_gpu_layers=999)])
     result = _invoke("--gpu-mb", "24564")
     assert result.exit_code == 0, result.output
-    assert "offload OK" in result.output
+    assert "offload OK: no audited AUTO-layer llamacpp preset" in result.output
     assert "24564 MiB" in result.output
 
 
@@ -99,3 +99,35 @@ def test_card_size_unavailable_exits_one_with_hint(
     result = _invoke()
     assert result.exit_code == 1
     assert "--gpu-mb" in result.output
+
+
+def test_intentional_split_is_info_and_exit_zero(presets) -> None:
+    # gpumod-hs69.36: an explicit --fit on split is reported, not counted.
+    split = PresetConfig(
+        id="split",
+        name="split",
+        driver=DriverType.LLAMACPP,
+        vram_mb=23400,
+        unit_vars={"n_gpu_layers": -1, "extra_args": "--fit on --parallel 1"},
+    )
+    presets([split])
+    result = _invoke("--gpu-mb", "24564")
+    assert result.exit_code == 0, result.output
+    assert "[intentional-split] split" in result.output
+    assert "[auto-offload-risk]" not in result.output
+
+
+def test_intentional_split_does_not_hide_real_risk(presets) -> None:
+    split = PresetConfig(
+        id="split",
+        name="split",
+        driver=DriverType.LLAMACPP,
+        vram_mb=23400,
+        unit_vars={"extra_args": "--fit=on"},
+    )
+    presets([split, _preset("tight", 23500)])
+    result = _invoke("--gpu-mb", "24564")
+    assert result.exit_code == 1, result.output
+    assert "[intentional-split] split" in result.output
+    assert "[auto-offload-risk] tight" in result.output
+    assert "1 preset(s) at risk" in result.output

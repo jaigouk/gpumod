@@ -18,6 +18,8 @@ from gpumod.services.offload_audit import (
     DEFAULT_MARGIN_MB,
     OffloadRisk,
     audit_auto_offload,
+    audit_intentional_splits,
+    is_intentional_split,
 )
 
 CARD_MB = 24564  # RTX 4090
@@ -94,3 +96,75 @@ def test_results_sorted_by_tightest_headroom_first() -> None:
     presets = [_preset("a", vram_mb=23100), _preset("b", vram_mb=24000)]
     risks = audit_auto_offload(presets, gpu_total_mb=CARD_MB)
     assert [r.preset_id for r in risks] == ["b", "a"]
+
+
+# gpumod-hs69.36: an explicit ``--fit on`` in extra_args is a deliberate
+# CPU/GPU split (e.g. a 39.7 GB model on a 24 GB card). Pinning it would OOM,
+# so the audit reports it as informational instead of a risk.
+
+
+def test_explicit_fit_on_is_intentional_split() -> None:
+    assert is_intentional_split({"extra_args": "--fit on --parallel 1"}) is True
+
+
+def test_fit_equals_on_is_intentional_split() -> None:
+    assert is_intentional_split({"extra_args": "--parallel 1 --fit=on"}) is True
+
+
+@pytest.mark.parametrize(
+    "extra_args", ["-fit on --parallel 1", "--parallel 1 -fit=on", "--fit on", "--fit=on"]
+)
+def test_fit_short_and_long_aliases_are_intentional_split(extra_args: str) -> None:
+    assert is_intentional_split({"extra_args": extra_args}) is True
+
+
+def test_fit_on_across_yaml_whitespace_is_intentional_split() -> None:
+    assert is_intentional_split({"extra_args": "--parallel 1\n--fit   on\n"}) is True
+
+
+def test_fit_on_in_list_extra_args() -> None:
+    assert is_intentional_split({"extra_args": ["--fit", "on", "--parallel", "1"]}) is True
+
+
+@pytest.mark.parametrize(
+    "unit_vars",
+    [
+        {"extra_args": "--fit off --parallel 1"},
+        {"extra_args": "--parallel 1"},
+        {"model_path": "/m"},
+        {"extra_args": "--fit"},
+    ],
+)
+def test_fit_off_is_not_split(unit_vars: dict[str, Any]) -> None:
+    assert is_intentional_split(unit_vars) is False
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    ["--fit-target 512", "--fit-target on", "-fit-target on", "-fit off", "--alias '--fit on'"],
+)
+def test_fit_substring_in_other_flag_is_not_split(extra_args: str) -> None:
+    assert is_intentional_split({"extra_args": extra_args}) is False
+
+
+def test_unparseable_extra_args_is_not_split() -> None:
+    assert is_intentional_split({"extra_args": "--fit on --alias 'unbalanced"}) is False
+
+
+def test_audit_skips_intentional_split_even_when_tight() -> None:
+    split = _preset(
+        "split", vram_mb=23400, unit_vars={"n_gpu_layers": -1, "extra_args": "--fit on"}
+    )
+    tight = _preset("tight", vram_mb=23500)
+    risks = audit_auto_offload([split, tight], gpu_total_mb=CARD_MB)
+    assert [r.preset_id for r in risks] == ["tight"]
+
+
+def test_audit_intentional_splits_lists_ids_sorted() -> None:
+    presets = [
+        _preset("zeta", unit_vars={"extra_args": "--fit on"}),
+        _preset("plain"),
+        _preset("alpha", unit_vars={"extra_args": "--fit=on --parallel 1"}),
+        _preset("vllm", driver=DriverType.VLLM, unit_vars={"extra_args": "--fit on"}),
+    ]
+    assert audit_intentional_splits(presets) == ["alpha", "zeta"]
