@@ -2,7 +2,7 @@
 
 | | pi (v1.1.1 twin) | Qwen4 non-thinking | Qwen4 thinking |
 |---|---:|---:|---:|
-| Coding (L1-L5, 15 iterations) | **99.0**, 74/75 levels | 92.7, 70/75 | 92.0, 67/75 (97.0, 70/75 re-graded¹) |
+| Coding (L1-L5, 15 iterations) | **99.0**, 74/75 levels | 92.7, 70/75 | 97.0, 72/75¹ |
 | PASS all coding (min 100, 75/75) | no | no | no |
 | Time to finished answer, coding (Tc) | 6.24 s | **5.94 s** (−4.8%) | 25.02 s (×4.0) |
 | Time to finished answer, AgentWorld (Ta) | 37.3 s | **21.5 s** (−42%) | 24.1 s (−35%) |
@@ -18,4 +18,4 @@ Why KEEP pi:
 
 What Qwen4 does offer: 30% more context (212992 vs 163840 tokens) in the same VRAM, and the fastest decode on the card. That is not enough to trade correctness for, in a coding agent.
 
-1. Five of the thinking arm's L4 failures are a grader artefact: the extractor took a short snippet quoting the bug instead of the full fix that came after it (gpumod-a7v7). Re-graded with the full fix, the arm scores 97.0 [91.9, 102.1] with 70/75 levels and a minimum of 65. That is still a FAIL, and the verdict does not change. The table and REPORT.md show the stored grades.
+1. Re-scored by gpumod-a7v7. As first graded, the arm scored 92.0 with 67/75 levels: five of its L4 levels (iterations 1, 3, 4, 5, 15) failed because the extractor graded a short snippet quoting the bug instead of the full fix that came after it. The fixed extractor grades the longest python fence that parses; the result JSONs were re-scored in place (5 fail→pass, 0 pass→fail). Re-scored, the arm scores 97.0 [91.9, 102.1] with 72/75 levels and a minimum of 65. That is still a FAIL, and the verdict does not change. The table and REPORT.md show the re-scored grades.

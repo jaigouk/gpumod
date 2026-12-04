@@ -161,3 +161,80 @@ class TestSplitArtifactResponse:
 
         wrapped = "<reasoning_content>\nr\n</reasoning_content>\n\n<content>\nx = 1"
         assert split_artifact_response(wrapped) == ("r", "x = 1")
+
+
+class TestExtractCodeLongestParsingFence:
+    """gpumod-a7v7: with more than one ```python fence, grade the longest one
+    that parses instead of the first (a quoted bug snippet before the fix)."""
+
+    def test_multiple_python_fences_prefers_longest_parsing_block(self) -> None:
+        from gpumod.benchmarks.coding.code_extraction import extract_code
+
+        response = (
+            "The bug is here:\n"
+            "```python\n"
+            "if item.priority > best.priority:\n"
+            "    best = item\n"
+            "queue.remove(best)\n"
+            "```\n"
+            "Here is the fixed class:\n"
+            "```python\n"
+            "class JobQueue:\n"
+            "    def __init__(self):\n"
+            "        self.jobs = []\n"
+            "\n"
+            "    def push(self, job):\n"
+            "        self.jobs.append(job)\n"
+            "```\n"
+        )
+        assert extract_code(response) == (
+            "class JobQueue:\n"
+            "    def __init__(self):\n"
+            "        self.jobs = []\n"
+            "\n"
+            "    def push(self, job):\n"
+            "        self.jobs.append(job)"
+        )
+
+    def test_multiple_fences_none_parse_falls_back_to_first(self) -> None:
+        from gpumod.benchmarks.coding.code_extraction import extract_code
+
+        response = "```python\ndef broken(:\n```\ntext\n```python\nclass X(\n    pass\n```\n"
+        assert extract_code(response) == "def broken(:"
+
+    def test_multiple_fences_skips_longer_block_that_does_not_parse(self) -> None:
+        from gpumod.benchmarks.coding.code_extraction import extract_code
+
+        response = (
+            "```python\nx = 1\n```\n"
+            "```python\ndef long_but_broken(:\n    return 1 + 2 + 3 + 4\n```\n"
+            "```python\ny = 22\n```\n"
+        )
+        assert extract_code(response) == "y = 22"
+
+    def test_single_python_fence_unchanged(self) -> None:
+        """One fence: today's first-fence behaviour, even when it does not parse."""
+        from gpumod.benchmarks.coding.code_extraction import extract_code
+
+        response = "Fix:\n```python\ndef broken(:\n    pass\n```\nDone."
+        assert extract_code(response) == "def broken(:\n    pass"
+
+    def test_dedent_applies_to_selected_block(self) -> None:
+        """Fences inside a numbered list parse only after dedent."""
+        from gpumod.benchmarks.coding.code_extraction import extract_code
+
+        response = (
+            "1. The buggy line:\n"
+            "    ```python\n"
+            "    return self.jobs.pop()\n"
+            "    ```\n"
+            "2. The fix:\n"
+            "    ```python\n"
+            "    class JobQueue:\n"
+            "        def pop(self):\n"
+            "            return self.jobs.pop(0)\n"
+            "    ```\n"
+        )
+        assert extract_code(response) == (
+            "class JobQueue:\n    def pop(self):\n        return self.jobs.pop(0)"
+        )

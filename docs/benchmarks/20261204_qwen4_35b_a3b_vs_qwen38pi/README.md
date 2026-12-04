@@ -89,10 +89,11 @@ read is not in iteration 1), and per-arm major page faults at start and end.
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | qwen38-27b-pi-q4xl-mtp-nb | no (min 85) | 99.0 [96.9, 101.1] | 74/75 | 6.24 s | 37.3 s | 57.5 [40.0, 75.0] | 70.0 | 61.4 / 1323 | 88.8% | 331 | — | 0 | 22886 / 22968 | 613 |
 | qwen4-35b-a3b-iq4xs-nothink | no (min 75) | 92.7 [86.4, 98.9] | 70/75 | 5.94 s | 21.5 s | 45.4 [29.2, 61.5] | 99.7 | 86.0 / 4677 | — | 526 | — | 0 | 22836 / 22896 | 14983 |
-| qwen4-35b-a3b-iq4xs | no (min 65) | 92.0 [86.3, 97.7]¹ | 67/75¹ | 25.02 s | 24.1 s | 38.6 [23.4, 53.7] | 105.3 | 90.7 / 4631 | — | 2547 | 1354 | 0 | 22836 / 22896 | 14501 |
+| qwen4-35b-a3b-iq4xs | no (min 65) | 97.0 [91.9, 102.1]¹ | 72/75¹ | 25.02 s | 24.1 s | 38.6 [23.4, 53.7] | 105.3 | 90.7 / 4631 | — | 2547 | 1354 | 0 | 22836 / 22896 | 14501 |
 
-1. Stored grade. Five L4 failures are a grader artefact (gpumod-a7v7, see below). Re-graded:
-   97.0 [91.9, 102.1], 70/75, min 65. Still not PASS.
+1. Re-scored by gpumod-a7v7 (see below): as first graded, 92.0 [86.3, 97.7] and 67/75, with
+   five L4 levels failed by a grader artefact. Re-scored: 97.0 [91.9, 102.1], 72/75, min 65.
+   Still not PASS.
 
 Column sources: **PASS / Levels passed:** `summary.stats.min` and
 `levels[].validation.passed`. **Coding:** `summary.stats.mean`, with the 95% t-CI from REPORT.md.
@@ -110,7 +111,7 @@ Every failure was re-run against its level's tests (artifacts in `artifacts/<arm
 |---|---|---|
 | pi-nb | L4 it 9 | real: thread-safety test `assert 0 > 0` |
 | qwen4 nothink | L1 it 2, 7, 8, 12; L5 it 5 | real: L1 `get_result` raises `KeyError` for an unknown id where the test expects `None`; L5 priority ordering `KeyError: 0` |
-| qwen4 thinking | L4 it 1, 3, 4, 5, 15 | **grader artefact:** the response opens with a 88–181-char fence that quotes the bug, then gives the full fix in a later fence. `extract_code` grades the first fence. The largest fence passes 2/2 in all five (gpumod-a7v7) |
+| qwen4 thinking | L4 it 1, 3, 4, 5, 15 (now pass) | **grader artefact, re-scored by gpumod-a7v7:** the response opens with a 88–181-char fence that quotes the bug, then gives the full fix in a later fence. `extract_code` graded the first fence; it now grades the longest fence that parses, and the fix passes 2/2 in all five |
 | qwen4 thinking | L3 it 8; L5 it 8, 10 | real: L3 wrong priority order; L5 it 10 decorated a class with an undefined `@dataclass_placeholder` |
 
 ### Build delta: pi on v1.1.1 vs hs69.5 on v1.1.0

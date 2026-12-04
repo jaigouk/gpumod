@@ -237,9 +237,9 @@ write_report() {  # unified report from the result JSONs in $OUT -> $OUT/REPORT.
     --caveat "Qwen4 engram (shard 2, 11 GB) is a lazy CPU mmap read from SSD; one untimed warm-up request per arm runs before iteration 1. Major faults are logged per arm in isolation.log."
     --caveat "AgentWorld --gen-temp 0.6 for every arm (overrides the Qwen4 recipe temp 1.0 / 0.7); -nothink also has server-side presence-penalty 1.5. --gen-max-tokens 32768, comparable with hs69.5 only."
   )
-  # Grader artefact and "—" cells, found in the q545.4 write-up.
+  # Re-score note (gpumod-a7v7) and "—" cells, found in the q545.4 write-up.
   caveats+=(
-    --caveat "qwen4-35b-a3b-iq4xs coding is the stored grade: 5 of its L4 failures (iterations 1, 3, 4, 5, 15) are a grader artefact. extract_code grades the first python fence, here a short snippet quoting the bug, not the full fix that follows (gpumod-a7v7). Re-graded with the largest fence: 97.0 [91.9, 102.1], 70/75 levels, min 65, still not PASS. Every other failure is real (README.md)."
+    --caveat "qwen4-35b-a3b-iq4xs coding is re-scored by gpumod-a7v7: 5 L4 levels (iterations 1, 3, 4, 5, 15) first failed because extract_code graded the first python fence, a short snippet quoting the bug, not the full fix that follows. The fixed extractor grades the longest fence that parses (5 fail→pass, 0 pass→fail): 92.0 → 97.0 [91.9, 102.1], 72/75 levels, min 65, still not PASS. Every remaining failure is real (README.md)."
     --caveat "Decision metrics are means (README.md): Tc = mean coding-level duration (6.24 / 5.94 / 25.02 s), Ta = mean AgentWorld gen_seconds (37.3 / 21.5 / 24.1 s). The Performance table's 'Median answer' is a median and differs."
     --caveat "'—' in the Performance table: Draft accept is empty for the Qwen4 arms because they run no drafter (MTP costs ~1.4 GB VRAM; q545.2 ladder). Reasoning tok is empty for pi-nb and -nothink because thinking is off (no reasoning_content)."
   )
@@ -247,7 +247,7 @@ write_report() {  # unified report from the result JSONs in $OUT -> $OUT/REPORT.
   [ -f "$OUT/verdict.md" ] && VERDICT_ARGS=(--verdict-file "$OUT/verdict.md"
     --verdict "qwen38-27b-pi-q4xl-mtp-nb=BASELINE · KEEP (74/75, Tc 6.2 s)"
     --verdict "qwen4-35b-a3b-iq4xs-nothink=FAIL 70/75 · Tc tie (−4.8%)"
-    --verdict "qwen4-35b-a3b-iq4xs=FAIL 67/75 (70 re-graded) · Tc ×4.0")
+    --verdict "qwen4-35b-a3b-iq4xs=FAIL 72/75 (re-scored) · Tc ×4.0")
   RPT="$SP/report"
   AW_ARGS=(); [ "${#AWR[@]}" -gt 0 ] && AW_ARGS=(--agentworld "${AWR[@]}")
   run uv run python -u scripts/run_benchmarks.py --coding "${CODING[@]}" "${AW_ARGS[@]}" \
