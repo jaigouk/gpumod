@@ -1,0 +1,135 @@
+<reasoning_content>
+The user wants me to fix a race condition in a job queue implementation. Let me analyze the race conditions:
+
+1. `add_job` writes to `self.jobs` without a lock
+2. `process_job` reads from `self.jobs`, processes, writes to `self.results`, deletes from `self.jobs` - all without locks
+3. `get_result` reads from `self.results` without a lock
+
+Race conditions:
+- Multiple threads calling `process_job` with the same job_id: both check `if job_id not in self.jobs`, both pass, both process, both write results, both delete (second `del` raises KeyError).
+- `get_result` may read partially updated dict.
+- `add_job` concurrent with `process_job`.
+
+Fix: use a `threading.Lock()` (or RLock) to protect shared state.
+
+Considerations: The processor function call should NOT be inside the lock, otherwise all jobs serialize (processor may be slow) — but then the check-and-delete needs to be atomic. A common pattern:
+
+```python
+import threading
+
+class JobQueue:
+    def __init__(self):
+        self.jobs = {}
+        self.results = {}
+        self.lock = threading.Lock()
+
+    def add_job(self, job_id, data):
+        with self.lock:
+            self.jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        with self.lock:
+            if job_id not in self.jobs:
+                return False
+            data = self.jobs.pop(job_id)  # claim the job atomically
+
+        result = processor(data)
+
+        with self.lock:
+            self.results[job_id] = result
+        return True
+
+    def get_result(self, job_id):
+        with self.lock:
+            return self.results.get(job_id)
+```
+
+This is better: atomically claim job by popping under lock, then process outside lock to avoid blocking, then write result. However, there's a subtle issue: if process_job is called and processor raises an exception, the job is lost (popped but not in results). Could handle exception by re-adding or marking. But keep it simple, though maybe add exception handling to put job back? The task says fix race condition using proper locking. Keep it simple but correct.
+
+Alternative simpler approach: hold lock for entire process_job. That serializes processing — bad for concurrency. Better to pop under lock then process outside lock.
+
+Also could use `threading.Condition` for waiting on results, but not needed.
+
+One nuance: claiming via pop means if processor raises, job is gone. Could restore:
+
+```python
+        data = ...
+        with self.lock:
+            data = self.jobs.pop(job_id, None)
+        if data is None:
+            return False
+        try:
+            result = processor(data)
+        except Exception:
+            with self.lock:
+                self.jobs[job_id] = data  # release job back
+            raise
+        with self.lock:
+            self.results[job_id] = result
+```
+
+Hmm, but restoring could allow another thread to pick it up — that's fine and arguably correct behavior. But it adds complexity; maybe include it as a robust touch. Actually there's a subtle bug: after the exception, another thread may have added a job with same id... unlikely. Keep simple or include exception handling? I'll include it lightly or mention it.
+
+Also note: popping before processing means get_result won't show result until processing completes — fine.
+
+Also mention get_result returns None if not done — that's existing semantics.
+
+Let me write the final code with a lock, atomic pop, process outside lock, write result under lock, and get_result under lock. Add brief explanation of what races existed and fix. Provide concise summary.
+
+Should also mention that LLM might just answer with code. Format: brief explanation + code block. Keep medium length.
+</reasoning_content>
+
+<content>
+The original code has several races: `process_job` checks-then-acts on `self.jobs` (two threads can both claim the same job), writes to `self.results` and deletes from `self.jobs` unprotected, and `add_job`/`get_result` also access shared state without synchronization.
+
+The fix uses a lock to make job-claiming atomic, but deliberately **processes outside the lock** so jobs can run concurrently. The job is atomically popped (claimed) under the lock, the processor runs unlocked, and the result is written under the lock:
+
+```python
+import threading
+
+class JobQueue:
+    def __init__(self):
+        self.jobs = {}
+        self.results = {}
+        self.lock = threading.Lock()
+
+    def add_job(self, job_id, data):
+        with self.lock:
+            self.jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        # Atomically check and claim the job
+        with self.lock:
+            data = self.jobs.pop(job_id, None)
+        if data is None:
+            return False
+
+        # Process outside the lock so jobs run concurrently
+        try:
+            result = processor(data)
+        except Exception:
+            # Re-queue so the job isn't lost
+            with self.lock:
+                self.jobs[job_id] = data
+            raise
+
+        with self.lock:
+            self.results[job_id] = result
+        return True
+
+    def get_result(self, job_id):
+        with self.lock:
+            return self.results.get(job_id)
+```
+
+Key changes:
+
+- **Atomic claim via `pop`**: `pop(job_id, None)` inside one lock acquisition eliminates the check-then-act race and the double-`del` `KeyError`. Two threads can no longer both process the same job.
+- **No lock held during processing**: holding the lock around `processor(data)` would serialize all jobs; popping first lets threads work in parallel while still guaranteeing exactly one claimant.
+- **Locked result write and read**: `self.results` is only mutated/read under the lock, so `get_result` never sees a torn or partially-updated state.
+- **Exception handling**: if `processor` raises, the job is restored to `jobs` so it can be retried rather than silently dropped.
+
+One design note: a job may be claimed but not yet have a result (`get_result` returns `None`) during processing — same semantics as the original, just race-free. If you need blocking waits on results, add a `threading.Condition` signaled in `process_job` and waited on in `get_result`.
+</content>

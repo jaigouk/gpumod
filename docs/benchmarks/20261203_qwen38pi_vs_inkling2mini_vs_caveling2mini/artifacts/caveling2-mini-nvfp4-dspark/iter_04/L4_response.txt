@@ -1,0 +1,120 @@
+<reasoning_content>
+The user wants me to fix a concurrency bug in a job queue. Let me analyze the race condition:
+
+1. `add_job` - writes to `self.jobs` without lock - race
+2. `process_job` - reads `jobs`, processes (slow), writes `results`, deletes from `jobs` - multiple threads could process the same job concurrently, "not in jobs" check then get - race
+3. `get_result` - reads results without lock
+
+Proper fix: use a `threading.Lock()` (or `RLock`). Important consideration: don't hold the lock while calling `processor(data)` because the processor may be slow and may call back into the queue (or if it's long-running, holding the lock serializes all work unnecessarily). But we need atomic check-and-claim: check job exists and remove/claim it under lock, then process outside the lock, then write result under lock.
+
+One subtlety: if job is deleted from jobs before processing, then another thread calling process_job on the same id returns False, good. But if we delete from jobs before processing and the processor raises an exception, the job is lost. We could restore it on failure. Also, could add duplicate-protection / claiming.
+
+Let me write the fixed implementation:
+
+```python
+import threading
+
+class JobQueue:
+    def __init__(self):
+        self.jobs = {}
+        self.results = {}
+        self._lock = threading.Lock()
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self.jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        with self._lock:
+            if job_id not in self.jobs:
+                return False
+            data = self.jobs.pop(job_id)  # claim atomically
+
+        try:
+            result = processor(data)
+        except Exception:
+            # Restore job so it can be retried
+            with self._lock:
+                self.jobs[job_id] = data
+            raise
+
+        with self._lock:
+            self.results[job_id] = result
+        return True
+
+    def get_result(self, job_id):
+        with self._lock:
+            return self.results.get(job_id)
+```
+
+Wait, should we re-raise? Maybe better to return False on exception or propagate. The original code doesn't handle exceptions. Keep it simple but mention the decision. Actually, restoring the job on exception re-allows retry — that's a reasonable design, but I should be careful: the exception in process_job propagates, which might not be desired. Keep it simple: claim under lock, process outside lock, write result under lock. On exception, re-add job and re-raise (or swallow?). I'll keep the retry-restore and re-raise, explaining.
+
+Alternative simpler approach: hold the lock for the whole duration of process_job. But that serializes processing, defeating the purpose of parallel workers. The claim-then-process pattern is correct and better.
+
+Also consider: get_result could return a sentinel to distinguish missing from a result that is None. Not required; keep as-is.
+
+Also add a threading.Lock; alternatively use RLock if processor calls back into queue (e.g., chains jobs). Mention that a plain Lock is used deliberately outside processing so callbacks don't deadlock... but if processor calls back into get_result, a plain lock would deadlock. Hmm. If processor calls get_result while lock held → deadlock with plain lock if held during processing. Since we don't hold during processing, get_result is fine. If processor calls add_job, that's fine too since we released. Good — claiming pattern avoids deadlock.
+
+I could also mention using Condition for waiting on results, but keep scope.
+
+Format: code block with complete implementation, brief explanation of what was wrong and the fix. Keep concise.
+</reasoning_content>
+
+<content>
+## The bug
+
+The check-then-act sequence in `process_job` (`if job_id not in self.jobs` → read → process → write → delete) is non-atomic. Two threads can both see the same job, both process it, and both write results, leaving inconsistent state (e.g., one thread deleting a job the other just re-added, or duplicate processing). The same applies to the unprotected reads/writes in the other methods.
+
+## Fix
+
+Use a lock to make the *claim* atomic, but release it **before** running `processor` — otherwise every job would be serialized.
+
+```python
+import threading
+
+class JobQueue:
+    def __init__(self):
+        self.jobs = {}
+        self.results = {}
+        self._lock = threading.Lock()
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self.jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        # Atomically claim the job: check + remove under the lock
+        with self._lock:
+            if job_id not in self.jobs:
+                return False
+            data = self.jobs.pop(job_id)
+
+        # Process WITHOUT holding the lock so jobs run in parallel
+        try:
+            result = processor(data)
+        except Exception:
+            # Return the job to the queue so it can be retried
+            with self._lock:
+                self.jobs[job_id] = data
+            raise
+
+        with self._lock:
+            self.results[job_id] = result
+        return True
+
+    def get_result(self, job_id):
+        with self._lock:
+            return self.results.get(job_id)
+```
+
+## Key changes
+
+1. **Atomic claim**: `process_job` pops the job under the lock. Exactly one thread can claim a given job — the double-processing race is gone.
+2. **Lock not held during processing**: `processor(data)` runs outside the lock, so multiple jobs execute concurrently (holding the lock would serialize the whole queue).
+3. **Locked writes/reads**: `add_job`, `get_result`, and `results[job_id] = result` are all protected.
+4. **Failure safety**: if the processor raises, the job is put back in `jobs` so it isn't silently lost (and the exception propagates to the caller). If you'd rather move failed jobs aside or discard them, swap the restore block for that policy.
+
+One note: only the *claim* needs the lock — not the processing. If you ever need processors to wait for results (e.g., chained jobs), use a `threading.Condition`; a bare lock would risk deadlock there.
+</content>
