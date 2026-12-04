@@ -257,6 +257,7 @@ include the drafter.
 | No `--spec-type draft-mtp` (including `draft-dspark` and other spec types) | 0 |
 | `draft-mtp` and `model_path` contains `MTP` (MTP checkpoint, e.g. Qwen3.6-27B-MTP) | 0 |
 | `draft-mtp` and a separate draft file via `--spec-draft-model` (llama.cpp v1.1.0 name) or its aliases `-md` / `--model-draft`, including the `--flag=path` form | 0 |
+| `draft-mtp` with an embedded MTP head, no draft file, and `unit_vars.mtp_vram_included: true` | 0 |
 | `draft-mtp` with an embedded MTP head and no draft file | 1500 MB |
 
 So when you add a preset with `-md` / `--model-draft`, budget the drafter, its
@@ -267,6 +268,23 @@ work. If `extra_args` cannot be shell-parsed (for example, unbalanced
 quotes), the check stays conservative: it falls back to a raw
 `--spec-type draft-mtp` text match and does not recognize a draft file, so
 the overhead is charged.
+
+**`unit_vars.mtp_vram_included: true`** (gpumod-q545.1) is the opt-out for a
+model whose MTP head is embedded in the GGUF (no separate draft file, no `MTP`
+in the path). It declares that `vram_mb` is a measured peak that already
+includes the MTP head and its KV cache, so the 1500 MB overhead is not added
+again. Only set it after a measured peak, and cite the measurement date in the
+`vram_mb` comment. On an estimated `vram_mb` it under-budgets the start. The
+value must be a YAML boolean `true`; strings (`"true"`, `"yes"`) and integers
+(`1`) are ignored and the overhead stays charged. The key has no effect
+without `--spec-type draft-mtp`.
+
+```yaml
+vram_mb: 22800  # measured peak 2026-MM-DD incl. embedded MTP head + KV
+unit_vars:
+  extra_args: --spec-type draft-mtp --spec-draft-n-max 2
+  mtp_vram_included: true
+```
 
 The logic lives in
 [`src/gpumod/preflight/vram_check.py`](https://github.com/jaigouk/gpumod/blob/main/src/gpumod/preflight/vram_check.py)
