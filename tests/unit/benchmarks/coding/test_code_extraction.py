@@ -134,3 +134,30 @@ class TestExtractCodeUnwrapsArtifactResponse:
 
         response = "```python\nclass Foo:\n    pass\n```"
         assert extract_code(response) == "class Foo:\n    pass"
+
+
+class TestSplitArtifactResponse:
+    """gpumod-hs69.34: invert the runner's artifact wrapper into (reasoning, content)."""
+
+    def test_split_artifact_response_wrapped(self) -> None:
+        from gpumod.benchmarks.coding.code_extraction import split_artifact_response
+
+        reasoning = "think\n```python\ndraft = 0\n```"
+        content = "def f():\n    return 1"
+        wrapped = (
+            f"<reasoning_content>\n{reasoning}\n</reasoning_content>\n\n"
+            f"<content>\n{content}\n</content>"
+        )
+        assert split_artifact_response(wrapped) == (reasoning, content)
+
+    def test_split_artifact_response_unwrapped(self) -> None:
+        from gpumod.benchmarks.coding.code_extraction import split_artifact_response
+
+        text = "```python\nx = 1\n```"
+        assert split_artifact_response(text) == ("", text)
+
+    def test_split_artifact_response_missing_content_close(self) -> None:
+        from gpumod.benchmarks.coding.code_extraction import split_artifact_response
+
+        wrapped = "<reasoning_content>\nr\n</reasoning_content>\n\n<content>\nx = 1"
+        assert split_artifact_response(wrapped) == ("r", "x = 1")
