@@ -5,11 +5,14 @@ The coding runner keeps every raw level response in
 ``artifacts/<model>/iter_NN/L<n>_response.txt``. This tool re-grades them with
 the fixed extraction path of gpumod-hs69.33 (model normalizer, default
 ``CodeAnswerNormalizer`` -> ``extract_code`` -> ``PytestValidator``), without
-the GPU, and rewrites ONLY existing files:
+the GPU, and rewrites ONLY existing files. ``--ticket`` (required) names the
+ticket whose grader change this rescore applies; it is recorded in the
+``rescore`` block:
 
 - ``result_<model>.json``: level validation + points, iteration totals,
   ``summary.scores`` / ``stats`` / ``confidence_interval``, plus a top-level
-  ``rescore`` provenance block. tps, vram and perf fields stay untouched.
+  ``rescore`` provenance block (``tool``, ``ticket``, ``rescored_at``, ...).
+  tps, vram and perf fields stay untouched.
 - ``artifacts/<model>/iter_NN/summary.json``
 - ``artifacts/<model>/iter_NN/L<n>_code.py``
 
@@ -20,7 +23,8 @@ re-validated and keep 0 points.
 
 Usage::
 
-    uv run python scripts/rescore_coding_artifacts.py <bench-dir> [--model ID ...] [--dry-run]
+    uv run python scripts/rescore_coding_artifacts.py <bench-dir> --ticket gpumod-<id>
+        [--model ID ...] [--dry-run]
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import re
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -46,7 +51,7 @@ if TYPE_CHECKING:
     from gpumod.benchmarks.normalizers import ResponseNormalizer
 
 TOOL_NAME = "rescore_coding_artifacts.py"
-TICKET = "gpumod-hs69.33"
+_TICKET_RE = re.compile(r"^gpumod-[a-z0-9]+(\.[0-9]+)*$")
 _ERROR_PREFIX = "ERROR:"
 
 
@@ -117,7 +122,7 @@ def _write_json(path: Path, data: Any) -> None:
 
 
 def rescore_result_file(
-    path: Path, *, validator: Validator, dry_run: bool = False
+    path: Path, *, validator: Validator, ticket: str, dry_run: bool = False
 ) -> RescoreOutcome | None:
     """Re-score one ``result_<model>.json``; ``None`` when skipped."""
     data = json.loads(path.read_text())
@@ -165,7 +170,7 @@ def rescore_result_file(
     recompute_summary(new["summary"], new_scores)
     new["rescore"] = {
         "tool": TOOL_NAME,
-        "ticket": TICKET,
+        "ticket": ticket,
         "rescored_at": datetime.now(UTC).isoformat(),
         "previous_scores": old_scores,
         "flips": {"fail_to_pass": fail_to_pass, "pass_to_fail": pass_to_fail},
@@ -185,6 +190,7 @@ def rescore_bench_dir(
     bench_dir: Path,
     *,
     validator: Validator,
+    ticket: str,
     models: Sequence[str] | None = None,
     dry_run: bool = False,
 ) -> list[RescoreOutcome]:
@@ -192,7 +198,7 @@ def rescore_bench_dir(
     for path in sorted(bench_dir.glob("result_*.json")):
         if models is not None and path.name.removeprefix("result_")[:-5] not in models:
             continue
-        outcome = rescore_result_file(path, validator=validator, dry_run=dry_run)
+        outcome = rescore_result_file(path, validator=validator, ticket=ticket, dry_run=dry_run)
         if outcome is not None:
             outcomes.append(outcome)
     return outcomes
@@ -202,16 +208,33 @@ def _mean(scores: Sequence[int]) -> float:
     return sum(scores) / len(scores) if scores else 0.0
 
 
+def _ticket_id(value: str) -> str:
+    if not _TICKET_RE.fullmatch(value):
+        msg = f"invalid ticket id {value!r}; expected e.g. gpumod-a7v7 or gpumod-hs69.33"
+        raise argparse.ArgumentTypeError(msg)
+    return value
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else "")
     parser.add_argument("bench_dir", type=Path)
+    parser.add_argument(
+        "--ticket",
+        required=True,
+        type=_ticket_id,
+        help="ticket whose grader change this rescore applies (recorded in the rescore block)",
+    )
     parser.add_argument("--model", action="append", dest="models", metavar="ID")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
     try:
         outcomes = rescore_bench_dir(
-            args.bench_dir, validator=PytestValidator(), models=args.models, dry_run=args.dry_run
+            args.bench_dir,
+            validator=PytestValidator(),
+            ticket=args.ticket,
+            models=args.models,
+            dry_run=args.dry_run,
         )
     except RescoreError as e:
         print(f"error: {e}", file=sys.stderr)

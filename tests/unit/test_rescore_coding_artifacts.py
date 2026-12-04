@@ -158,7 +158,7 @@ def tree(tmp_path: Path) -> Path:
 
 
 def test_rescore_flips_unfenced_python_level_to_pass(tree: Path) -> None:
-    rescore.rescore_bench_dir(tree, validator=_ParsesValidator())
+    rescore.rescore_bench_dir(tree, ticket="gpumod-test", validator=_ParsesValidator())
 
     l1 = _result(tree)["iterations"][0]["levels"][0]
     assert l1["validation"]["passed"] is True
@@ -170,7 +170,7 @@ def test_rescore_keeps_errored_level_at_zero(tree: Path) -> None:
     before = _result(tree)["iterations"][0]["levels"][1]
     validator = _ParsesValidator()
 
-    rescore.rescore_bench_dir(tree, validator=validator)
+    rescore.rescore_bench_dir(tree, ticket="gpumod-test", validator=validator)
 
     l2 = _result(tree)["iterations"][0]["levels"][1]
     assert l2 == before
@@ -182,7 +182,7 @@ def test_rescore_keeps_errored_level_at_zero(tree: Path) -> None:
 def test_rescore_recomputes_iteration_and_summary_stats_only(tree: Path) -> None:
     before = _result(tree)
 
-    rescore.rescore_bench_dir(tree, validator=_ParsesValidator())
+    rescore.rescore_bench_dir(tree, ticket="gpumod-test", validator=_ParsesValidator())
 
     after = _result(tree)
     it = after["iterations"][0]
@@ -207,7 +207,7 @@ def test_rescore_recomputes_iteration_and_summary_stats_only(tree: Path) -> None
 def test_rescore_writes_code_file_and_summary_json(tree: Path) -> None:
     validator = _ParsesValidator()
 
-    rescore.rescore_bench_dir(tree, validator=validator)
+    rescore.rescore_bench_dir(tree, ticket="gpumod-test", validator=validator)
 
     iter_dir = tree / "artifacts" / _MODEL_ID / "iter_01"
     assert (iter_dir / "L1_code.py").read_text() == _UNFENCED == validator.seen[0]
@@ -221,11 +221,10 @@ def test_rescore_writes_code_file_and_summary_json(tree: Path) -> None:
 
 
 def test_rescore_records_previous_scores_and_flips(tree: Path) -> None:
-    outcomes = rescore.rescore_bench_dir(tree, validator=_ParsesValidator())
+    outcomes = rescore.rescore_bench_dir(tree, ticket="gpumod-test", validator=_ParsesValidator())
 
     block = _result(tree)["rescore"]
     assert block["tool"] == "rescore_coding_artifacts.py"
-    assert block["ticket"] == "gpumod-hs69.33"
     assert block["rescored_at"]
     assert block["previous_scores"] == [20]
     assert block["flips"] == {"fail_to_pass": 1, "pass_to_fail": 0}
@@ -234,10 +233,41 @@ def test_rescore_records_previous_scores_and_flips(tree: Path) -> None:
     assert outcomes[0].pass_to_fail == 0
 
 
+def test_rescore_records_given_ticket(tree: Path) -> None:
+    rescore.rescore_bench_dir(tree, validator=_ParsesValidator(), ticket="gpumod-a7v7")
+
+    assert _result(tree)["rescore"]["ticket"] == "gpumod-a7v7"
+
+
+def test_main_requires_ticket(tree: Path) -> None:
+    before = _snapshot(tree)
+
+    with pytest.raises(SystemExit):
+        rescore.main([str(tree)])
+    assert _snapshot(tree) == before
+
+
+def test_main_rejects_malformed_ticket(tree: Path) -> None:
+    before = _snapshot(tree)
+
+    with pytest.raises(SystemExit):
+        rescore.main([str(tree), "--ticket", "hs69"])
+    assert _snapshot(tree) == before
+
+
+def test_main_writes_ticket(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rescore, "PytestValidator", _ParsesValidator)
+
+    assert rescore.main([str(tree), "--ticket", "gpumod-x1.2"]) == 0
+    assert _result(tree)["rescore"]["ticket"] == "gpumod-x1.2"
+
+
 def test_dry_run_writes_nothing(tree: Path) -> None:
     before = _snapshot(tree)
 
-    outcomes = rescore.rescore_bench_dir(tree, validator=_ParsesValidator(), dry_run=True)
+    outcomes = rescore.rescore_bench_dir(
+        tree, ticket="gpumod-test", validator=_ParsesValidator(), dry_run=True
+    )
 
     assert _snapshot(tree) == before
     assert outcomes[0].old_scores == [20]
@@ -248,7 +278,7 @@ def test_skips_agentworld_results(tree: Path) -> None:
     aw = tree / f"result_agentworld_{_MODEL_ID}.json"
     before = aw.read_bytes()
 
-    outcomes = rescore.rescore_bench_dir(tree, validator=_ParsesValidator())
+    outcomes = rescore.rescore_bench_dir(tree, ticket="gpumod-test", validator=_ParsesValidator())
 
     assert aw.read_bytes() == before
     assert [o.model_id for o in outcomes] == [_MODEL_ID]
@@ -257,7 +287,7 @@ def test_skips_agentworld_results(tree: Path) -> None:
 def test_rescore_creates_no_new_files(tree: Path) -> None:
     before = set(_snapshot(tree))
 
-    rescore.rescore_bench_dir(tree, validator=_ParsesValidator())
+    rescore.rescore_bench_dir(tree, ticket="gpumod-test", validator=_ParsesValidator())
 
     assert set(_snapshot(tree)) == before
     assert (tree / "smoke" / "rung.jsonl").read_text() == '{"x": 1}\n'
@@ -267,7 +297,7 @@ def test_model_filter_limits_rescore(tree: Path) -> None:
     before = _snapshot(tree)
 
     outcomes = rescore.rescore_bench_dir(
-        tree, validator=_ParsesValidator(), models=["some-other-model"]
+        tree, ticket="gpumod-test", validator=_ParsesValidator(), models=["some-other-model"]
     )
 
     assert outcomes == []
@@ -275,10 +305,10 @@ def test_model_filter_limits_rescore(tree: Path) -> None:
 
 
 def test_already_rescored_result_is_skipped(tree: Path) -> None:
-    rescore.rescore_bench_dir(tree, validator=_ParsesValidator())
+    rescore.rescore_bench_dir(tree, ticket="gpumod-test", validator=_ParsesValidator())
     after_first = _snapshot(tree)
 
-    outcomes = rescore.rescore_bench_dir(tree, validator=_ParsesValidator())
+    outcomes = rescore.rescore_bench_dir(tree, ticket="gpumod-test", validator=_ParsesValidator())
 
     assert outcomes == []
     assert _snapshot(tree) == after_first
@@ -289,5 +319,5 @@ def test_missing_response_file_raises_clear_error(tree: Path) -> None:
     before = _snapshot(tree)
 
     with pytest.raises(rescore.RescoreError, match=r"L1_response\.txt"):
-        rescore.rescore_bench_dir(tree, validator=_ParsesValidator())
+        rescore.rescore_bench_dir(tree, ticket="gpumod-test", validator=_ParsesValidator())
     assert _snapshot(tree) == before  # nothing half-written
