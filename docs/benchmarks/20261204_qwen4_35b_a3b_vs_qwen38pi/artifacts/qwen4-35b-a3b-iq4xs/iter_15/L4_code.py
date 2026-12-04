@@ -1,0 +1,3 @@
+if job_id not in self.jobs:      # check
+    ...
+    del self.jobs[job_id]        # act

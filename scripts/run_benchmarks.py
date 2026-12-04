@@ -63,9 +63,30 @@ def _gguf_gb(filename) -> float | None:
     return None
 
 
-def _sampler_name(sampler) -> str:
+def _registry_sampler_name(model_id: str | None) -> str | None:
+    """Name a registered model's sampler by its constant (identity), not its values.
+
+    gpumod-q545.4: QWEN4_THINKING and VIBETHINKER_CODING share every value, so only
+    the registry entry can say which one a model uses.
+    """
+    from gpumod.benchmarks.coding.sampler_config import _CONFIGS
+    from gpumod.benchmarks.model_registry import REGISTRY
+
+    spec = REGISTRY.get(model_id or "")
+    if spec is None:
+        return None
+    for name, cfg in _CONFIGS.items():
+        if cfg is spec.sampler:
+            return name.upper()
+    return None
+
+
+def _sampler_name(sampler, model_id: str | None = None) -> str:
     if not isinstance(sampler, dict):
         return "—"
+    registered = _registry_sampler_name(model_id)
+    if registered:
+        return registered
     tk, t = sampler.get("top_k"), sampler.get("temperature")
     rp = sampler.get("repetition_penalty") or 1.0
     if tk == 64 and t == 1.0:
@@ -200,7 +221,7 @@ def load_coding(path: Path) -> tuple[str, dict, dict, float | None]:
         "repo": model.get("repo"),
         "architecture": model.get("architecture"),
         "quant": model.get("quant"),
-        "sampler": _sampler_name(model.get("sampler")),
+        "sampler": _sampler_name(model.get("sampler"), key),
         "port": model.get("port"),
     }
     return key, coding, meta, _gguf_gb(model.get("file"))

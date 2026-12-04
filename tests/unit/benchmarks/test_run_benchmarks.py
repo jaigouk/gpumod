@@ -9,9 +9,10 @@ but the last when repeated), ``_coverage_caveats``, and ``_attach_verdicts``.
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
     import pytest
@@ -61,6 +62,48 @@ class TestSamplerName:
 
     def test_non_dict_is_dash(self) -> None:
         assert rb._sampler_name(None) == "—"
+
+    # gpumod-q545.4: QWEN4_THINKING has the same values as VIBETHINKER_CODING, so a
+    # value-based label is ambiguous. A registered model id names its sampler by the
+    # registry constant (identity), not by matching values.
+    _QWEN4_VALUES: ClassVar[dict[str, float]] = {
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+        "repetition_penalty": 1.0,
+    }
+
+    def test_registry_model_named_by_its_sampler_constant(self) -> None:
+        label = rb._sampler_name(self._QWEN4_VALUES, model_id="qwen4-35b-a3b-iq4xs")
+        assert label == "QWEN4_THINKING"
+
+    def test_registry_non_thinking_model_named(self) -> None:
+        sampler = {"temperature": 0.7, "top_k": 20}
+        label = rb._sampler_name(sampler, model_id="qwen38-27b-pi-q4xl-mtp-nb")
+        assert label == "NON_THINKING"
+
+    def test_unknown_model_id_falls_back_to_values(self) -> None:
+        label = rb._sampler_name(self._QWEN4_VALUES, model_id="not-in-registry")
+        assert label == "VIBETHINKER_CODING"
+
+    def test_non_dict_is_dash_even_for_registry_model(self) -> None:
+        assert rb._sampler_name(None, model_id="qwen4-35b-a3b-iq4xs") == "—"
+
+    def test_load_coding_meta_uses_registry_sampler_name(self, tmp_path: Path) -> None:
+        path = tmp_path / "result_qwen4-35b-a3b-iq4xs.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "model": {"id": "qwen4-35b-a3b-iq4xs", "sampler": self._QWEN4_VALUES},
+                    "iterations": [],
+                    "summary": {},
+                }
+            )
+        )
+        _key, _coding, meta, _gguf = rb.load_coding(path)
+        assert meta["sampler"] == "QWEN4_THINKING"
 
 
 class TestCoverageCaveats:
