@@ -8,6 +8,7 @@
 #
 # USAGE (inside `tmux new -s bench`; monitor from a SEPARATE `tmux new -s monitor`):
 #   DRY_RUN=1 bash docs/benchmarks/20261203_qwen38pi_vs_inkling2mini_vs_caveling2mini/run_bench.sh
+#   REPORT_ONLY=1 bash docs/benchmarks/20261203_qwen38pi_vs_inkling2mini_vs_caveling2mini/run_bench.sh
 #   ACK_ROUTER_OFF=1 bash docs/benchmarks/20261203_qwen38pi_vs_inkling2mini_vs_caveling2mini/run_bench.sh \
 #       2>&1 | tee -a docs/benchmarks/20261203_qwen38pi_vs_inkling2mini_vs_caveling2mini/run.log
 #
@@ -20,6 +21,10 @@
 #   DRY_RUN=1          print every side-effecting command; start NO GPU process and touch NO
 #                      systemd state. Read-only probes (nvidia-smi query, is-active, MemAvailable)
 #                      still run so the dry run shows the real host state.
+#   REPORT_ONLY=1      regenerate REPORT.md + charts/ from the committed result JSONs ONLY
+#                      (gpumod-hs69.35). Skips the ACK, judge, block, blank, integrity, arm and
+#                      restore sections: no GPU, no systemd, no isolation.log/vram_peak.tsv writes.
+#                      Combine with DRY_RUN=1 to print just the report commands.
 #   INCLUDE_NVFP4=0    skip the optional inkling2-mini-nvfp4-dspark control arm (default 1).
 #   WATCH_INTERVAL=30  watchdog period in seconds.
 #   HEALTH_TRIES=120   /health polls x 5 s per start (default 10 min).
@@ -47,6 +52,7 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 export PYTHONUNBUFFERED=1
 
 DRY_RUN="${DRY_RUN:-0}"
+REPORT_ONLY="${REPORT_ONLY:-0}"
 INCLUDE_NVFP4="${INCLUDE_NVFP4:-1}"
 WATCH_INTERVAL="${WATCH_INTERVAL:-30}"
 HEALTH_TRIES="${HEALTH_TRIES:-120}"
@@ -72,7 +78,7 @@ ARMS=(
 )
 [ "$INCLUDE_NVFP4" = "1" ] && ARMS+=("inkling2-mini-nvfp4-dspark 7124")   # optional control, last
 
-if [ "$DRY_RUN" = "1" ]; then ISO="$SP/isolation.log"; else mkdir -p "$OUT"; ISO="$OUT/isolation.log"; fi
+if [ "$DRY_RUN" = "1" ] || [ "$REPORT_ONLY" = "1" ]; then ISO="$SP/isolation.log"; else mkdir -p "$OUT"; ISO="$OUT/isolation.log"; fi
 
 # ---------------------------------------------------------------------------------- helpers
 ts()  { date -Iseconds; }
@@ -204,8 +210,47 @@ trap cleanup EXIT
 # shellcheck disable=SC2064  # $sig is meant to expand now, once per signal
 for sig in INT TERM HUP; do trap "iso 'SIGNAL $sig'; exit 1" "$sig"; done
 
+# ------------------------------------------------------------------------- report (function)
+write_report() {  # unified report from the result JSONs in $OUT -> $OUT/REPORT.md + charts/
+  echo "### unified report $(ts)"
+  local arm k CODING=() AWR=() RPT AW_ARGS
+  for arm in "${ARMS[@]}"; do
+    k="${arm%% *}"
+    { [ -f "$OUT/result_$k.json" ] || [ "$DRY_RUN" = "1" ]; } && CODING+=("$OUT/result_$k.json")
+    { [ -f "$OUT/result_agentworld_$k.json" ] || [ "$DRY_RUN" = "1" ]; } && AWR+=("$OUT/result_agentworld_$k.json")
+  done
+  if [ "${#CODING[@]}" -eq 0 ]; then echo "!! no result files — report skipped"; return 0; fi
+  local caveats=(
+    --caveat "qwen38-27b-pi-q4xl-mtp runs with thinking OFF: a separate class, compared on time-to-finished-answer, not ranked against the thinking arms."
+    --caveat "Prefill is not head-to-head: the Inkling family runs a smaller -ub than the Qwen arms (compute-buffer limit, hs69.8/hs69.30)."
+    --caveat "Context and KV cache type differ per arm (adopted by gpumod-hs69.30); see README.md for the per-arm table."
+    --caveat "Inkling-family reasoning_effort = template default 0.9 (high). AgentWorld --gen-temp 0.6 for every arm (not Inkling's recommended 1.0)."
+    --caveat "AgentWorld --gen-max-tokens 32768 (gpumod-8d9n): NOT comparable with older bench dirs run at 2048. reasoning_tokens on llama-server is a re-tokenization of reasoning_content (approximate)."
+  )
+  # gpumod-hs69.35: the committed coding results were re-scored in place (hs69.34). This caveat
+  # is only true for a regeneration from those files, not for a fresh run.
+  if [ "$REPORT_ONLY" = "1" ]; then
+    caveats+=(--caveat "Coding scores re-scored from saved responses after the gpumod-hs69.33 extraction fix (gpumod-hs69.34); generations unchanged. The 95% CI is mean ± t·s/√n over the 15 iteration scores and is not clipped at the 100-point maximum, so an upper bound can exceed 100 (e.g. 101.9).")
+  fi
+  RPT="$SP/report"
+  AW_ARGS=(); [ "${#AWR[@]}" -gt 0 ] && AW_ARGS=(--agentworld "${AWR[@]}")
+  run uv run python -u scripts/run_benchmarks.py --coding "${CODING[@]}" "${AW_ARGS[@]}" \
+    --output-dir "$RPT" \
+    --title "Qwen3.8-pi vs Inkling-2-Mini vs Caveling-2-Mini vs qwen36-27b-mtp-q4 — coding (L1-L5) + AgentWorldBench (RTX 4090 eGPU, Gen1)" \
+    "${caveats[@]}"
+  run cp "$RPT/README.md" "$OUT/REPORT.md"
+  run rm -rf "$OUT/charts"
+  run cp -r "$RPT/charts" "$OUT/charts"
+}
+
 # ---------------------------------------------------------------------------- preconditions
-echo "### hs69.5 bench $(ts)  DRY_RUN=$DRY_RUN  arms=${#ARMS[@]}  OUT=$OUT"
+echo "### hs69.5 bench $(ts)  DRY_RUN=$DRY_RUN  REPORT_ONLY=$REPORT_ONLY  arms=${#ARMS[@]}  OUT=$OUT"
+if [ "$REPORT_ONLY" = "1" ]; then   # gpumod-hs69.35: report block only, nothing else
+  write_report
+  echo "### DONE (report only) $(ts)"; ls "$OUT"/REPORT.md "$OUT"/charts/*.png 2>/dev/null || true
+  rm -rf "$SP"   # scratch report dir + scratch isolation log; nothing else lives there
+  exit 0
+fi
 iso "RUN_BEGIN dry_run=$DRY_RUN arms=$(printf '%s,' "${ARMS[@]%% *}")"
 
 if [ "${ACK_ROUTER_OFF:-0}" != "1" ]; then
@@ -319,30 +364,7 @@ for arm in "${ARMS[@]}"; do
 done
 
 # ------------------------------------------------------------------------------------ report
-echo "### unified report $(ts)"
-CODING=(); AWR=()
-for arm in "${ARMS[@]}"; do
-  k="${arm%% *}"
-  { [ -f "$OUT/result_$k.json" ] || [ "$DRY_RUN" = "1" ]; } && CODING+=("$OUT/result_$k.json")
-  { [ -f "$OUT/result_agentworld_$k.json" ] || [ "$DRY_RUN" = "1" ]; } && AWR+=("$OUT/result_agentworld_$k.json")
-done
-if [ "${#CODING[@]}" -gt 0 ]; then
-  RPT="$SP/report"
-  AW_ARGS=(); [ "${#AWR[@]}" -gt 0 ] && AW_ARGS=(--agentworld "${AWR[@]}")
-  run uv run python -u scripts/run_benchmarks.py --coding "${CODING[@]}" "${AW_ARGS[@]}" \
-    --output-dir "$RPT" \
-    --title "Qwen3.8-pi vs Inkling-2-Mini vs Caveling-2-Mini vs qwen36-27b-mtp-q4 — coding (L1-L5) + AgentWorldBench (RTX 4090 eGPU, Gen1)" \
-    --caveat "qwen38-27b-pi-q4xl-mtp runs with thinking OFF: a separate class, compared on time-to-finished-answer, not ranked against the thinking arms." \
-    --caveat "Prefill is not head-to-head: the Inkling family runs a smaller -ub than the Qwen arms (compute-buffer limit, hs69.8/hs69.30)." \
-    --caveat "Context and KV cache type differ per arm (adopted by gpumod-hs69.30); see README.md for the per-arm table." \
-    --caveat "Inkling-family reasoning_effort = template default 0.9 (high). AgentWorld --gen-temp 0.6 for every arm (not Inkling's recommended 1.0)." \
-    --caveat "AgentWorld --gen-max-tokens 32768 (gpumod-8d9n): NOT comparable with older bench dirs run at 2048. reasoning_tokens on llama-server is a re-tokenization of reasoning_content (approximate)."
-  run cp "$RPT/README.md" "$OUT/REPORT.md"
-  run rm -rf "$OUT/charts"
-  run cp -r "$RPT/charts" "$OUT/charts"
-else
-  echo "!! no result files — report skipped"
-fi
+write_report
 
 # ----------------------------------------------------------------------------------- restore
 echo "### restore prod $(ts)"
