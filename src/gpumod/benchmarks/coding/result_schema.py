@@ -62,6 +62,9 @@ class LevelArtifact:
       (vLLM); on llama-server it is APPROXIMATE, obtained by re-tokenizing
       the returned ``reasoning_content`` text via ``/tokenize`` (template
       and special tokens may differ from what was actually generated).
+
+    ``code`` is the exact string the validator scored (gpumod-hs69.33). The
+    runner writes it to ``L<n>_code.py``; it is not part of the level JSON.
     """
 
     level: int
@@ -81,6 +84,7 @@ class LevelArtifact:
     draft_n: int | None = None
     draft_n_accepted: int | None = None
     reasoning_tokens: int | None = None
+    code: str = ""
 
 
 def serialize_level(lv: LevelArtifact) -> dict[str, Any]:

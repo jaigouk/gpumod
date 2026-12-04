@@ -150,6 +150,37 @@ class TestCodeAnswerNormalizer:
         result = CodeAnswerNormalizer().extract_answer(content, "ignored reasoning")
         assert result == "```python\nreal = 1\n```"
 
+    # --- gpumod-hs69.33: unfenced final code in content wins ---------------
+
+    def test_unfenced_python_content_wins_over_prose_reasoning(self) -> None:
+        content = "def f():\n    return 1"
+        result = CodeAnswerNormalizer().extract_answer(content, "think about it")
+        assert result == content
+
+    def test_unfenced_python_content_wins_over_draft_fence_in_reasoning(self) -> None:
+        # Inkling-family: reasoning holds a draft fence, content the final
+        # unfenced code. The draft must not be graded.
+        content = "def f():\n    return 1"
+        reasoning = "```python\ndraft = 0\n```"
+        result = CodeAnswerNormalizer().extract_answer(content, reasoning)
+        assert result == content
+
+    def test_unfenced_prose_content_keeps_reasoning_fallback(self) -> None:
+        content = "I could not finish the code."
+        reasoning = "```python\nx = 1\n```"
+        result = CodeAnswerNormalizer().extract_answer(content, reasoning)
+        assert result == reasoning + "\n\n" + content
+
+    def test_empty_content_falls_back_to_reasoning(self) -> None:
+        reasoning = "```python\nx = 1\n```"
+        result = CodeAnswerNormalizer().extract_answer("", reasoning)
+        assert result == reasoning + "\n\n"
+
+    def test_think_stripped_unfenced_python_content_wins(self) -> None:
+        content = "<think>```python\nd = 0\n```</think>def f():\n    return 2"
+        result = CodeAnswerNormalizer().extract_answer(content, "some reasoning")
+        assert result == "def f():\n    return 2"
+
 
 class TestTextAnswerNormalizer:
     """Strip <think>; fall back to reasoning only when stripped content empty."""
