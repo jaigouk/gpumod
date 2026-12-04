@@ -29,10 +29,10 @@ They live in the presets, and `run_bench.sh` passes no ctx or KV flags. Arms can
 | qwen36-27b-mtp-q4-b96k | 196608 | q4_0 / q4_0 (MTP KV q8_0) | 512 (default) | MTP n2 | no (229376: 66 MiB free) | 980 | 71.8 / 34.7 |
 | qwen38-27b-pi-q4xl-mtp | 163840 | q4_0 / q4_0 (MTP KV q8_0) | 512 (default) | MTP n2 | no (196608: 184 MiB free) | 1060 | 62.1 / 33.5 |
 | inkling2-mini-q4xl-dspark | 262144 | q4_0 / q4_0 (drafter f16) | 32 | dspark n2 | **yes** | 1482 | 75.0 / 29.4 |
-| caveling2-mini-nvfp4-dspark | 98304 (kept hs69.8) | q8_0 / q8_0 (drafter f16) | 128 | dspark n5 | fits, but decode 75.8 at 256K = 83% of 91.2 ✗ | — | 91.2 at 98K / — |
-| inkling2-mini-nvfp4-dspark | 98304 (kept hs69.8, matched with Caveling) | q8_0 / q8_0 (drafter f16) | 128 | dspark n2 | fits, only 1 of 3 needles run | — | 75.9 at 98K / — |
+| caveling2-mini-nvfp4-dspark | 98304 (kept hs69.8) | q8_0 / q8_0 (drafter f16) | 128 | dspark n5 | fits, but decode at 256K is 75.8 at n5 (83% of 91.2) and 58.2 at n2 (64%, hs69.32) ✗ | — | 91.2 at 98K / — |
+| inkling2-mini-nvfp4-dspark | 98304 (kept hs69.8, matched with Caveling) | q8_0 / q8_0 (drafter f16) | 128 | dspark n2 | fits, only 1 of 3 needles run (hs69.32 skipped the rest: Caveling failed, the pair stays matched) | — | 75.9 at 98K / — |
 
-Source: the hs69.30 write-up, [smoke/hs69_9b_256k.md](smoke/hs69_9b_256k.md). Decode t/s is
+Source: the hs69.30 write-up and its hs69.32 addendum, [smoke/hs69_9b_256k.md](smoke/hs69_9b_256k.md). Decode t/s is
 measured at the adopted config unless marked; the drafter KV is f16 unless `-ctkd/-ctvd` is set.
 The q8_0 98K baseline is in [smoke/hs69_8_smoke.md](smoke/hs69_8_smoke.md).
 
