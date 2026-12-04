@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import ast
 import textwrap
+import warnings
 
 _REASONING_OPEN = "<reasoning_content>"
 _CONTENT_OPEN = "<content>"
@@ -72,13 +73,33 @@ def split_artifact_response(text: str) -> tuple[str, str]:
     return reasoning, content
 
 
+def _parses(code: str) -> bool:
+    """Return whether ``code`` is ``ast.parse``-able, never raising.
+
+    Parser-limit errors on pathological model output (``RecursionError``,
+    ``MemoryError`` from the parser stack) count as "does not parse", and
+    ``SyntaxWarning`` (e.g. invalid escapes) is silenced so grading does not
+    write to stderr (gpumod-haez).
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        try:
+            ast.parse(code)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            return False
+    return True
+
+
 def _longest_parsing_fence(text: str) -> str | None:
     """Return the longest ``ast.parse``-able ```python block, or ``None``.
 
     Only applies when ``text`` has more than one ```python fence. Each block
-    is dedented and stripped before parsing; ties keep the earliest block.
-    Returns ``None`` for zero or one fence, or when no block parses, so the
-    caller falls back to the first-fence rule unchanged (gpumod-a7v7).
+    is dedented and stripped before parsing; empty blocks are skipped, and a
+    block that hits a parser limit (``RecursionError``/``MemoryError``) counts
+    as not parsing (see ``_parses``). Ties keep the earliest block. Returns
+    ``None`` for zero or one fence, or when no non-empty block parses, so the
+    caller falls back to the first-fence rule unchanged (gpumod-a7v7,
+    gpumod-haez).
     """
     parts = text.split("```python")
     if len(parts) <= 2:
@@ -86,9 +107,7 @@ def _longest_parsing_fence(text: str) -> str | None:
     best: str | None = None
     for part in parts[1:]:
         code = textwrap.dedent(part.split("```")[0]).strip()
-        try:
-            ast.parse(code)
-        except (SyntaxError, ValueError):
+        if not code or not _parses(code):
             continue
         if best is None or len(code) > len(best):
             best = code

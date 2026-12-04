@@ -238,3 +238,40 @@ class TestExtractCodeLongestParsingFence:
         assert extract_code(response) == (
             "class JobQueue:\n    def pop(self):\n        return self.jobs.pop(0)"
         )
+
+    def test_recursion_error_block_is_skipped(self) -> None:
+        """gpumod-haez: a parser RecursionError must not crash extraction."""
+        from gpumod.benchmarks.coding.code_extraction import extract_code
+
+        deep = "x" + ".a" * 200000
+        response = f"```python\nx = 1\n```\n```python\n{deep}\n```\n"
+        assert extract_code(response) == "x = 1"
+
+    def test_memory_error_block_is_skipped(self) -> None:
+        """gpumod-haez: a parser-stack MemoryError must not crash extraction."""
+        from gpumod.benchmarks.coding.code_extraction import extract_code
+
+        deep = "-" * 200000 + "1"
+        response = f"```python\nx = 1\n```\n```python\n{deep}\n```\n"
+        assert extract_code(response) == "x = 1"
+
+    def test_syntax_warning_not_emitted(self) -> None:
+        """gpumod-haez: invalid escapes in a fence must not warn during grading."""
+        import warnings
+
+        from gpumod.benchmarks.coding.code_extraction import extract_code
+
+        response = '```python\ns = "\\d+"\nprint(s)\n```\n```python\nx = 1\n```\n'
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = extract_code(response)
+        assert result == 's = "\\d+"\nprint(s)'
+        assert not [w for w in caught if issubclass(w.category, SyntaxWarning)]
+
+    def test_empty_fence_not_chosen(self) -> None:
+        """gpumod-haez: an empty fence parses but must not win over the
+        first-fence fallback (keeps the broken block's diagnostic text)."""
+        from gpumod.benchmarks.coding.code_extraction import extract_code
+
+        response = "```python\ndef broken(:\n```\ntext\n```python\n\n```\n"
+        assert extract_code(response) == "def broken(:"
