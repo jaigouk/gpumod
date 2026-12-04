@@ -181,6 +181,42 @@ class TestCodeAnswerNormalizer:
         result = CodeAnswerNormalizer().extract_answer(content, "some reasoning")
         assert result == "def f():\n    return 2"
 
+    # --- gpumod-hs69.38: trivially-parsing content is not final code -------
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "Done",  # bare Name
+            "x",
+            "print",
+            "# todo",  # comment-only -> empty module body
+            "# a\n# b",
+            "42",  # bare Constant
+            "None",
+            '"""just a docstring"""',
+            "Done\nx",  # several bare expressions
+        ],
+    )
+    def test_trivial_content_does_not_beat_reasoning_fence(self, content: str) -> None:
+        reasoning = "```python\nreal = 1\n```"
+        result = CodeAnswerNormalizer().extract_answer(content, reasoning)
+        assert result == reasoning + "\n\n" + content
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "x = 1",
+            "import os",
+            "main()",  # a call is real code
+            '"""doc"""\ndef f():\n    return 1',
+            "# header\ndef f():\n    return 1",
+        ],
+    )
+    def test_nontrivial_unfenced_content_still_wins(self, content: str) -> None:
+        reasoning = "```python\ndraft = 0\n```"
+        result = CodeAnswerNormalizer().extract_answer(content, reasoning)
+        assert result == content
+
 
 class TestTextAnswerNormalizer:
     """Strip <think>; fall back to reasoning only when stripped content empty."""

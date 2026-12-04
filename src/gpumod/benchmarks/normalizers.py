@@ -60,17 +60,25 @@ def _strip_think_blocks(text: str) -> str:
     return "".join(out).strip()
 
 
+def _is_trivial_statement(stmt: ast.stmt) -> bool:
+    """A bare Name or Constant expression (``Done``, ``x``, ``42``, a docstring)."""
+    return isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Name | ast.Constant)
+
+
 def _is_python_source(text: str) -> bool:
-    """Return True when ``text`` parses as Python (gpumod-hs69.33).
+    """Return True when ``text`` parses as non-trivial Python (gpumod-hs69.33).
 
     Pure syntax check via ``ast.parse``; nothing is executed. ``SyntaxError``
     (prose) and ``ValueError`` (e.g. null bytes) mean "not Python source".
+    gpumod-hs69.38: text that parses but holds no real statement (comment-only,
+    or only bare Name/Constant expressions such as ``Done`` or ``# todo``) is
+    not treated as final code, so it cannot beat a fence in the reasoning.
     """
     try:
-        ast.parse(text)
+        tree = ast.parse(text)
     except (SyntaxError, ValueError):
         return False
-    return True
+    return any(not _is_trivial_statement(stmt) for stmt in tree.body)
 
 
 class ResponseNormalizer(Protocol):
@@ -93,7 +101,8 @@ class CodeAnswerNormalizer:
 
     1. stripped content has a code fence -> the content;
     2. stripped content is non-empty, unfenced, and parses as Python
-       (``_is_python_source``) -> the content. Inkling-family models write
+       (``_is_python_source``: at least one statement that is not a bare
+       Name/Constant) -> the content. Inkling-family models write
        their final code unfenced (gpumod-hs69.33); a draft fence in the
        reasoning must not win over it;
     3. otherwise (empty, or unparseable prose) -> ``reasoning_content`` +
