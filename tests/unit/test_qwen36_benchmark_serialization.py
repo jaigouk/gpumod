@@ -8,6 +8,7 @@ client and the pytest validator are replaced with in-memory fakes.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import json
 import sys
@@ -66,6 +67,7 @@ class _FakeClient:
         reasoning: str = "",
         tokenize_count: int | None = None,
         generate_error: Exception | None = None,
+        response: str = "```python\npass\n```",
     ) -> None:
         self.last_timing = last_timing
         self.last_usage = last_usage
@@ -74,11 +76,12 @@ class _FakeClient:
         self.last_reasoning_content = reasoning
         self.count_tokens = AsyncMock(return_value=tokenize_count)
         self._generate_error = generate_error
+        self._response = response
 
     async def generate(self, prompt: str, **kwargs: Any) -> str:
         if self._generate_error is not None:
             raise self._generate_error
-        return "```python\npass\n```"
+        return self._response
 
     async def close(self) -> None:
         return None
@@ -89,6 +92,17 @@ class _FakeValidator:
         return ValidationResult(
             passed=False, pass_rate=0.0, tests_passed=0, tests_total=1, error="fake"
         )
+
+
+class _RecordingValidator(_FakeValidator):
+    """Records every code string handed to validate()."""
+
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    def validate(self, code: str, test_code: str) -> ValidationResult:
+        self.seen.append(code)
+        return super().validate(code, test_code)
 
 
 _TIMING: dict[str, Any] = {
@@ -314,6 +328,88 @@ def test_new_result_json_loads_through_load_coding(tmp_path: Path) -> None:
 
     assert key == run.model.id
     assert coding["per_level"] == {"L1": 1}
+
+
+# ---------------------------------------------------------------------------
+# gpumod-hs69.33: one extraction path -- L*_code.py is what the validator saw
+# ---------------------------------------------------------------------------
+
+_UNFENCED_CODE = "def fizzbuzz(n):\n    return str(n)"
+
+
+@pytest.mark.asyncio
+async def test_saved_code_file_equals_validated_code(tmp_path: Path) -> None:
+    client = _FakeClient(
+        last_timing=_TIMING,
+        reasoning="draft first:\n```python\ndraft = 0\n```",
+        tokenize_count=3,
+        response=_UNFENCED_CODE,
+    )
+    validator = _RecordingValidator()
+    model = next(iter(runner.REGISTRY.values()))
+    bench = runner.ArchitectureBenchmark(model=model, iterations=1, output_dir=tmp_path)
+    bench.client = client
+    bench.validator = validator
+
+    iteration = await bench._run_iteration(1)
+    run = runner.BenchmarkRun(
+        model=model,
+        config={},
+        iterations=[iteration],
+        summary={},
+        started_at="s",
+        completed_at="c",
+    )
+    bench._save_artifacts(run)
+
+    iter_dir = tmp_path / "artifacts" / model.id / "iter_01"
+    assert validator.seen
+    for lv, validated in zip(iteration.levels, validator.seen, strict=True):
+        saved = (iter_dir / f"L{lv.level}_code.py").read_text()
+        assert saved == validated == _UNFENCED_CODE
+
+
+@pytest.mark.asyncio
+async def test_saved_code_file_equals_validated_reasoning_fence(tmp_path: Path) -> None:
+    # Prose content + fenced code in reasoning: the validator scores the
+    # reasoning fence. A re-extraction from the wrapped artifact response
+    # would unwrap to <content> ("I could not finish.") and save prose, so
+    # this case pins the single extraction path.
+    client = _FakeClient(
+        last_timing=_TIMING,
+        reasoning="plan:\n```python\nanswer = 42\n```",
+        tokenize_count=3,
+        response="I could not finish.",
+    )
+    validator = _RecordingValidator()
+    model = next(iter(runner.REGISTRY.values()))
+    bench = runner.ArchitectureBenchmark(model=model, iterations=1, output_dir=tmp_path)
+    bench.client = client
+    bench.validator = validator
+
+    iteration = await bench._run_iteration(1)
+    run = runner.BenchmarkRun(
+        model=model,
+        config={},
+        iterations=[iteration],
+        summary={},
+        started_at="s",
+        completed_at="c",
+    )
+    bench._save_artifacts(run)
+
+    iter_dir = tmp_path / "artifacts" / model.id / "iter_01"
+    assert validator.seen
+    for lv, validated in zip(iteration.levels, validator.seen, strict=True):
+        saved = (iter_dir / f"L{lv.level}_code.py").read_text()
+        assert saved == validated == "answer = 42"
+
+
+def test_level_artifact_code_not_serialized(tmp_path: Path) -> None:
+    run = _run_with_one_level(tmp_path)
+    lv = dataclasses.replace(run.iterations[0].levels[0], code="x = 1")
+
+    assert "code" not in serialize_level(lv)
 
 
 def test_runner_no_longer_parses_usage_itself() -> None:

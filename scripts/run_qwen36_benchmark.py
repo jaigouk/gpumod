@@ -43,7 +43,7 @@ from gpumod.benchmarks.coding.result_schema import (
 )
 from gpumod.benchmarks.coding.scoring import calculate_confidence_interval, calculate_stats
 from gpumod.benchmarks.model_registry import REGISTRY, ModelSpec
-from gpumod.benchmarks.normalizers import CodeAnswerNormalizer, _strip_think_blocks
+from gpumod.benchmarks.normalizers import CodeAnswerNormalizer
 
 DEFAULT_OUTPUT_DIR = Path("docs/benchmarks/20260423_qwen36_gemma4_comparison")
 
@@ -234,18 +234,17 @@ class ArchitectureBenchmark:
             # `reasoning_content` holds the chain-of-thought, which often
             # contains DRAFT code the model later refined or rejected.
             # Picking from reasoning first means we grab a draft and miss
-            # the polished final code. Only fall back to reasoning when
-            # content has no code fence at all (model burned its budget
-            # thinking without reaching final code).
+            # the polished final code.
             # gpumod-hs69.3: an errored call has no reasoning of its own; never
             # carry a previous level's reasoning into this artifact.
             reasoning = "" if errored else self.client.last_reasoning_content
             # gpumod-nor9: extraction goes through the model's ResponseNormalizer
             # (default CodeAnswerNormalizer when the spec leaves it None). The
             # normalizer strips closed <think> blocks first so the fence search
-            # sees only the post-</think> final answer (gpumod-msy8); it falls
-            # back to reasoning_content only when content has no fence. Raw
-            # `response` is kept for the artifact below.
+            # sees only the post-</think> final answer (gpumod-msy8). Content
+            # wins when it is fenced or parses as unfenced Python
+            # (gpumod-hs69.33); only empty or prose-only content falls back to
+            # reasoning_content. Raw `response` is kept for the artifact below.
             normalizer = self.model.normalizer or CodeAnswerNormalizer()
             extract_source = normalizer.extract_answer(response, reasoning)
             # Artifact preserves the RAW response (incl. any <think> trace) plus
@@ -302,6 +301,9 @@ class ArchitectureBenchmark:
                 duration_seconds=duration,
                 timestamp=timestamp,
                 **perf,
+                # gpumod-hs69.33: the exact string the validator scored;
+                # _save_artifacts writes it verbatim (one extraction path).
+                code=code,
             )
             level_artifacts.append(artifact)
 
@@ -361,15 +363,12 @@ class ArchitectureBenchmark:
                 with open(response_path, "w") as f:
                     f.write(level.response)
 
-                # gpumod-msy8: strip closed <think> blocks before extracting so
-                # the saved L*_code.py matches what the validator actually scored
-                # (the validation path strips think; see _strip_think_blocks).
-                # The full raw response — including any <think> trace — is still
-                # preserved verbatim in L*_response.txt above.
-                code = extract_code(_strip_think_blocks(level.response))
+                # gpumod-hs69.33: write the code the validator actually scored
+                # (captured in _run_iteration); no re-extraction here. The full
+                # raw response is preserved verbatim in L*_response.txt above.
                 code_path = iter_dir / f"L{level.level}_code.py"
                 with open(code_path, "w") as f:
-                    f.write(code)
+                    f.write(level.code)
 
             summary_path = iter_dir / "summary.json"
             with open(summary_path, "w") as f:

@@ -16,6 +16,7 @@ normalizer (or ``None`` for the suite default).
 
 from __future__ import annotations
 
+import ast
 from typing import Protocol
 
 # gpumod-msy8: VibeThinker-3B (and other Qwen2-template reasoning models) emit
@@ -59,6 +60,19 @@ def _strip_think_blocks(text: str) -> str:
     return "".join(out).strip()
 
 
+def _is_python_source(text: str) -> bool:
+    """Return True when ``text`` parses as Python (gpumod-hs69.33).
+
+    Pure syntax check via ``ast.parse``; nothing is executed. ``SyntaxError``
+    (prose) and ``ValueError`` (e.g. null bytes) mean "not Python source".
+    """
+    try:
+        ast.parse(text)
+    except (SyntaxError, ValueError):
+        return False
+    return True
+
+
 class ResponseNormalizer(Protocol):
     """Adapter that distills a raw model response into a single answer string."""
 
@@ -71,18 +85,27 @@ class ResponseNormalizer(Protocol):
 
 
 class CodeAnswerNormalizer:
-    """Coding-suite normalizer (run_qwen36_benchmark.py:471-477, verbatim).
+    """Coding-suite normalizer.
 
-    Prefer the model's final ``content`` (the polished answer). Strip closed
-    ``<think>`` blocks first so a draft fence inside the reasoning trace is not
-    mistaken for the final fenced code. Only fall back to ``reasoning_content``
-    when the stripped content has no code fence at all (the model burned its
-    budget thinking without reaching final code).
+    Prefer the model's final ``content`` (the polished answer). Closed
+    ``<think>`` blocks are stripped first so a draft fence inside the reasoning
+    trace is not mistaken for the final code. Then:
+
+    1. stripped content has a code fence -> the content;
+    2. stripped content is non-empty, unfenced, and parses as Python
+       (``_is_python_source``) -> the content. Inkling-family models write
+       their final code unfenced (gpumod-hs69.33); a draft fence in the
+       reasoning must not win over it;
+    3. otherwise (empty, or unparseable prose) -> ``reasoning_content`` +
+       ``"\n\n"`` + content when reasoning is present, else the content
+       (the model burned its budget thinking without reaching final code).
     """
 
     def extract_answer(self, content: str, reasoning_content: str | None) -> str:
         content_final = _strip_think_blocks(content)
         if "```" in content_final:
+            return content_final
+        if content_final and _is_python_source(content_final):
             return content_final
         if reasoning_content:  # "" or None -> absent
             return reasoning_content + "\n\n" + content_final
