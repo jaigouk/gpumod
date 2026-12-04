@@ -9,8 +9,8 @@ description: How mode switching works under the hood — lifecycle ordering, VRA
 the database and the real world disagree.*
 
 A **mode** is a named bundle of services defined in a YAML file under
-`modes/` (e.g. `hermes-agent.yaml` lists `gemma4-26b-a4b-q4-multi` +
-`vllm-embedding-code`). Switching modes is the primary day-to-day operation:
+`modes/` (e.g. `code.yaml` lists `qwen38-27b-pi-q4xl-mtp` plus two iGPU
+sidecars, `gguf-embedding-code-igpu` and `bge-reranker-v2-m3`). Switching modes is the primary day-to-day operation:
 gpumod computes the difference between what's running and what the target
 mode needs, then stops, starts, or wakes services accordingly.
 
@@ -37,14 +37,16 @@ Expected output (abbreviated):
 ┃ ID           ┃ Name              ┃ Description              ┃ Total VRAM (MB) ┃
 ┡━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━┩
 │ blank        │ Blank Mode        │ Empty mode (benchmarks)  │               0 │
-│ hermes-agent │ Hermes Agent Mode │ Gemma 4 26B-A4B multi…   │           22500 │
+│ hermes-agent │ Hermes Agent Mode │ Gemma 4 26B-A4B (QAT…    │           22000 │
 │ rag          │ RAG Mode          │ RAG mode with dual emb…  │            7500 │
 │ ...          │                   │                          │                 │
 └──────────────┴───────────────────┴──────────────────────────┴─────────────────┘
 ```
 
-The VRAM column is the **sum of member services' `vram_mb`** — gpumod uses
-it to refuse switches that can't fit. See
+The VRAM column is the **sum of member services' `vram_mb`**, iGPU
+sidecars included. The switch's fit check counts only services on the
+discrete GPU (iGPU/Vulkan sidecars use system RAM) and refuses a switch
+that can't fit. See
 [Pick a mode](../getting-started/pick-a-mode.md) for choosing one.
 
 ### 2. Simulate before switching
@@ -195,8 +197,8 @@ the same switch twice converges instead of lying.
 
 - [Pick a mode](../getting-started/pick-a-mode.md) — decision guide for the
   bundled modes
-- [Multi-agent with cont-batching](multi-agent.md) — what runs inside the
-  `hermes-agent` mode
+- [Multi-agent with cont-batching](multi-agent.md) — serving 2–3
+  concurrent agents from the multi-slot preset
 - [MCP Workflows](mcp-workflows.md) — daily mode switching from an AI
   assistant
 - [Architecture](../architecture/index.md) — ServiceManager, partition

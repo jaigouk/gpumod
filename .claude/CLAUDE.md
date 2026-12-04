@@ -153,7 +153,7 @@ The dominant failure mode on shared GPU hosts is `cudaHostAlloc` hanging the NVI
 The defense stack, in priority order:
 
 1. **`GGML_CUDA_NO_PINNED=1` is default for all llamacpp services** (gpumod-56md, 2026-05-26). The Jinja template at `src/gpumod/templates/systemd/llamacpp.service.j2` sets it unconditionally; `cudaMallocHost` is bypassed; the freeze class is eliminated. Measured cost: 0.28% TPS regression. Do NOT remove this line without compelling evidence.
-2. **Preflight RAMCheck** (`src/gpumod/preflight/ram_check.py`, gpumod-lgt): refuses service starts when MemAvailable is below `model_size × 1.1 + 1024 MB`. Empirically calibrated; do not relax without a fresh GGML_CUDA_NO_PINNED benchmark on the new floor.
+2. **Preflight RAMCheck** (`src/gpumod/preflight/ram_check.py`, gpumod-lgt): refuses service starts when MemAvailable is below `model_size × factor + 1024 MB` (factor 0.9 CUDA / 1.0 `backend: vulkan`, per-preset override `unit_vars.mmap_overhead_factor`; split GGUFs sum all shards). Empirically calibrated; do not relax without a fresh GGML_CUDA_NO_PINNED benchmark on the new floor.
 3. **`vm.min_free_kbytes=1 GiB`** (gpumod-ej0): installer at `scripts/install-gpumod-sysctl.sh`. Doctor check: `gpumod doctor sysctl`.
 4. **Cgroup memory protection for code-server** (gpumod-1lpe): installer at `scripts/oom-protection/install.sh`. Doctor check: `gpumod doctor oom-protection`. Keeps the operator's lifeline alive during expected pressure events (15 GiB MemAvailable range); does NOT help in the unrecoverable 12 GiB driver-hang case.
 

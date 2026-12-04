@@ -8,8 +8,8 @@ description: Wire Hermes, Claude Code, aider, and Continue.dev to a gpumod-manag
 *Learn how to point any OpenAI-compatible client at a gpumod-managed LLM
 service — and how to avoid the empty-response trap with reasoning models.*
 
-All examples target the `hermes-agent` mode endpoint at
-`http://localhost:7109/v1` (Gemma 4 26B-A4B multi-slot — see
+All examples target the multi-slot `gemma4-26b-a4b-q4-multi` service at
+`http://localhost:7109/v1` (Gemma 4 26B-A4B — see
 [Multi-agent with cont-batching](multi-agent.md)). Any llama.cpp or vLLM
 service managed by gpumod exposes the same API shape on its own port —
 check `gpumod service status <id>` for the port.
@@ -18,7 +18,8 @@ check `gpumod service status <id>` for the port.
 
 - A running LLM service —
   [Run your first service](../getting-started/first-service.md), then
-  `gpumod mode switch hermes-agent` (or any chat-capable mode)
+  `gpumod service start gemma4-26b-a4b-q4-multi` (or any chat-capable
+  service, using its own port)
 - Health returns 200: `curl -s http://localhost:7109/health`
 
 ## The endpoint shape

@@ -65,7 +65,7 @@ for the full data):
 
 - gpumod set up and a service started before —
   [Run your first service](../getting-started/first-service.md)
-- ~22 GB of free VRAM (the multi preset + its embedding co-tenant)
+- ~20 GB of free VRAM on a 24 GB card (the multi preset alone)
 - One-time host setup for slot persistence:
 
 ```bash
@@ -76,13 +76,14 @@ mkdir -p ~/.cache/llama-slots
 
 ## Steps
 
-### 1. Switch to the multi-agent mode
+### 1. Start the multi-slot service
 
-The `hermes-agent` mode bundles `gemma4-26b-a4b-q4-multi` with a small
-embedding service:
+No bundled mode includes `gemma4-26b-a4b-q4-multi` any more (`hermes-agent`
+and `code` are both single-slot now), so clear the GPU and start it directly:
 
 ```bash
-gpumod mode switch hermes-agent
+gpumod mode switch blank
+gpumod service start gemma4-26b-a4b-q4-multi
 ```
 
 Verify:
@@ -95,7 +96,7 @@ Expected output:
 
 ```
 GPU: NVIDIA GeForce RTX 4090  VRAM: 24564 MB
-Mode: hermes-agent
+Mode: blank
 ```
 
 ### 2. Confirm the slots exist

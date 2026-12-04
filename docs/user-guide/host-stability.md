@@ -48,7 +48,11 @@ host and accept the freeze risk.
 ### 2. Preflight RAM check (runs before every service start)
 
 The systemd unit's `ExecStartPre` runs gpumod's preflight, which refuses to
-start a service when `MemAvailable` is below `model_size × 1.1 + 1024 MB`.
+start a service when `MemAvailable` is below `model_size × factor + 1024 MB`.
+The factor is 0.9 for CUDA services (safe because `GGML_CUDA_NO_PINNED=1`
+is set) and 1.0 for Vulkan/iGPU services, whose GTT comes out of the same
+RAM. A preset can override it with `unit_vars.mmap_overhead_factor`. A split GGUF is sized as the sum of all
+its shards.
 This threshold is empirically calibrated: in testing, loads at 18 GiB
 available succeeded, while 12 GiB reproduced the hard-reboot freeze. See
 [Configuration](../getting-started/configuration.md) for tuning knobs.

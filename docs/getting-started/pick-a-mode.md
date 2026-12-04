@@ -23,15 +23,18 @@ pick one — or decide to build your own.
 Start with your **primary task**:
 
 - **Coding agent(s)** (Claude Code, aider, Hermes driving tools)
-    - Need 2–3 *concurrent* agents → **`hermes-agent`** or **`code`** —
-      both run Gemma 4 26B-A4B multi-slot (N=3 × 128K ctx, text-only) plus a
-      code-embedding service. See
+    - One coding agent on a 24 GB card → **`code`** — Qwen3.8-27B with the
+      pi LoRA, MTP, single slot, 160K ctx, thinking off (~23.4 GB on the
+      GPU), plus embedding and reranker sidecars on the iGPU. Needs a 24 GB
+      card; on a smaller one, pick a mode from the table below that fits.
+    - Need 2–3 *concurrent* agents → no bundled mode any more; start the
+      multi-slot `gemma4-26b-a4b-q4-multi` service directly. See
       [Multi-agent with cont-batching](../user-guide/multi-agent.md).
     - Need 5 cheap parallel sessions, smaller model → **`multi-agent-gpt-oss`**
       (GPT-OSS 20B, 14 GB).
-- **Research / long-form reasoning** → **`hermes-agent`** (3 symmetric
-  agents on cont-batching is the highest-aggregate-throughput configuration
-  measured) or **`nemotron`** for a single reasoning model.
+- **Research / long-form reasoning** → **`hermes-agent`** (Gemma 4
+  26B-A4B QAT + MTP, single slot, multimodal, 256K ctx) or **`nemotron`**
+  for a single reasoning model.
 - **RAG / semantic search only** (no local chat LLM) → **`rag`** — two
   embedding models, 7.5 GB total, leaves the rest of the GPU free.
 - **Voice** (ASR + TTS + chat) → **`speak`**.
@@ -57,7 +60,8 @@ sizes. ✓ = fits with headroom, ⚠ = fits but tight, ✗ = does not fit.
 | `multi-agent-qwen3-coder` | 20,000 MB | ✗ | ✗ | ✓ |
 | `speak` | 22,000 MB | ✗ | ✗ | ⚠ |
 | `multi-agent-qwen3-next` | 22,000 MB | ✗ | ✗ | ⚠ |
-| `code` / `hermes-agent` | 22,500 MB | ✗ | ✗ | ⚠ |
+| `hermes-agent` | 22,000 MB | ✗ | ✗ | ⚠ |
+| `code` | 23,400 MB (+2,100 MB iGPU) | ✗ | ✗ | ⚠ |
 | `nemotron` | 22,500 MB | ✗ | ✗ | ⚠ |
 | `hacker` | 22,500 MB | ✗ | ✗ | ⚠ |
 
@@ -85,7 +89,7 @@ Three places to look, in increasing detail:
 2. The mode YAML in
    [`modes/`](https://github.com/jaigouk/gpumod/tree/main/modes) — the
    service ID list, often with extensive design-rationale comments
-   (e.g. `hermes-agent.yaml` documents the whole slots-vs-agents model).
+   (e.g. `code.yaml` records why it trades multi-slot for the pi model).
 3. The service preset in
    [`presets/`](https://github.com/jaigouk/gpumod/tree/main/presets) — the
    exact model file, quantization, context size, and launch flags.
