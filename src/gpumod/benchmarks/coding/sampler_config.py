@@ -150,6 +150,18 @@ INKLING_CODING = SamplerConfig(
     repetition_penalty=1.0,
 )
 
+# Qwen4-35B-A3B thinking recipe (gpumod-q545.3), https://unsloth.ai/docs/models/qwen4:
+# --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0, no penalties. The non-thinking
+# recipe (0.7 / 0.8 / 20 / 0.0, presence 1.5) is NON_THINKING unchanged.
+QWEN4_THINKING = SamplerConfig(
+    temperature=1.0,
+    top_p=0.95,
+    top_k=20,
+    min_p=0.0,
+    presence_penalty=0.0,
+    repetition_penalty=1.0,
+)
+
 # Registry of available configs
 _CONFIGS: dict[str, SamplerConfig] = {
     "thinking_coding": THINKING_CODING,
@@ -159,6 +171,7 @@ _CONFIGS: dict[str, SamplerConfig] = {
     "ornith_coding": ORNITH_CODING,
     "laguna_coding": LAGUNA_CODING,
     "inkling_coding": INKLING_CODING,
+    "qwen4_thinking": QWEN4_THINKING,
 }
 
 
