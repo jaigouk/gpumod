@@ -1,0 +1,146 @@
+<reasoning_content>
+The user wants me to fix a concurrency bug in a job queue implementation. Let me analyze the code:
+
+1. `jobs` and `results` dictionaries are accessed without synchronization
+2. In `process_job`:
+   - Check `if job_id not in self.jobs` - TOCTOU race
+   - Read `self.jobs[job_id]`
+   - Process (could be long)
+   - Write `self.results[job_id] = result` - multiple threads could process the same job concurrently
+   - `del self.jobs[job_id]` - could raise KeyError if another thread deleted it
+
+The fix: use a lock. Consider holding the lock during the check-and-delete, but the processor call might be long — should we hold the lock during processing? If we hold the lock during processing, concurrent processing of different jobs is serialized. A better design: atomically remove the job from `jobs` first (under lock), release lock, process, then store result under lock. That prevents two threads from processing the same job. But then `get_result` needs a lock too.
+
+Design:
+- `self.lock = threading.Lock()`
+- `add_job`: lock, set jobs, unlock
+- `process_job`: 
+  - with lock: if job_id not in jobs: return False; data = jobs.pop(job_id)
+  - result = processor(data) (outside lock)
+  - with lock: results[job_id] = result
+  - return True
+- `get_result`: with lock: return results.get(job_id)
+
+One subtlety: if processor raises an exception, the job is lost (popped but never re-added or result stored). Options: re-add on exception, or document. Could wrap in try/finally: on exception, re-insert job? But re-inserting could cause stale data. Better to propagate exception but handle cleanup: we can re-add the job to `jobs` in the except branch so it can be retried, or store error. Safest simple approach: pop under lock, process outside, on exception restore job? However, the caller may expect the exception to propagate. Let me write it with try/except that re-adds job and re-raises (or logs). Alternatively keep it simple per the task: add lock. The request says "Fix the race condition using proper locking mechanisms" — complete fixed implementation. I'll do a reasonably robust version.
+
+Also thread-safety of get_result: lock.
+
+Should I also think about `results` unbounded growth? Not needed.
+
+One more consideration: `add_job` after process started: with pop approach, a job could be added then immediately processed... fine.
+
+Let's write:
+
+```python
+import threading
+
+class JobQueue:
+    def __init__(self):
+        self.jobs = {}
+        self.results = {}
+        self._lock = threading.Lock()
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self.jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        with self._lock:
+            if job_id not in self.jobs:
+                return False
+            data = self.jobs.pop(job_id)
+
+        try:
+            result = processor(data)
+        except Exception:
+            # restore the job so it can be retried
+            with self._lock:
+                self.jobs[job_id] = data
+            raise
+
+        with self._lock:
+            self.results[job_id] = result
+        return True
+
+    def get_result(self, job_id):
+        with self._lock:
+            return self.results.get(job_id)
+```
+
+Hmm, is restoring job on exception a good idea? It changes semantics. Alternative: don't restore; job is considered failed. The original code deleted the job only after successful processing; if processor raised, the job would remain in self.jobs (since del never executed). To preserve original failure semantics, restoring is actually closer to original behavior (job still in queue). Good.
+
+But one concern: restoring in except could let another thread pick it up immediately — fine.
+
+Should processor be called outside the lock? Yes, to allow parallel processing of different jobs. That's the key improvement.
+
+Potential subtle issue: two threads call process_job(job_id) concurrently: first pops, second returns False. Good.
+
+`add_job` with existing job_id overwrites — original behavior; keep.
+
+Alternatively, we might add a sentinel for "completed" result so get_result distinguishes missing vs completed. Not required.
+
+Include brief explanation of the race and the fix. Keep concise. Use a code block. Format: short intro, code, brief bullet explanation of changes.
+</reasoning_content>
+
+<content>
+## The Bug
+
+There are three races in the original code:
+
+1. `if job_id not in self.jobs` followed by `self.jobs[job_id]` — a check-then-act race (TOCTOU).
+2. Two threads can both pass the check and both run `processor()` on the same job, causing duplicate work and double writes to `results`.
+3. `del self.jobs[job_id]` can raise `KeyError` if another thread already removed it.
+
+The fix is to guard all shared state with a lock. The key design point: **remove the job from the queue atomically under the lock, but run `processor` outside the lock** so different jobs can still be processed in parallel.
+
+```python
+import threading
+
+class JobQueue:
+    def __init__(self):
+        self.jobs = {}
+        self.results = {}
+        self._lock = threading.Lock()
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self.jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        # Atomically claim the job — only one thread can win this.
+        with self._lock:
+            if job_id not in self.jobs:
+                return False
+            data = self.jobs.pop(job_id)
+
+        # Process outside the lock so different jobs run in parallel.
+        try:
+            result = processor(data)
+        except Exception:
+            # Restore the job so it can be retried (matches original
+            # semantics where a failed job was never deleted).
+            with self._lock:
+                self.jobs[job_id] = data
+            raise
+
+        with self._lock:
+            self.results[job_id] = result
+        return True
+
+    def get_result(self, job_id):
+        with self._lock:
+            return self.results.get(job_id)
+```
+
+## What changed and why
+
+- **Single `threading.Lock`** protects both `jobs` and `results`. Since both are only ever read/mutated together, one lock keeps the protocol simple and avoids lock-ordering bugs.
+- **`pop()` inside the lock** makes claiming the job atomic — exactly one thread gets the data; all others return `False` immediately. No double processing, no `KeyError` on delete.
+- **Processor runs outside the lock** — holding a lock across arbitrary user code would serialize all job processing (and risk deadlock if `processor` touches the queue).
+- **Result store is locked** — `results[job_id] = result` is atomic relative to `get_result`.
+- **Failure path restores the job** (and re-raises), preserving the original behavior where a job that never completed remains in the queue.
+
+If your threads never raise in `processor` and you'd rather a failed job disappear, just drop the `try/except` — the job will stay removed on failure.
+</content>

@@ -1,0 +1,116 @@
+<reasoning_content>
+The user wants me to fix a concurrency bug in a job queue. Let me analyze the race condition:
+
+1. `add_job` mutates `self.jobs` without a lock
+2. `process_job` reads `self.jobs`, calls processor, writes `self.results`, deletes from `self.jobs` - all without a lock
+3. `get_result` reads `self.results` without a lock
+
+The obvious race conditions:
+- Multiple threads processing the same job could both pass the `job_id not in self.jobs` check, both process, both write result, both try `del self.jobs[job_id]` (one would raise KeyError).
+- `get_result` can see partially-updated state.
+- `add_job` can race with `process_job`.
+
+Fix: use a `threading.Lock()` (or RLock). Need to be careful about holding lock while calling processor - calling processor under lock serializes processing, which may be undesirable (processor could be long-running). But for correctness, we need atomic check-and-remove. Options:
+
+Approach A: Hold the lock only for check/remove/insert, not for the processor call.
+- Acquire lock, check jobs, pop the job (delete), release lock.
+- Validate job exists; if not return False.
+- Run processor outside lock.
+- Acquire lock, write results, release.
+
+This avoids holding the lock during user code and prevents double processing: since we pop the job atomically, only one thread can get it. If processor raises an exception, we've removed the job; we should decide semantics: re-add? If we write result in finally? Let's think.
+
+Better: atomically remove the job from `self.jobs` under lock. If missing return False. Then run processor. Then under lock set results. If processor raises, propagate; job is gone (or restore it?). For a job queue, typical semantics: don't leave zombie. Could re-add on exception. But keep simple and robust.
+
+Also `get_result`: acquire lock and return.
+
+Also consider `add_job`: lock.
+
+Potential race: two threads add same job_id - last wins, acceptable.
+
+Could also guard against results being written for a job no longer present? Fine.
+
+Let's write clean implementation with `threading.RLock`? Plain Lock is enough since we never re-enter. Use `with self._lock:`.
+
+Edge: In process_job, pop atomic:
+
+def process_job(self, job_id, processor):
+    with self._lock:
+        try:
+            data = self.jobs.pop(job_id)
+        except KeyError:
+            return False
+    try:
+        result = processor(data)
+    except Exception:
+        # restore? 
+        with self._lock:
+            self.jobs[job_id] = data
+        raise
+    with self._lock:
+        self.results[job_id] = result
+    return True
+
+Should we restore on exception? It might duplicate? Popping ensures single ownership; restoring re-adds for retry but a concurrent get_result sees nothing. Restoring is reasonable. Alternatively just let it fail and job is lost. Hmm. The original code had `del self.jobs[job_id]` at end; if processor raises, job remains (not deleted) and no result. To mimic, we could not delete until after processor completes: check under lock, read data, release, process, then lock and check again and delete. But then double-processing race reappears (two threads both read data, both process). Need atomic claim. Use pop as claim; on exception restore. That preserves at-most-once claim and retry ability. Good.
+
+But restoring could race with another thread that... only this thread had the job, so restore is safe. However, returning True/False: if processor raises, propagate exception. Document.
+
+Alternatively simpler: hold single lock across whole process_job; but that serializes processors, bad for parallel jobs. Use claim approach.
+
+Add `results` could accumulate; fine.
+
+Should `get_result` clear? No.
+
+Write complete fixed implementation only, with brief explanation. Done.
+</reasoning_content>
+
+<content>
+Here’s the fixed implementation, using a single lock to make the check/claim/update atomic. Important detail: the lock is held only for the dictionary operations — not while running `processor()` — so long jobs still run in parallel, while the job is claimed atomically and only one thread can process it.
+
+```python
+import threading
+
+class JobQueue:
+    def __init__(self):
+        self.jobs = {}
+        self.results = {}
+        self._lock = threading.Lock()
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self.jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        # Atomically claim the job: only one thread can remove it.
+        with self._lock:
+            try:
+                data = self.jobs.pop(job_id)
+            except KeyError:
+                return False
+
+        try:
+            result = processor(data)
+        except Exception:
+            # Put the job back so it can be retried, then propagate.
+            with self._lock:
+                self.jobs[job_id] = data
+            raise
+
+        with self._lock:
+            self.results[job_id] = result
+        return True
+
+    def get_result(self, job_id):
+        with self._lock:
+            return self.results.get(job_id)
+```
+
+Key fixes:
+
+- All shared-state access (`jobs`/`results`) is guarded by `self._lock`.
+- `process_job` first removes the job atomically (`pop`), so two threads can’t both see it and process it twice. If the processor raises, the job is restored for retry and the exception propagates; otherwise the result is written and the job is gone.
+- `get_result` no longer reads `results` while another thread is mutating it.
+
+Note: `processor` runs outside the lock by design (so jobs execute concurrently). If you don’t want user code to run unguarded/concurrent, or need exactly-once semantics under crashes, you’d need additional persistence/claim-token handling — but for the described race condition, the above is the correct fix.
+</content>
