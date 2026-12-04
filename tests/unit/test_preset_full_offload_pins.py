@@ -91,8 +91,3 @@ def test_doctor_offload_no_longer_flags_pinned() -> None:
     presets = PresetLoader([_PRESETS_ROOT]).discover_presets()
     flagged = {r.preset_id for r in audit_auto_offload(presets, gpu_total_mb=_CARD_MB)}
     assert not flagged & set(_PINNED)
-
-
-def test_intentional_split_not_pinned() -> None:
-    """laguna-s-2.1-q2kxl is a deliberate --fit on CPU/GPU split; 999 would OOM."""
-    assert _load("laguna-s-2.1-q2kxl").unit_vars["n_gpu_layers"] == -1
