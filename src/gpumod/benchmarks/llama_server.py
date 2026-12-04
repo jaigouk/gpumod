@@ -5,6 +5,7 @@ Neutral home for wire-format helpers shared by the coding runner
 (``scripts/run_agentworld_benchmark.py``):
 
 - ``usage_reasoning_tokens``: parse ``usage.completion_tokens_details`` (vLLM).
+- ``usage_cached_tokens``: parse ``usage.prompt_tokens_details`` (vLLM).
 - ``count_tokens_sync`` and the ``/tokenize`` request/response helpers
   (llama-server), with a short per-request timeout.
 """
@@ -35,6 +36,23 @@ def usage_reasoning_tokens(usage: Mapping[str, Any] | None) -> int | None:
     if not isinstance(details, Mapping):
         return None
     value = details.get("reasoning_tokens")
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def usage_cached_tokens(usage: Mapping[str, Any] | None) -> int | None:
+    """Return ``usage.prompt_tokens_details.cached_tokens`` or ``None``.
+
+    vLLM reports prompt-cache hits there (gpumod-hs69.12). Missing or
+    malformed values yield ``None``.
+    """
+    if not usage:
+        return None
+    details = usage.get("prompt_tokens_details")
+    if not isinstance(details, Mapping):
+        return None
+    value = details.get("cached_tokens")
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value
