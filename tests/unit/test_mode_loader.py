@@ -250,17 +250,22 @@ class TestProductionModes:
 
         code_mode = next(m for m in modes if m.id == "code")
         vram = mode_loader.calculate_vram(code_mode, presets)
-        # gpumod-oxf5: code mode uses gemma4-26b-a4b-q4-multi (20000) +
+        # gpumod-4us0: code mode uses qwen38-27b-pi-q4xl-mtp (23400) +
         # gguf-embedding-code-igpu (1400, iGPU/Vulkan0 sidecar) +
-        # bge-reranker-v2-m3 (700, iGPU/Vulkan0 sidecar) = 22100. Was 20800
-        # with gguf-embedding-code (800) on the 4090 (gpumod-scie); was 22500
-        # with vllm-embedding-code (2500) before that.
-        # Range-bounded, not exact: the exact 22100 pin lives in
+        # bge-reranker-v2-m3 (700, iGPU/Vulkan0 sidecar) = 25500 declared.
+        # calculate_vram sums declared vram_mb, iGPU sidecars included, so the
+        # 4090 ceiling is checked on the discrete-GPU share only (gpumod-aj38).
+        # Range-bounded, not exact: the exact pin lives in
         # test_migration_modes.py::TestModeVramFit::test_vram_matches_expected
         # (the real regression contract). Here we only assert the 4090 ceiling
         # safety check — a future preset swap that shifts the total within
         # the ceiling should not require editing this test.
-        assert 20000 <= vram <= 24000
+        igpu = sum(
+            p.vram_mb
+            for p in presets
+            if p.id in code_mode.services and not preset_loader.to_service(p).uses_discrete_gpu
+        )
+        assert 20000 <= vram - igpu <= 24000
 
         speak_mode = next(m for m in modes if m.id == "speak")
         vram = mode_loader.calculate_vram(speak_mode, presets)

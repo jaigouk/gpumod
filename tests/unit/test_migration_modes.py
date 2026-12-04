@@ -25,7 +25,7 @@ RTX_4090_VRAM_MB = 24000
 
 EXPECTED_MODES: dict[str, dict[str, object]] = {
     "code": {
-        "services": ["gguf-embedding-code-igpu", "bge-reranker-v2-m3", "gemma4-26b-a4b-q4-multi"],
+        "services": ["gguf-embedding-code-igpu", "bge-reranker-v2-m3", "qwen38-27b-pi-q4xl-mtp"],
         # Description is a long YAML folded-scalar — not a single line. We
         # assert structural properties instead in TestModeDescriptions.
         "description": None,
@@ -87,6 +87,17 @@ def preset_vram_map(all_presets: list[PresetConfig]) -> dict[str, int]:
 
 
 @pytest.fixture
+def discrete_vram_map(all_presets: list[PresetConfig]) -> dict[str, int]:
+    """Declared vram_mb, but 0 for iGPU/Vulkan sidecars (gpumod-aj38).
+
+    Mirrors ``Service.uses_discrete_gpu``: iGPU sidecars carve GTT out of
+    system RAM and never land on the discrete GPU.
+    """
+    loader = PresetLoader(preset_dirs=[PRESETS_DIR])
+    return {p.id: p.vram_mb if loader.to_service(p).uses_discrete_gpu else 0 for p in all_presets}
+
+
+@pytest.fixture
 def preset_ids(all_presets: list[PresetConfig]) -> set[str]:
     return {p.id for p in all_presets}
 
@@ -120,17 +131,17 @@ class TestModeServiceLists:
             f"{mode_id}: services {data['services']} != {expected}"
         )
 
-    def test_code_uses_gemma4_26b_multi_preset(self) -> None:
-        """Code mode uses the Gemma 4 26B-A4B multi-slot preset (gpumod-8xaq).
+    def test_code_uses_qwen38_pi_preset(self) -> None:
+        """Code mode serves the pi coding model on :7121 (gpumod-4us0).
 
-        Restored multi-agent capacity after the temporary single-slot swap
-        (gpumod-yxzt). The gemma4-26b-a4b-q4-multi preset runs N=3
-        cont-batching slots at 128K context each — Phase 2 of the capacity
-        spike measured 132 TPS aggregate, only 7% TPS regression vs N=1 but
-        with the TL + Dev + QA tool-heavy workflow concurrency.
+        Operator decision 2026-12-04: coding runs on qwen38-27b-pi-q4xl-mtp
+        (the hs69.5 pick, kept in q545). The Gemma -multi preset's model file
+        is absent on the eGPU host, so no Gemma preset may be listed here.
         """
         code = _load_mode_yaml("code")
-        assert "gemma4-26b-a4b-q4-multi" in code["services"]
+        assert "qwen38-27b-pi-q4xl-mtp" in code["services"]
+        gemma = [sid for sid in code["services"] if "gemma" in sid]
+        assert gemma == [], f"code mode still lists Gemma presets: {gemma}"
 
     def test_blank_has_no_services(self) -> None:
         """Blank mode should have no services for benchmarking."""
@@ -156,19 +167,21 @@ class TestModeVramFit:
     """Total VRAM per mode must fit within RTX 4090."""
 
     @pytest.mark.parametrize("mode_id", list(EXPECTED_MODES.keys()))
-    def test_fits_rtx_4090(self, mode_id: str, preset_vram_map: dict[str, int]) -> None:
+    def test_fits_rtx_4090(self, mode_id: str, discrete_vram_map: dict[str, int]) -> None:
+        # Only discrete-GPU services count: iGPU/Vulkan sidecars live in GTT
+        # (gpumod-4us0: pi 23400 + 2100 iGPU sidecars declared > 24000).
         data = _load_mode_yaml(mode_id)
-        total = sum(preset_vram_map[sid] for sid in data["services"])
+        total = sum(discrete_vram_map[sid] for sid in data["services"])
         assert total <= RTX_4090_VRAM_MB, (
             f"Mode '{mode_id}' needs {total} MB but RTX 4090 has {RTX_4090_VRAM_MB} MB"
         )
 
     EXPECTED_VRAM: dict[str, int] = {
-        # 22100 after gpumod-oxf5 offloaded embed to iGPU + added bge rerank
-        # sidecar; 4090 actually only sees the 20000 multi since iGPU/GTT are
-        # separate hardware, but the test sums the declared vram_mb field.
-        # Was 20800 with gguf-embedding-code (800) on the 4090 (gpumod-scie).
-        "code": 22100,
+        # Declared sum: qwen38-27b-pi-q4xl-mtp (23400) + iGPU sidecars
+        # gguf-embedding-code-igpu (1400) + bge-reranker-v2-m3 (700) = 25500
+        # (gpumod-4us0). The 4090 only sees the 23400 pi; test_fits_rtx_4090
+        # excludes the iGPU sidecars. Was 22100 with gemma4-26b-a4b-q4-multi.
+        "code": 25500,
         "rag": 7500,
         "hacker": 22500,
         "speak": 22000,
