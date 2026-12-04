@@ -7,7 +7,8 @@ tokenizer issues like the devstral-small-2505 bug.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import importlib
+from typing import TYPE_CHECKING, Any
 
 from gpumod.models import DriverType
 from gpumod.preflight.base import CheckResult
@@ -62,9 +63,13 @@ class TokenizerCheck:
                 message="Skipped: no model_id configured",
             )
 
-        # Attempt to load and validate tokenizer
+        # Attempt to load and validate tokenizer. Dynamic import: transformers
+        # ships py.typed in some versions and not others, so a static import
+        # would need a type: ignore that mypy flags as unused whenever the
+        # installed version is typed (environment-dependent, not code-dependent).
         try:
-            from transformers import AutoTokenizer  # type: ignore[import-not-found]
+            transformers_mod: Any = importlib.import_module("transformers")
+            auto_tokenizer_cls = transformers_mod.AutoTokenizer
         except ImportError:
             return CheckResult(
                 passed=True,
@@ -73,7 +78,7 @@ class TokenizerCheck:
             )
 
         try:
-            tokenizer = AutoTokenizer.from_pretrained(service.model_id)
+            tokenizer = auto_tokenizer_cls.from_pretrained(service.model_id)
         except Exception as e:
             return CheckResult(
                 passed=False,
