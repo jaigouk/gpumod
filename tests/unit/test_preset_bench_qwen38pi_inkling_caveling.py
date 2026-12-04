@@ -106,6 +106,8 @@ ARMS: dict[str, Arm] = {
     ),
 }
 _IDS = sorted(ARMS)
+# gpumod-lnel: arms that bind 0.0.0.0 instead of the bench block's localhost.
+_LAN_BOUND = frozenset({"qwen38-27b-pi-q4xl-mtp"})
 # Peak VRAM at the adopted config on the eGPU host (smoke/probes.jsonl, 2026-12-03):
 # hs69.30 max over the screen and full probes; hs69.8 for the arms that kept 98304.
 _MEASURED_PEAK_MB = {
@@ -232,9 +234,15 @@ class TestBenchArmPresetCommonBlock:
         # decode (noise), so the anti-freeze template default stays on.
         uv = _raw(preset_id)["unit_vars"]
         assert "no_pinned" not in uv
-        assert "host" not in uv
         rendered = _render(preset_id)
-        assert "--host 127.0.0.1" in rendered
+        if preset_id in _LAN_BOUND:
+            # gpumod-lnel: the code-mode service binds 0.0.0.0 so k3s pods reach it
+            # (k3s-setup-92b6 fallback chain); loopback clients are unaffected.
+            assert uv["host"] == "0.0.0.0"  # noqa: S104 - asserting a preset value
+            assert "--host 0.0.0.0" in rendered
+        else:
+            assert "host" not in uv
+            assert "--host 127.0.0.1" in rendered
         assert 'Environment="GGML_CUDA_NO_PINNED=1"' in rendered
 
     def test_explicit_full_offload(self, preset_id: str) -> None:

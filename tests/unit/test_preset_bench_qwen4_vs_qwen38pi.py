@@ -287,13 +287,13 @@ class TestQwen4ArmSpecificFlags:
         pi, twin = _raw(_PI), _raw(_PI_TWIN)
         for key in ("vram_mb", "context_size", "kv_cache_per_1k", "model_id", "model_path"):
             assert pi[key] == twin[key], key
-        pi_uv = {
-            k: v for k, v in pi["unit_vars"].items() if k not in ("llamacpp_bin", "extra_args")
-        }
-        twin_uv = {
-            k: v for k, v in twin["unit_vars"].items() if k not in ("llamacpp_bin", "extra_args")
-        }
+        # gpumod-lnel: pi (the code-mode service) binds 0.0.0.0 for k3s; the bench
+        # twin keeps the bench block's localhost bind (test_no_pinned_default_and_localhost).
+        skip = ("llamacpp_bin", "extra_args", "host")
+        pi_uv = {k: v for k, v in pi["unit_vars"].items() if k not in skip}
+        twin_uv = {k: v for k, v in twin["unit_vars"].items() if k not in skip}
         assert pi_uv == twin_uv
+        assert pi["unit_vars"]["host"] == "0.0.0.0"  # noqa: S104 - asserting a preset value
         pi_tokens = _raw_tokens(_PI)
         twin_tokens = _raw_tokens(_PI_TWIN)
         pi_tokens[pi_tokens.index("--alias") + 1] = _PI_TWIN
