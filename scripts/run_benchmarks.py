@@ -42,13 +42,25 @@ CODING_LEVELS = ("L1", "L2", "L3", "L4", "L5")
 # Load per-suite result JSONs into the combined schema (keyed by model)
 # --------------------------------------------------------------------------- #
 def _gguf_gb(filename) -> float | None:
-    if not filename:
+    """Size in GiB of a model file, looked up by bare name (gpumod-ybxr).
+
+    Searches ``~/bin/<file>`` (legacy flat layout) and then ``~/bin/models/**/<file>``
+    (current layout). Names with path components are rejected.
+    """
+    if not filename or os.path.basename(filename) != filename:
         return None
-    path = os.path.expanduser(f"~/bin/{filename}")
-    try:
-        return os.path.getsize(path) / 1073741824 if os.path.exists(path) else None
-    except OSError:
-        return None
+    home = Path(os.path.expanduser("~"))
+    candidates = [home / "bin" / filename]
+    models = home / "bin" / "models"
+    if models.is_dir():
+        candidates += sorted(models.rglob(filename))
+    for path in candidates:
+        try:
+            if path.is_file():
+                return path.stat().st_size / 1073741824
+        except OSError:
+            continue
+    return None
 
 
 def _sampler_name(sampler) -> str:
@@ -526,6 +538,12 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="per-model verdict for the TL;DR column as 'model_id=text' (repeatable)",
     )
+    p.add_argument(
+        "--verdict-file",
+        type=Path,
+        default=None,
+        help="markdown file rendered as the '## Verdict' section right after the TL;DR",
+    )
     p.add_argument("--no-setup", action="store_true", help="skip Setup auto-detection")
     return p.parse_args()
 
@@ -557,6 +575,13 @@ def _attach_verdicts(results: list[dict], verdicts: list[str] | None) -> None:
                     r["verdict"] = text.strip()
 
 
+def _read_verdict(path: Path | None) -> str | None:
+    """Return the stripped verdict markdown, or None when no file was given."""
+    if path is None:
+        return None
+    return path.read_text().strip()
+
+
 def main() -> int:
     args = parse_args()
     results = merge(args.coding, args.agentworld)
@@ -574,6 +599,7 @@ def main() -> int:
         setup=None if args.no_setup else detect_setup(),
         chart_files=chart_refs,
         caveats=caveats or None,
+        verdict=_read_verdict(args.verdict_file),
     )
     (args.output_dir / "README.md").write_text(md)
     print(f"\nReport: {args.output_dir / 'README.md'}")

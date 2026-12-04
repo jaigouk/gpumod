@@ -194,12 +194,20 @@ def build_report(
     chart_files: list[tuple[str, str]] | None = None,
     caveats: list[str] | None = None,
     recommendation: str | None = None,
+    verdict: str | None = None,
 ) -> str:
-    """Assemble the full unified markdown report (rich, house format)."""
+    """Assemble the full unified markdown report (rich, house format).
+
+    ``verdict`` (gpumod-ybxr) is rendered as ``## Verdict`` right after the TL;DR so
+    the conclusion is the first thing a reader sees; blank text is omitted.
+    """
     has_coding = any(r.get("coding") for r in results)
     has_agentworld = any(r.get("agentworld") for r in results)
 
     out: list[str] = [f"# {title}", "", "## TL;DR", "", tldr_table(results), ""]
+
+    if verdict and verdict.strip():
+        out += ["## Verdict", "", verdict.strip(), ""]
 
     if chart_files:
         out += ["## Charts", ""]
