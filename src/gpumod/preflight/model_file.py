@@ -16,10 +16,15 @@ import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from gpumod.preflight.base import CheckResult
-from gpumod.preflight.gguf_shards import split_shard_paths
+from gpumod.preflight.gguf_shards import (
+    effective_model_files,
+    extra_shard_paths,
+    gguf_is_ple_only,
+    split_shard_paths,
+)
 
 if TYPE_CHECKING:
     from gpumod.models import Service
@@ -225,12 +230,28 @@ class ModelFileCheck:
                 message="Model file check skipped (no unit_vars)",
             )
 
+        # gpumod-8dk2: every --ple/--shard file must exist; llama.cpp cannot
+        # start without it, and the repo to fetch it from is unknown.
+        raw_extra = unit_vars.get("extra_args")
+        extra = extra_shard_paths(raw_extra if isinstance(raw_extra, str) else None)
+        extra_failure = self._check_extra_files(extra)
+        if extra_failure is not None:
+            return extra_failure
+
         # gpumod-ixs1: a split GGUF model_path needs ALL N shards on disk;
         # otherwise llama-server fails at ExecStart with a split error.
+        # gpumod-8dk2: except the shards llama.cpp skips behind a PLE-only
+        # --ple file.
         shards = self._split_shards(unit_vars.get("model_path"))
         if shards is not None:
-            return self._check_split_shards(service.model_id, shards)
+            _mapped, skipped = effective_model_files(shards[0], extra)
+            ple_file = next((p for p in extra if gguf_is_ple_only(p)), None) if skipped else None
+            return self._check_split_shards(service.model_id, shards, skipped, ple_file)
 
+        return self._check_single_file(service.model_id, unit_vars)
+
+    def _check_single_file(self, model_id: str, unit_vars: dict[str, Any]) -> CheckResult:
+        """Check ``models_dir/model_file``; on a miss, record download info."""
         models_dir = unit_vars.get("models_dir")
         model_file = unit_vars.get("model_file")
 
@@ -253,7 +274,7 @@ class ModelFileCheck:
         # File missing - create download info
         self._last_download_info = DownloadInfo(
             local_path=model_path,
-            repo_id=service.model_id,
+            repo_id=model_id,
             filename=model_file,
             file_size_bytes=0,  # Will be fetched later if needed
         )
@@ -269,6 +290,20 @@ class ModelFileCheck:
         )
 
     @staticmethod
+    def _check_extra_files(extra: list[Path]) -> CheckResult | None:
+        """Fail when any --ple/--shard file is missing; None when all exist."""
+        missing = [p for p in extra if not p.exists()]
+        if not missing:
+            return None
+        listed = ", ".join(str(p) for p in missing)
+        return CheckResult(
+            passed=False,
+            severity="error",
+            message=f"Missing --ple/--shard file(s): {listed}",
+            remediation="Fetch or rebuild the file(s), or drop the flag from extra_args.",
+        )
+
+    @staticmethod
     def _split_shards(raw_model_path: object) -> list[Path] | None:
         """Expand ``unit_vars.model_path`` (as RAMCheck does) and return its
         shard paths when it names a split GGUF, else None."""
@@ -278,10 +313,30 @@ class ModelFileCheck:
         return split_shard_paths(Path(resolved))
 
     @staticmethod
-    def _check_split_shards(model_id: str, shards: list[Path]) -> CheckResult:
-        """Pass iff every shard of a split GGUF exists; list the missing ones."""
+    def _check_split_shards(
+        model_id: str,
+        shards: list[Path],
+        skipped: list[Path] | None = None,
+        ple_file: Path | None = None,
+    ) -> CheckResult:
+        """Pass iff every shard of a split GGUF exists, except the ``skipped``
+        ones (covered by the PLE-only ``ple_file``); list the missing ones."""
         total = len(shards)
-        missing = [(i, p) for i, p in enumerate(shards, start=1) if not p.exists()]
+        optional = skipped or []
+        absent = [(i, p) for i, p in enumerate(shards, start=1) if not p.exists()]
+        covered = [(i, p) for i, p in absent if p in optional]
+        missing = [(i, p) for i, p in absent if p not in optional]
+        if not missing and covered:
+            indices = ", ".join(f"{i}/{total}" for i, _ in covered)
+            return CheckResult(
+                passed=True,
+                severity="info",
+                message=(
+                    f"{total - len(covered)} of {total} GGUF shards present, "
+                    f"shard {indices} absent: covered by PLE-only --ple file "
+                    f"{ple_file.name if ple_file else '(unknown)'}"
+                ),
+            )
         if not missing:
             return CheckResult(
                 passed=True,

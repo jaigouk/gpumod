@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from gpumod.preflight.base import CheckResult
-from gpumod.preflight.gguf_shards import split_shard_paths
+from gpumod.preflight.gguf_shards import effective_model_files, extra_shard_paths
 
 if TYPE_CHECKING:
     from gpumod.models import Service
@@ -211,6 +211,11 @@ class RAMCheck:
         gpumod-ixs1: for a split GGUF (``-NNNNN-of-MMMMM.gguf``) the size is
         the sum over every shard present on disk; missing shards are skipped
         here and reported by ModelFileCheck.
+
+        gpumod-8dk2: the sum is over the files llama.cpp actually maps
+        (``effective_model_files``): with a PLE-only ``--ple`` file in
+        ``unit_vars.extra_args``, shard 1 + the ``--ple`` file, and the
+        backbone's own PLE shard 2 is skipped.
         """
         try:
             unit_vars: Any = service.extra_config.get("unit_vars", {})
@@ -223,18 +228,18 @@ class RAMCheck:
             return None, None
         try:
             resolved = os.path.expandvars(os.path.expanduser(str(raw_path)))
-            stat_result = Path(resolved).stat()
+            Path(resolved).stat()
         except (OSError, ValueError):
             return None, None
-        size_bytes = stat_result.st_size
-        shards = split_shard_paths(Path(resolved))
-        if shards is not None:
-            size_bytes = 0
-            for shard in shards:
-                try:
-                    size_bytes += shard.stat().st_size
-                except OSError:
-                    continue
+        raw_extra = unit_vars.get("extra_args")
+        extra = extra_shard_paths(raw_extra if isinstance(raw_extra, str) else None)
+        mapped, _skipped = effective_model_files(Path(resolved), extra)
+        size_bytes = 0
+        for path in mapped:
+            try:
+                size_bytes += path.stat().st_size
+            except OSError:
+                continue
         size_mb = size_bytes // (1024 * 1024)
         return resolved, size_mb
 
