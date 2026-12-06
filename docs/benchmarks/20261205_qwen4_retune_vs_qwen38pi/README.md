@@ -11,7 +11,7 @@ and ≥ 1000 MiB VRAM free).
 | C1: Stage 0 hashes + llama.cpp smoke ladder | `gpumod-bqt2.1` | [smoke/ladder.md](smoke/ladder.md), `smoke/probes.jsonl` (adopted rows) |
 | C2: Strata smoke (S5/S6 abandoned) | `gpumod-bqt2.2` | [smoke/strata.md](smoke/strata.md) |
 | C3: verdict.py, AW `--sampler`, presets S1/S3/S4 | `gpumod-bqt2.3` | `gpumod.benchmarks.verdict` |
-| C4: screen (this page) | `gpumod-bqt2.4` | [screen/REPORT.md](screen/REPORT.md), `screen/promotion.json` |
+| C4: screen (this page) | `gpumod-bqt2.4` | [REPORT.md](REPORT.md), `screen/promotion.json` |
 | C5: final run + verdict | `gpumod-bqt2.5` | `verdict.json` |
 
 ## Screen (C4, 2026-12-06)
@@ -42,8 +42,7 @@ Failed levels (iteration, level):
 - S4: (4, L5)
 
 Tc is the mean coding-level duration and Ta the mean AgentWorld `gen_seconds`, as
-`gpumod.benchmarks.verdict` computes them. Charts and the per-arm performance table are in
-[screen/REPORT.md](screen/REPORT.md).
+`gpumod.benchmarks.verdict` computes them. Charts and the per-arm performance table are in [REPORT.md](REPORT.md).
 
 ## Finalists
 
