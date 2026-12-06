@@ -14,7 +14,8 @@ text left open:
   incumbent is not subject to E1/E2. A challenger is **adoptable** when it passes
   PASS + E1 + E2.
 - ``eligible`` in ``verdict.json`` means E1 AND E2 only. It is **not** the screen
-  promotion eligibility (25/25 + E2 + AW >= AW(pi) - 10), which C4 applies.
+  promotion eligibility (25/25 + E2 + AW >= AW(pi) - 10), which C4 applies via
+  :mod:`gpumod.benchmarks.screen_promotion`.
 - Cases:
 
   1. The incumbent passes: a passing challenger wins only if adoptable AND
@@ -248,14 +249,12 @@ def rank_key(arm: ArmMetrics) -> tuple[int, float, float, float]:
     return (arm.levels_passed, arm.coding_mean, arm.aw_mean, -arm.tc)
 
 
-def _eligibility_reasons(arm: ArmMetrics, incumbent: ArmMetrics, ctx_floor: int) -> list[str]:
-    reasons: list[str] = []
-    if arm.aw_mean < incumbent.aw_mean:
-        reasons.append(f"E1: AgentWorld mean {arm.aw_mean:g} < incumbent {incumbent.aw_mean:g}")
+def e2_reasons(arm: ArmMetrics, ctx_floor: int) -> list[str]:
+    """E2 failures from the arm's adopted probe row (empty list = E2 holds)."""
     if arm.ctx is None:
         why = arm.probe_note or "no adopted probe row"
-        reasons.append(f"E2: {why}")
-        return reasons
+        return [f"E2: {why}"]
+    reasons: list[str] = []
     if arm.ctx < ctx_floor:
         reasons.append(f"E2: ctx {arm.ctx} < floor {ctx_floor}")
     if arm.vram_free_mb is None or arm.vram_free_mb < VRAM_FREE_FLOOR_MB:
@@ -263,6 +262,13 @@ def _eligibility_reasons(arm: ArmMetrics, incumbent: ArmMetrics, ctx_floor: int)
     if arm.needles_ok is not True:
         reasons.append("E2: needles not found at all of 0.1/0.5/0.9 at the adopted ctx")
     return reasons
+
+
+def _eligibility_reasons(arm: ArmMetrics, incumbent: ArmMetrics, ctx_floor: int) -> list[str]:
+    reasons: list[str] = []
+    if arm.aw_mean < incumbent.aw_mean:
+        reasons.append(f"E1: AgentWorld mean {arm.aw_mean:g} < incumbent {incumbent.aw_mean:g}")
+    return reasons + e2_reasons(arm, ctx_floor)
 
 
 def _pass_reason(arm: ArmMetrics) -> list[str]:
@@ -466,8 +472,8 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
-def _cwd_relative(path: Path) -> str:
-    """``path`` as stored in verdict.json: relative to the cwd, never absolute."""
+def cwd_relative(path: Path) -> str:
+    """``path`` as stored in verdict.json / promotion.json: relative to the cwd, never absolute."""
     try:
         return path.resolve().relative_to(Path.cwd().resolve()).as_posix()
     except ValueError:
@@ -475,12 +481,12 @@ def _cwd_relative(path: Path) -> str:
         raise ValueError(msg) from None
 
 
-def _diff(expected: dict[str, Any], actual: dict[str, Any], prefix: str = "") -> list[str]:
+def json_diff(expected: dict[str, Any], actual: dict[str, Any], prefix: str = "") -> list[str]:
     diffs: list[str] = []
     for key in sorted(set(expected) | set(actual)):
         a, b = expected.get(key), actual.get(key)
         if isinstance(a, dict) and isinstance(b, dict):
-            diffs += _diff(a, b, f"{prefix}{key}.")
+            diffs += json_diff(a, b, f"{prefix}{key}.")
         elif a != b:
             diffs.append(f"{prefix}{key}: file={b!r} recomputed={a!r}")
     return diffs
@@ -511,8 +517,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         rerun_dir = args.incumbent_rerun or (
             Path(prior.incumbent_rerun) if prior and prior.incumbent_rerun else None
         )
-        probes_str = _cwd_relative(probes_path)
-        rerun_str = _cwd_relative(rerun_dir) if rerun_dir else None
+        probes_str = cwd_relative(probes_path)
+        rerun_str = cwd_relative(rerun_dir) if rerun_dir else None
 
         probes = load_probes(probes_path)
         inc = load_arm(args.results_dir, incumbent, probes)
@@ -527,7 +533,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.check:
             on_disk = VerdictFile.model_validate_json(args.check.read_text()).to_json()
-            diffs = _diff(recomputed, on_disk)
+            diffs = json_diff(recomputed, on_disk)
             if diffs:
                 sys.stderr.write(f"MISMATCH {args.check}:\n  " + "\n  ".join(diffs) + "\n")
                 return 1

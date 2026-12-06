@@ -1,0 +1,117 @@
+<reasoning_content>
+The user wants a fixed implementation with locking. Let me provide a clean, correct solution with a lock, atomic check-and-remove, and maybe thread-safe get_result. Also consider atomicity of the whole process operation, reentrancy (processor may call back into queue — use RLock maybe). Let me write it.
+
+Key bug: check-then-act (TOCTOU) between `if job_id not in self.jobs` and `del self.jobs[job_id]` — two threads can both process the same job. Also dict mutation during iteration / concurrent dict writes.
+
+I'll provide the fix with a lock, pop atomically, and a note. Maybe also add a lock-free-ish version using `dict.pop(key, sentinel)`.
+
+Let me write the complete implementation.
+
+Also mention that the lock should be held during check-and-delete to make processing idempotent; but processor could be slow — holding lock during processor call serializes everything. Better: atomically claim the job by popping it under lock, then process outside lock, then write result under lock. That gives correctness (only one thread processes a job) and concurrency. I'll present that as the recommended fix, and mention the simple full-lock version too.
+
+Let me write it well.
+
+Also handle processor raising exception? Optional - maybe restore job or mark failed. Keep it reasonable but mention.
+
+Provide code.
+</reasoning_content>
+
+<content>
+## The Bug
+
+There are actually **two** race conditions:
+
+1. **TOCTOU (time-of-check-to-time-of-use)**: `if job_id not in self.jobs` and `del self.jobs[job_id]` are separate operations. Two threads can both pass the check, both run the processor, and one thread's `del` raises `KeyError`.
+2. **Unsynchronized shared state**: concurrent writes to `self.jobs` / `self.results` with no mutual exclusion.
+
+## The Fix
+
+The key insight: **claim the job atomically** (pop it under the lock), then run the processor *outside* the lock. Holding the lock across a slow `processor()` call would serialize the entire queue and defeat the purpose of having threads.
+
+```python
+import threading
+
+
+class JobQueue:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._jobs = {}
+        self._results = {}
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self._jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        # Atomic "check-and-claim": only the thread that successfully pops
+        # the job gets to process it. Others get False immediately.
+        with self._lock:
+            if job_id not in self._jobs:
+                return False
+            data = self._jobs.pop(job_id)   # claim it, removing it in one step
+
+        # Run the (potentially slow) work WITHOUT holding the lock.
+        try:
+            result = processor(data)
+        except Exception:
+            # Job was consumed but failed; don't silently lose it.
+            # Re-queue it so a retry is possible.
+            with self._lock:
+                self._jobs[job_id] = data
+            raise
+
+        with self._lock:
+            self._results[job_id] = result
+        return True
+
+    def get_result(self, job_id):
+        with self._lock:
+            return self._results.get(job_id)
+
+    # --- Optional helpers, useful for testing / shutdown ---
+    def pending_count(self):
+        with self._lock:
+            return len(self._jobs)
+
+    def has_result(self, job_id):
+        with self._lock:
+            return job_id in self._results
+```
+
+## Why this is correct
+
+| Concern | How it's handled |
+|---|---|
+| Double processing | `pop()` under the lock is atomic — exactly one thread gets `True` |
+| `KeyError` on delete | The job is already gone; the second thread returns `False` |
+| Concurrent dict writes | Every access to `_jobs` / `_results` is inside `with self._lock` |
+| Throughput | The lock is *not* held during `processor()`, so many jobs run in parallel |
+| Lost work on failure | The exception path re-queues the job instead of dropping it |
+
+The internal attributes are renamed with a leading underscore so callers can't bypass the lock by mutating `queue.jobs` directly.
+
+## Simpler alternative (if correctness > throughput)
+
+If jobs are fast and you just want maximum simplicity, hold one lock across the whole operation — but note this serializes all processing:
+
+```python
+class JobQueue:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._jobs = {}
+        self._results = {}
+
+    def process_job(self, job_id, processor):
+        with self._lock:
+            if job_id not in self._jobs:
+                return False
+            data = self._jobs.pop(job_id)
+            self._results[job_id] = processor(data)
+            return True
+```
+
+Even here, the atomic `pop` is the important part — it makes the operation idempotent rather than check-then-act.
+
+**Note on `threading.RLock`:** if your `processor()` callback might call back into the same queue (e.g. to `add_job` a follow-up job), use `threading.RLock()` instead of `Lock()` so the same thread can re-acquire it. Prefer restructuring to avoid reentrancy where possible, though.
+</content>

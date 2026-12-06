@@ -1,0 +1,250 @@
+<reasoning_content>
+The user wants a fixed implementation with proper locking. Let me write a clean version using a lock, with atomic check-and-remove, plus context manager support maybe. Keep it focused: RLock, lock around each public method, atomic claim of the job, processor called outside the lock to avoid holding lock during potentially slow work.
+
+Let me write it well with explanations.
+
+Key race conditions:
+1. check-then-act: `if job_id not in self.jobs` then read — TOCTOU. Another thread could delete/modify.
+2. Non-atomic read + del: two threads could both process same job, or KeyError on del.
+3. dict mutations while iterating in other methods (get_result is fine due to GIL, but semantics matter).
+
+Fix: use threading.RLock, pop atomically to claim the job. Run processor outside lock. Publish result under lock.
+
+Also add optional: mark job as processing to prevent duplicate work? Provide claim semantics — atomic pop means only one thread gets it, returns False for the loser. That's a reasonable design.
+
+Also could add a `processing` state / idempotency. Keep the main fix simple, then mention optional extras.
+
+Let me write code.
+
+```python
+import threading
+
+
+class JobQueue:
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._jobs = {}
+        self._results = {}
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self._jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        # Atomic claim: only the thread that successfully pops gets to run it.
+        with self._lock:
+            if job_id not in self._jobs:
+                return False
+            data = self._jobs.pop(job_id)
+
+        # Run outside the lock (may be slow / re-enter the queue)
+        result = processor(data)
+
+        with self._lock:
+            self._results[job_id] = result
+        return True
+
+    def get_result(self, job_id):
+        with self._lock:
+            return self._results.get(job_id)
+
+    def has_job(self, job_id):
+        with self._lock:
+            return job_id in self._jobs
+
+    def pending_jobs(self):
+        with self._lock:
+            return list(self._jobs)
+```
+
+Consider: if processor raises, job is lost. Should restore? Better: catch exception, put job back or record failure. Provide optional handling. I'll mention it and maybe include an on_error. Let's keep the core simple but note the failure mode; maybe include a `requeue on failure` in a variant. I think mentioning it is enough, but a small guard is nice:
+
+```python
+        try:
+            result = processor(data)
+        except Exception:
+            with self._lock:
+                self._jobs.setdefault(job_id, data)  # hmm, resurrect could double-process
+            raise
+```
+Resurrecting is risky — if another thread is about to... actually no, only one thread claimed it, so requeue is safe-ish, but a job that always fails would loop forever. I'll note it and offer it as an opt-in flag `requeue_on_error=False`.
+
+Also mention GIL caveat: dict ops being atomic under GIL isn't a guarantee and doesn't cover compound operations.
+
+I'll present: what's wrong, the fixed code, notes.
+
+Also maybe mention that for higher throughput, use one lock per critical section or fine-grained locks; but a single RLock is fine.
+
+Also add a demo test showing thread safety? Could add short stress test. Keep moderately concise.
+
+I'll write the answer.
+</reasoning_content>
+
+<content>
+## What's actually wrong
+
+There are three related problems, all caused by reading and mutating shared state without mutual exclusion:
+
+1. **TOCTOU (check-then-act):** `if job_id not in self.jobs` … then `data = self.jobs[job_id]` — another thread can delete or overwrite the job in between, giving you stale data or a `KeyError`.
+2. **Non-atomic read-then-delete:** two threads can both pass the membership check and both run `processor(data)` on the same job (duplicate side effects), then both `del` it → `KeyError` on the second delete.
+3. **Unsynchronized writes to `self.results`** while other threads read/iterate — dict operations are individually atomic under the GIL, but the *compound* operations here are not, and the GIL is not a correctness guarantee.
+
+The fix: one lock guarding all mutations, and a **single atomic `pop()`** to *claim* the job. Whoever wins the pop processes it; losers get `False`.
+
+## Fixed implementation
+
+```python
+import threading
+
+
+class JobQueue:
+    """Thread-safe job queue.
+
+    All state is guarded by a single re-entrant lock. A job is processed
+    by at most one thread: claiming it is an atomic pop.
+    """
+
+    def __init__(self, requeue_on_error: bool = False):
+        self._lock = threading.RLock()   # RLock: safe if processor() re-enters the queue
+        self._jobs = {}                  # job_id -> data (pending)
+        self._results = {}               # job_id -> result (completed)
+        self._requeue_on_error = requeue_on_error
+
+    # ---- producers -------------------------------------------------------
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self._jobs[job_id] = data
+        return job_id
+
+    # ---- consumers -------------------------------------------------------
+
+    def process_job(self, job_id, processor):
+        # 1) Atomic claim: exactly one thread gets the job out of the queue.
+        #    This collapses the check, the read, and the delete into one
+        #    indivisible step, killing both the TOCTOU and duplicate-work races.
+        with self._lock:
+            if job_id not in self._jobs:
+                return False
+            data = self._jobs.pop(job_id)
+
+        # 2) Run the user callback OUTSIDE the lock. Processors can be slow,
+        #    can block, and may call back into this queue (deadlock-safe via RLock).
+        try:
+            result = processor(data)
+        except Exception:
+            if self._requeue_on_error:
+                with self._lock:
+                    self._jobs.setdefault(job_id, data)
+            raise
+
+        # 3) Publish the result under the lock.
+        with self._lock:
+            self._results[job_id] = result
+        return True
+
+    # ---- readers ---------------------------------------------------------
+
+    def get_result(self, job_id):
+        with self._lock:
+            return self._results.get(job_id)
+
+    def is_pending(self, job_id):
+        with self._lock:
+            return job_id in self._jobs
+
+    def pending_jobs(self):
+        # Return a snapshot, never the live dict — otherwise callers iterate
+        # over a dict another thread is mutating.
+        with self._lock:
+            return list(self._jobs)
+
+    def results_snapshot(self):
+        with self._lock:
+            return dict(self._results)
+
+
+class InMemoryJobQueue(JobQueue):
+    """Backwards-compatible view of the old attributes (locked accessors)."""
+
+    @property
+    def jobs(self):
+        return _LockedView(self, self._jobs)
+
+    @property
+    def results(self):
+        return _LockedView(self, self._results)
+
+
+class _LockedView:
+    """Read-only, lock-protected mapping view for legacy callers."""
+
+    def __init__(self, queue, target):
+        self._queue, self._target = queue, target
+
+    def __getitem__(self, k):
+        with self._queue._lock:
+            return self._target[k]
+
+    def get(self, k, default=None):
+        with self._queue._lock:
+            return self._target.get(k, default)
+
+    def __contains__(self, k):
+        with self._queue._lock:
+            return k in self._target
+
+    def __iter__(self):
+        with self._queue._lock:
+            return iter(list(self._target))
+
+    def __len__(self):
+        with self._queue._lock:
+            return len(self._target)
+```
+
+## Key design decisions
+
+| Decision | Why |
+|---|---|
+| `pop()` instead of `in` + `del` | One atomic operation → no duplicate processing, no `KeyError`. |
+| `processor()` runs outside the lock | Lock hold time drops from "whole job duration" to microseconds; no serializing of slow work; no deadlock if the callback re-enters the queue. |
+| `RLock` not `Lock` | A processor that calls `add_job`/`get_result` won't self-deadlock on the same thread. |
+| Snapshots (`list`, `dict`) returned | Prevents "dictionary changed size during iteration" in callers. |
+
+**Note on the requeue option:** it's off by default because a permanently-failing job would loop forever. In production you'd want a retry counter and a dead-letter queue instead.
+
+## Quick verification
+
+```python
+import threading
+
+q = JobQueue()
+for i in range(1000):
+    q.add_job(i, i)
+
+calls = []
+lock = threading.Lock()
+
+def worker():
+    for i in range(1000):
+        def processor(data, i=i):
+            with lock:
+                calls.append(i)      # records every actual execution
+            return data * 2
+        q.process_job(i, processor)
+
+threads = [threading.Thread(target=worker) for _ in range(8)]
+[t.start() for t in threads]
+[t.join() for t in threads]
+
+assert len(calls) == 1000 and len(set(calls)) == 1000   # each job ran exactly once
+assert q.results_snapshot() == {i: i * 2 for i in range(1000)}
+print("OK")
+```
+
+With the original code this assertion fails intermittently (`KeyError` or duplicated/missing jobs).
+
+If you need higher throughput, the next step is per-job or sharded locks — but only after this baseline is correct, since the single-lock version has no cross-job contention issues in practice.
+</content>
