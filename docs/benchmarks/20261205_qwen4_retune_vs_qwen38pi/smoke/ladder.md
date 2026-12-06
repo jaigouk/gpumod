@@ -5,7 +5,7 @@ Every server got `GGML_CUDA_NO_PINNED=1` from `arm.sh`. Each probe waited 60 s a
 
 - Raw rows: `probes.jsonl` and `effort.jsonl`. Driver: `ladder.sh` (phases A, A2, B, C, D, DN). Launcher: `arm.sh`. Probe: `probe.sh`, which calls `smoke.sh`, `needle.py` and `effort.py`.
 - Server logs and per-request rung files stay outside `docs/`, because they carry absolute paths.
-- Each rung changes **one** variable from the q545 thinking arm `ctx_212992_n0`, with two stated exceptions: the UD-IQ4_NL rows swap shard 1 *and* add a `--ple` table and then climb ctx (rung e), and the MTP rows run at ctx 131072 because 212992 does not fit with an MTP head (rung c). The baseline arm is UD-IQ4_XS, ctx 212992, q8_0 K/V, `--parallel 1`, no MTP, `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU`, Unsloth thinking sampler, no `--flash-attn`.
+- Each rung changes **one** variable from the preceding rung. Three rungs change more than one, each pre-registered or forced: the MTP rows add the head *and* drop to ctx 131072, because 212992 does not fit with an MTP head (rung c); the UD-IQ4_NL rows swap shard 1 *and* add a `--ple` table, then climb ctx (rung e, as pre-registered); and `effort_off_nothink` pairs `reasoning_effort:off` with `enable_thinking:false`, because `off` alone fails template init (rung a). The baseline arm is the q545 thinking arm `ctx_212992_n0`: UD-IQ4_XS, ctx 212992, q8_0 K/V, `--parallel 1`, no MTP, `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU`, Unsloth thinking sampler, no `--flash-attn`.
 - Adoption rule: status ok, ≥ 1000 MiB VRAM free, and the needle found at depths 0.1, 0.5 and 0.9 at the arm's ctx.
 
 ## Adopted arms (rows with `"adopted":true` in `probes.jsonl`)
@@ -63,7 +63,7 @@ Reasoning tokens come from `/tokenize` on `reasoning_content`, the same way the 
 | (no MTP, any ctx in this ladder) | – | 0 | – | 106.9–107.5 | 5264–5448 | – |
 
 - These match q545. n=1 decodes ~5.5% faster than no MTP and prefills ~15% slower. n=2 decodes more slowly than no MTP. The recipe's n=2 is not the best setting on this card.
-- 131072 is the largest 16K step that fits with MTP. The next step was not run: by arithmetic, 147456 would leave 1130 − 16 × 13.3 ≈ 917 MiB, below the floor.
+- 131072 is the largest 16K step that fits with MTP. The next step was not run: by arithmetic, 147456 would leave about 1130 − 16.384 × 16.8 ≈ 855 MiB, below the floor. The 16.8 MiB per 1000 tokens (826 MiB / 49152 tokens) is measured here, from the 23662 − 22836 MiB load difference between 262144 and 212992; q545's figure was 13.3.
 - MTP cannot change accuracy (pushback 6), so it is not a screen arm.
 
 ## (d) Engram lazy on vs off (RSS, ΔMemAvailable, majflt, decode)
@@ -127,7 +127,7 @@ The engram table costs **zero VRAM**, with an identical load and free at every t
 
 - The adopted ctx of 147456 is exactly the predicted fit (pushback 3).
 - IQ4_NL decodes ~2.5% more slowly than IQ4_XS (104–105 against 107 t/s).
-- The IQ4_NL GPU weights take ~1 GB more than IQ4_XS: the same 22814 MiB load at 147456 as IQ4_XS needs at 212992.
+- The IQ4_NL GPU weights take ~1 GB more than IQ4_XS: 22814 MiB at load at 147456, close to the 22836 MiB IQ4_XS needs at 212992.
 
 ## RAM sizing for C3 (pushback 5, against the gpumod-8dk2 corrected size)
 
