@@ -1,0 +1,105 @@
+# Qwen4-35B-A3B retune screen vs qwen38-27b-pi-q4xl-mtp: coding (L1-L5, 5 iters) + AgentWorldBench (RTX 4090 eGPU, Gen1)
+
+## TL;DR
+
+| Model | Coding | σ | Min/Max | 95% CI | TPS | AgentWorld | VRAM idle | GGUF | Verdict |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| qwen38-27b-pi-q4xl-mtp-nb | 97.0 | 6.71 | 85/100 | [88.7, 105.3] | 69.1 | 47.5 | 22958 MB | 16.4 GB | — |
+| qwen4-35b-a3b-iq4xs-t06 | 93.0 | 10.95 | 75/100 | [79.4, 106.6] | 105.4 | 45.7 | 22874 MB | 19.1 GB | — |
+| qwen4-35b-a3b-iq4xs-low | 100.0 | 0.00 | 100/100 | [100.0, 100.0] | 105.6 | 37.1 | 22874 MB | 19.1 GB | — |
+| qwen4-35b-a3b-iq4xs-e8 | 93.0 | 10.95 | 75/100 | [79.4, 106.6] | 105.0 | 43.2 | 22874 MB | 19.1 GB | — |
+| qwen4-35b-a3b-iq4nl-e8 | 98.0 | 4.47 | 90/100 | [92.4, 103.6] | 102.2 | 45.7 | 22852 MB | 20.1 GB | — |
+
+## Charts
+
+![Overall: coding vs world-modeling](charts/overall.png)
+
+*Overall: coding vs world-modeling*
+
+![AgentWorldBench per-domain (0-100)](charts/agentworld_domains.png)
+
+*AgentWorldBench per-domain (0-100)*
+
+![AgentWorldBench judge dimensions (1-5)](charts/agentworld_dimensions.png)
+
+*AgentWorldBench judge dimensions (1-5)*
+
+![Coding suite per-level pass rate](charts/coding_levels.png)
+
+*Coding suite per-level pass rate*
+
+![Generation throughput (TPS)](charts/tps.png)
+
+*Generation throughput (TPS)*
+
+## Setup
+
+| Component | Value |
+|---|---|
+| GPU | NVIDIA GeForce RTX 4090, 24564 MiB |
+| Host RAM | 29 GiB |
+| Stability defaults | GGML_CUDA_NO_PINNED=1 (template default); preflight RAM/VRAM checks |
+
+## Models tested
+
+| Model | Source | Architecture | Quant | GGUF | Sampler | Port |
+|---|---|---|---|---:|---|---:|
+| `qwen38-27b-pi-q4xl-mtp-nb` | `unsloth/Qwen3.8-27B-GGUF` | dense-27B+mtp+lora | UD-Q4_K_XL | 16.4 GB | NON_THINKING | 7128 |
+| `qwen4-35b-a3b-iq4xs-t06` | `unsloth/Qwen4-35B-A3B-GGUF` | moe-35B-A3B+engram | UD-IQ4_XS | 19.1 GB | THINKING_CODING | 7126 |
+| `qwen4-35b-a3b-iq4xs-low` | `unsloth/Qwen4-35B-A3B-GGUF` | moe-35B-A3B+engram | UD-IQ4_XS | 19.1 GB | QWEN4_THINKING | 7131 |
+| `qwen4-35b-a3b-iq4xs-e8` | `unsloth/Qwen4-35B-A3B-GGUF` | moe-35B-A3B+engram-q8 | UD-IQ4_XS + engram Q8_0 | 19.1 GB | QWEN4_THINKING | 7132 |
+| `qwen4-35b-a3b-iq4nl-e8` | `unsloth/Qwen4-35B-A3B-GGUF` | moe-35B-A3B+engram-q8 | UD-IQ4_NL + engram Q8_0 | 20.1 GB | QWEN4_THINKING | 7133 |
+
+## Performance
+
+Prefill = Σprompt tokens / Σprefill time; draft accept = Σaccepted / Σdrafted; max ctx = max(cached + prompt + generated) per coding level. AW throughputs are token-weighted (Σtokens / Σms) from raw server timings; older AgentWorld results without them fall back to the mean of per-request rates. Reasoning tokens are approximate on llama-server (re-tokenized text). — = not reported (legacy run or no drafter).
+
+| Model | Prefill t/s | Draft accept | Median answer (s) | Max ctx | Median reasoning tok | AW prefill t/s | AW decode t/s | AW draft accept | AW median reasoning tok |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| qwen38-27b-pi-q4xl-mtp-nb | 75.0 | 87.1% | 4.9 | 1426 | — | 1316.4 | 57.1 | 96.5% | — |
+| qwen4-35b-a3b-iq4xs-t06 | 421.8 | — | 17.4 | 4008 | 834 | 4653.3 | 91.3 | — | 108 |
+| qwen4-35b-a3b-iq4xs-low | 335.7 | — | 11.4 | 2767 | 222 | 4610.8 | 86.3 | — | 24 |
+| qwen4-35b-a3b-iq4xs-e8 | 405.4 | — | 20.5 | 7738 | 1051 | 4583.9 | 88.8 | — | 62 |
+| qwen4-35b-a3b-iq4nl-e8 | 394.2 | — | 19.7 | 4173 | 657 | 4648.2 | 86.8 | — | 124 |
+
+## Coding suite (L1-L5)
+
+Per-level pass counts (of N iterations) and mean score.
+
+| Model | L1 | L2 | L3 | L4 | L5 | Score |
+|---|---:|---:|---:|---:|---:|---:|
+| qwen38-27b-pi-q4xl-mtp-nb | 5/5 | 5/5 | 5/5 | 4/5 | 5/5 | 97.0 |
+| qwen4-35b-a3b-iq4xs-t06 | 5/5 | 5/5 | 4/5 | 5/5 | 4/5 | 93.0 |
+| qwen4-35b-a3b-iq4xs-low | 5/5 | 5/5 | 5/5 | 5/5 | 5/5 | 100.0 |
+| qwen4-35b-a3b-iq4xs-e8 | 4/5 | 5/5 | 5/5 | 5/5 | 4/5 | 93.0 |
+| qwen4-35b-a3b-iq4nl-e8 | 5/5 | 5/5 | 5/5 | 5/5 | 4/5 | 98.0 |
+
+## AgentWorldBench (world-modeling)
+
+Five-dimensional reference-grounded judge, 0-100 per domain.
+
+| Model | MCP | SEARCH | TERMINAL | SWE | ANDROID | WEB | OS | Overall | Coverage |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| qwen38-27b-pi-q4xl-mtp-nb | 30.0 | 17.5 | 42.5 | 50.0 | 75.0 | 32.5 | 85.0 | 47.5 | 14/14 |
+| qwen4-35b-a3b-iq4xs-t06 | 50.0 | 12.5 | 27.5 | 32.5 | 67.5 | 35.0 | 95.0 | 45.7 | 14/14 |
+| qwen4-35b-a3b-iq4xs-low | 45.0 | 10.0 | 35.0 | 2.5 | 45.0 | 27.5 | 95.0 | 37.1 | 14/14 |
+| qwen4-35b-a3b-iq4xs-e8 | 45.0 | 20.0 | 22.5 | 7.5 | 72.5 | 40.0 | 95.0 | 43.2 | 14/14 |
+| qwen4-35b-a3b-iq4nl-e8 | 40.0 | 22.5 | 12.5 | 52.5 | 67.5 | 30.0 | 95.0 | 45.7 | 14/14 |
+
+### Judge dimensions (mean 1-5)
+
+| Model | Format | Factuality | Consistency | Realism | Quality | Judge |
+|---|---:|---:|---:|---:|---:|---|
+| qwen38-27b-pi-q4xl-mtp-nb | 3.57 | 2.29 | 2.86 | 3.14 | 2.64 | opus |
+| qwen4-35b-a3b-iq4xs-t06 | 3.57 | 2.00 | 2.93 | 3.21 | 2.43 | opus |
+| qwen4-35b-a3b-iq4xs-low | 3.29 | 1.86 | 2.43 | 2.71 | 2.14 | opus |
+| qwen4-35b-a3b-iq4xs-e8 | 3.71 | 1.93 | 2.71 | 2.93 | 2.36 | opus |
+| qwen4-35b-a3b-iq4nl-e8 | 3.43 | 2.14 | 2.93 | 3.14 | 2.50 | opus |
+
+## Methodology caveats
+
+- SCREEN, not the final run: 5 coding iterations per arm (25 levels). Promotion rule: 25/25 levels AND E2 AND AgentWorld >= AW(pi) - 10 (promotion.json, gpumod.benchmarks.screen_promotion); the final ADOPT/KEEP rule is applied by C5 (verdict.py).
+- All arms on llama.cpp v1.1.1. The pi arm is qwen38-27b-pi-q4xl-mtp-nb, a twin of the production pick that differs only in build/port/alias; thinking OFF.
+- AgentWorld runs the deciding protocol only: each arm's own sampler recipe via --sampler (pi-nb non_thinking; -t06 thinking_coding, i.e. temp 0.6; -low/-e8 qwen4_thinking, temp 1.0). --gen-max-tokens 32768. The q545 --gen-temp 0.6 protocol is C5's secondary run.
+- Context and KV come from the presets: Qwen4 arms 212992 q8_0 K/V (-iq4nl-e8: 147456), no MTP, FA auto (smoke/ladder.md adopted rows); pi 163840 q4_0 K/V + MTP n2 (its preset, qwen38-27b-pi-q4xl-mtp-nb.yaml).
+- -low sets reasoning_effort low server-side; -e8 arms map the Q8_0 engram via --ple (lazy CPU mmap). One untimed warm-up request per arm runs before iteration 1; major faults are logged per arm in isolation.log.
