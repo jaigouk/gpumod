@@ -58,6 +58,12 @@ class ModelSpec:
     max_tokens: int = 32768
 
 
+# gpumod-bqt2: the model id the Strata engine serves on /v1/models (hand smoke,
+# 2026-12-06). Any runner that sends a `model` field to a Strata arm (AW --model)
+# uses this, not the registry id.
+STRATA_SERVED_MODEL_ID = "qwen4-35b-a3b-balanced"
+
+
 REGISTRY: dict[str, ModelSpec] = {
     "qwen36-27b": ModelSpec(
         id="qwen36-27b",
@@ -493,5 +499,90 @@ REGISTRY: dict[str, ModelSpec] = {
         port=7129,
         service_id="qwen38-27b-iq3xxs",
         sampler=THINKING_CODING,
+    ),
+    # gpumod-bqt2 retune arms (epic arms table). Ctx is not a registry field: E2
+    # reads it from each arm's adopted smoke/probes.jsonl row.
+    # S1: q545 thinking arm + --chat-template-kwargs reasoning_effort low (preset).
+    "qwen4-35b-a3b-iq4xs-low": ModelSpec(
+        id="qwen4-35b-a3b-iq4xs-low",
+        name="Qwen4-35B-A3B UD-IQ4_XS (thinking, effort low)",
+        architecture="moe-35B-A3B+engram",
+        repo="unsloth/Qwen4-35B-A3B-GGUF",
+        quant="UD-IQ4_XS",
+        file="Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+        port=7131,
+        service_id="qwen4-35b-a3b-iq4xs-low",
+        sampler=QWEN4_THINKING,
+    ),
+    # S2: registry-only. The unchanged q545 thinking preset (service + port 7126)
+    # driven with the 0.6 sampler, i.e. the q545 AW protocol as the deciding one.
+    "qwen4-35b-a3b-iq4xs-t06": ModelSpec(
+        id="qwen4-35b-a3b-iq4xs-t06",
+        name="Qwen4-35B-A3B UD-IQ4_XS (thinking, temp 0.6)",
+        architecture="moe-35B-A3B+engram",
+        repo="unsloth/Qwen4-35B-A3B-GGUF",
+        quant="UD-IQ4_XS",
+        file="Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+        port=7126,
+        service_id="qwen4-35b-a3b-iq4xs",
+        sampler=THINKING_CODING,
+    ),
+    # S3: UD-IQ4_XS weights + the Q8_0 engram via --ple (lazy, CPU-resident).
+    "qwen4-35b-a3b-iq4xs-e8": ModelSpec(
+        id="qwen4-35b-a3b-iq4xs-e8",
+        name="Qwen4-35B-A3B UD-IQ4_XS + Q8_0 engram (thinking)",
+        architecture="moe-35B-A3B+engram-q8",
+        repo="unsloth/Qwen4-35B-A3B-GGUF",
+        quant="UD-IQ4_XS + engram Q8_0",
+        file="Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+        port=7132,
+        service_id="qwen4-35b-a3b-iq4xs-e8",
+        sampler=QWEN4_THINKING,
+    ),
+    # S4: UD-IQ4_NL weights (~1 GB more VRAM, so ctx 147456 in the preset) + the
+    # Q8_0 engram via --ple. The C1 ladder kept Q8_0 (MemAvailable never < 2 GiB),
+    # hence -e8, not -e5.
+    "qwen4-35b-a3b-iq4nl-e8": ModelSpec(
+        id="qwen4-35b-a3b-iq4nl-e8",
+        name="Qwen4-35B-A3B UD-IQ4_NL + Q8_0 engram (thinking)",
+        architecture="moe-35B-A3B+engram-q8",
+        repo="unsloth/Qwen4-35B-A3B-GGUF",
+        quant="UD-IQ4_NL + engram Q8_0",
+        file="Qwen4-35B-A3B-UD-IQ4_NL-00001-of-00002.gguf",
+        port=7133,
+        service_id="qwen4-35b-a3b-iq4nl-e8",
+        sampler=QWEN4_THINKING,
+    ),
+    # S5/S6: Strata v0.2.28 Balanced pack, run as transient systemd-run user units
+    # named after the registry id (no preset). Served model id on the wire is
+    # STRATA_SERVED_MODEL_ID ("qwen4-35b-a3b-balanced"), not these keys; Strata also
+    # accepts requests with no `model` field and ignores any `model` string
+    # (smoke/strata.md, "Answers to the API questions"), so no request_model is
+    # needed (item 5 abandoned).
+    # Both arms were ABANDONED by C2 (no rung kept >= 1000 MiB VRAM free; abandon
+    # rows in smoke/probes.jsonl). The entries stay because the ticket lists S1-S6;
+    # verdict.py marks an abandoned arm ineligible with its reason.
+    "qwen4-35b-a3b-strata-bal": ModelSpec(
+        id="qwen4-35b-a3b-strata-bal",
+        name="Qwen4-35B-A3B Strata Balanced (thinking)",
+        architecture="moe-35B-A3B+engram",
+        repo="strata-engine/Qwen4-35B-A3B-Strata",
+        quant="Strata-Balanced",
+        file="Qwen4-35B-A3B-Balanced.strata",
+        port=7130,
+        service_id="qwen4-35b-a3b-strata-bal",
+        sampler=QWEN4_THINKING,
+    ),
+    # S6: S5 + --loop on (forces MTP off, one slot).
+    "qwen4-35b-a3b-strata-bal-loop": ModelSpec(
+        id="qwen4-35b-a3b-strata-bal-loop",
+        name="Qwen4-35B-A3B Strata Balanced + Loop (thinking)",
+        architecture="moe-35B-A3B+engram",
+        repo="strata-engine/Qwen4-35B-A3B-Strata",
+        quant="Strata-Balanced",
+        file="Qwen4-35B-A3B-Balanced.strata",
+        port=7136,
+        service_id="qwen4-35b-a3b-strata-bal-loop",
+        sampler=QWEN4_THINKING,
     ),
 }

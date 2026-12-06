@@ -12,6 +12,9 @@ and the `claude` CLI is logged in (`claude login`). Example:
   uv run python scripts/run_agentworld_benchmark.py \
       --model-name gemma4-e2b-qat-q2 --base-url http://localhost:7112/v1 \
       --sample 2 --output-dir docs/benchmarks/20260625_agentworld_worldmodel/
+
+``--sampler <sampler_config name>`` (gpumod-bqt2.3) sends that arm's full recipe
+instead of the temperature-only default; it excludes ``--gen-temp``.
 """
 
 from __future__ import annotations
@@ -33,8 +36,13 @@ from gpumod.benchmarks.agentworld.dataset import DOMAINS, load_samples
 from gpumod.benchmarks.agentworld.judge import ClaudeJudge
 from gpumod.benchmarks.agentworld.prompt import build_messages
 from gpumod.benchmarks.agentworld.scorer import DimensionScores, aggregate
+from gpumod.benchmarks.coding.sampler_config import config_names, get_config
 from gpumod.benchmarks.llama_server import count_tokens_sync, usage_reasoning_tokens
 from gpumod.benchmarks.normalizers import TextAnswerNormalizer
+
+DEFAULT_GEN_TEMP = 0.6
+# OpenAI SDK keyword arguments; every other sampler key goes in ``extra_body``.
+_OPENAI_SAMPLER_KWARGS = frozenset({"temperature", "top_p", "presence_penalty"})
 
 
 def parse_args() -> argparse.Namespace:
@@ -56,12 +64,56 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="claude -p --model (default: opus / CLAUDE_JUDGE_MODEL)",
     )
-    p.add_argument("--gen-temp", type=float, default=0.6)
+    # gpumod-bqt2.3: --sampler sends an arm's full recipe (the deciding protocol);
+    # --gen-temp alone is the q545 protocol. Neither -> temperature 0.6 only.
+    sampling = p.add_mutually_exclusive_group()
+    sampling.add_argument(
+        "--gen-temp",
+        type=float,
+        default=None,
+        help=f"temperature only (default {DEFAULT_GEN_TEMP} when --sampler is not given)",
+    )
+    sampling.add_argument(
+        "--sampler",
+        choices=config_names(),
+        default=None,
+        help="send this sampler_config recipe (top_k/min_p/repetition_penalty via extra_body)",
+    )
     # gpumod-8d9n: 2048 was spent entirely on reasoning by thinking arms; match
     # the coding runner's 32768 budget, with a timeout that covers it at ~20 t/s.
     p.add_argument("--gen-max-tokens", type=int, default=32768)
     p.add_argument("--gen-timeout", type=float, default=1800.0)
     return p.parse_args()
+
+
+def _sampling_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    """Sampler kwargs for ``chat.completions.create`` (gpumod-bqt2.3).
+
+    ``--sampler NAME`` sends the recipe's ``to_dict(exclude_defaults=True)``:
+    temperature/top_p/presence_penalty as OpenAI kwargs; top_k/min_p (and
+    repetition_penalty when not 1.0) in ``extra_body``, which llama-server reads
+    from the request body. Otherwise only ``temperature`` is sent.
+    """
+    if args.sampler is None:
+        temp = DEFAULT_GEN_TEMP if args.gen_temp is None else args.gen_temp
+        return {"temperature": temp}
+    values = get_config(args.sampler).to_dict(exclude_defaults=True)
+    kwargs = {k: v for k, v in values.items() if k in _OPENAI_SAMPLER_KWARGS}
+    kwargs["extra_body"] = {k: v for k, v in values.items() if k not in _OPENAI_SAMPLER_KWARGS}
+    return kwargs
+
+
+def _generation_block(args: argparse.Namespace, sampling: dict[str, Any]) -> dict[str, Any]:
+    """The result JSON's ``generation`` block; sampler keys only when ``--sampler`` is set."""
+    block: dict[str, Any] = {
+        "max_tokens": args.gen_max_tokens,
+        "temperature": sampling["temperature"],
+        "timeout_s": args.gen_timeout,
+    }
+    if args.sampler is not None:
+        block["sampler"] = args.sampler
+        block["sampler_values"] = get_config(args.sampler).to_dict(exclude_defaults=True)
+    return block
 
 
 def _gen_metrics(resp: Any) -> dict[str, Any]:
@@ -159,6 +211,7 @@ def main() -> int:
     print(f"Loaded {len(samples)} samples across {len(seen)} domains: {seen}")
 
     gen = OpenAI(base_url=args.base_url, api_key="not-needed", timeout=args.gen_timeout)
+    sampling = _sampling_kwargs(args)
     judge = ClaudeJudge(model=args.judge_model)
     # gpumod-nor9: strip <think> traces / route reasoning_content so reasoning
     # models are scored on their final prediction, not the raw CoT dump.
@@ -179,7 +232,7 @@ def main() -> int:
                     model=args.model,
                     messages=messages,  # type: ignore[arg-type]
                     max_tokens=args.gen_max_tokens,
-                    temperature=args.gen_temp,
+                    **sampling,
                 )
                 msg = resp.choices[0].message
                 content = msg.content or ""
@@ -226,11 +279,7 @@ def main() -> int:
             "via": "claude -p",
             "model": args.judge_model or "opus",
         },
-        "generation": {
-            "max_tokens": args.gen_max_tokens,
-            "temperature": args.gen_temp,
-            "timeout_s": args.gen_timeout,
-        },
+        "generation": _generation_block(args, sampling),
         "sample_per_domain": args.sample,
         "n_scored": len(scored),
         # gpumod-8d9n: answers cut off by max_tokens (finish_reason == "length").

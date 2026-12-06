@@ -89,6 +89,7 @@ gpumod ships 40+ presets in `presets/llm/`, `presets/vllm/`, and
 | `gemma4-12b-q4` / `-q5` / `-q8` | llama.cpp | Gemma 4 12B IT | 14-17 GB | Quality ladder |
 | `qwen35-27b-q4` / `-q3` | llama.cpp | Qwen 3.5 27B dense | 18-20 GB | Dense (all params active) |
 | `qwen35-35b-a3b-*` | llama.cpp | Qwen 3.5 35B-A3B MoE | 18-22 GB | Several imatrix variants |
+| `qwen4-35b-a3b-iq4xs-low` / `-iq4xs-e8` / `-iq4nl-e8` | llama.cpp | Qwen4-35B-A3B MoE (UD-IQ4_XS / UD-IQ4_NL) | 23 GB | Retune bench arms S1/S3/S4 (gpumod-bqt2), not production: effort low; `--ple` Q8_0 engram; IQ4_NL + `--ple` Q8_0 at 147456 ctx |
 | `llama-3.1-8b` | vLLM | Llama 3.1 8B Instruct | 8 GB | Small reference |
 | `mistral-7b` | vLLM | Mistral 7B v0.3 | 6 GB | Small reference |
 
@@ -280,6 +281,22 @@ demand-paged and reclaimable, so the 0.9 full-residency premise does not hold:
   mmap, paged in only by long prompts (−5 to −6 GB MemAvailable measured in
   q545.2). Required = 30552 × 0.6 + 1024 = 19355 MiB, against ~21223 MiB idle
   MemAvailable on the eGPU host (the 0.9 default would require 28520 MiB).
+- `qwen4-35b-a3b-iq4xs-low` (bench arm S1, gpumod-bqt2.3): `0.6`, the q545
+  preset's value. No `--ple`, so RAMCheck still sizes 30552 MiB → 19355 MiB
+  required; the C1 ladder's measured peak drop (8698 MiB) gives
+  max(0.6, 0.35) = 0.6.
+- `qwen4-35b-a3b-iq4xs-e8` and `qwen4-35b-a3b-iq4nl-e8` (bench arms S3/S4):
+  `0.3`. **`--ple` caveat:** these presets map the 20752 MiB Q8_0 engram via
+  `--ple`, so RAMCheck sizes them at 40318 / 41334 MiB (gpumod-8dk2). The q545
+  value 0.6 would then require 25214 / 25824 MiB, more than the 20978–22574 MiB
+  idle MemAvailable on the blank eGPU host, and preflight would refuse the
+  start. The C1 ladder (2026-12-06, rung d) measured peak drops of only 5504 /
+  5226 MiB, and showed they are mostly llama-server's anonymous host prompt
+  cache (capped by `--cache-ram`, default 8192 MiB), not engram paging (the
+  table is file-backed, reclaimable page cache). The factor therefore covers a
+  full prompt cache: ceil₀.₀₅((8192 + 8K RSS + 1024) ÷ size) = 0.30 for both,
+  i.e. 13119 / 13424 MiB required. The value and its derivation are in each
+  preset header and pinned by `tests/unit/test_preset_bench_qwen4_retune.py`.
 
 ### Preflight VRAMCheck and MTP accounting
 

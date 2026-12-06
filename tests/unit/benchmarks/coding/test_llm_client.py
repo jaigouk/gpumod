@@ -851,3 +851,45 @@ class TestCountTokensSync:
             "json": {"content": "abc"},
             "timeout": TOKENIZE_TIMEOUT_SECONDS,
         }
+
+
+# ---------------------------------------------------------------------------
+# gpumod-bqt2.3 item 5: no `model` field / request_model (ABANDONed by data)
+# ---------------------------------------------------------------------------
+
+
+class TestNoModelFieldPinned:
+    """Pins the item-5 decision: the coding client sends no ``model`` field.
+
+    The C2 Strata smoke answered the trigger question:
+    docs/benchmarks/20261205_qwen4_retune_vs_qwen38pi/smoke/strata.md, section
+    "Answers to the API questions" - a request with no ``model`` field returns
+    HTTP 200, and any ``model`` string is accepted and ignored. The runner's exact
+    body (with repetition_penalty, without ``model``) also returns 200. So no
+    ``ModelSpec.request_model`` / client ``model`` arg is added. Revisit only if a
+    future engine rejects model-less requests.
+    """
+
+    @pytest.mark.asyncio
+    async def test_request_body_has_no_model_field(self) -> None:
+        from gpumod.benchmarks.coding.llm_client import LlamaCppClient
+
+        client = LlamaCppClient(base_url="http://localhost:7130")
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        mock_response.headers = {}
+        client._client = AsyncMock()
+        client._client.post = AsyncMock(return_value=mock_response)
+
+        await client.generate("prompt", temperature=1.0, repetition_penalty=1.05)
+
+        body = client._client.post.call_args.kwargs["json"]
+        assert "model" not in body
+        assert body["repetition_penalty"] == 1.05
+
+    def test_model_spec_has_no_request_model(self) -> None:
+        import dataclasses
+
+        from gpumod.benchmarks.model_registry import ModelSpec
+
+        assert "request_model" not in {f.name for f in dataclasses.fields(ModelSpec)}
