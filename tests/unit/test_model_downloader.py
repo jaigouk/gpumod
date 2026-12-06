@@ -9,6 +9,7 @@ Tests cover:
 
 from __future__ import annotations
 
+import struct
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -194,6 +195,105 @@ class TestModelFileCheck:
         assert result.passed is True
         assert result.severity == "info"
         assert "skipped" in result.message.lower()
+
+    # gpumod-8dk2: llama.cpp --ple / --shard extra files
+
+    @staticmethod
+    def _write_gguf_header(path: Path, tensor_names: list[str]) -> Path:
+        """Minimal GGUF v3 header (no KVs) listing ``tensor_names``."""
+        out = b"GGUF" + struct.pack("<IQQ", 3, len(tensor_names), 0)
+        for name in tensor_names:
+            raw = name.encode()
+            out += struct.pack("<Q", len(raw)) + raw + struct.pack("<IQQIQ", 2, 4, 8, 8, 0)
+        path.write_bytes(out)
+        return path
+
+    def _ple_service(self, shard1: Path, extra_args: str) -> MagicMock:
+        service = self._split_service(shard1)
+        service.extra_config["unit_vars"]["extra_args"] = extra_args
+        return service
+
+    async def test_missing_ple_file_fails_and_lists_it(self, tmp_models_dir: Path) -> None:
+        """A --ple file that is not on disk fails, naming it, with no download hint."""
+        shard1 = tmp_models_dir / "M-IQ4_XS-00001-of-00002.gguf"
+        shard1.write_bytes(b"a")
+        (tmp_models_dir / "M-IQ4_XS-00002-of-00002.gguf").write_bytes(b"b")
+        missing = tmp_models_dir / "engram-Q8_0.gguf_file"
+
+        check = ModelFileCheck()
+        result = await check.check(self._ple_service(shard1, f"--ple {missing} --parallel 1"))
+
+        assert result.passed is False
+        assert result.severity == "error"
+        assert "Missing --ple/--shard file(s)" in result.message
+        assert str(missing) in result.message
+        assert check.get_download_info() is None
+
+    async def test_absent_shard2_passes_when_ple_only_extra_present(
+        self, tmp_models_dir: Path
+    ) -> None:
+        """llama.cpp skips an absent shard 2 when a PLE-only --ple file is given."""
+        shard1 = tmp_models_dir / "M-IQ4_XS-00001-of-00002.gguf"
+        shard1.write_bytes(b"a")
+        ple = self._write_gguf_header(
+            tmp_models_dir / "engram-Q8_0.gguf_file", ["per_layer_token_embd.weight"]
+        )
+
+        check = ModelFileCheck()
+        result = await check.check(self._ple_service(shard1, f"--ple {ple}"))
+
+        assert result.passed is True
+        assert result.severity == "info"
+        assert "shard 2/2 absent: covered by PLE-only --ple file engram-Q8_0.gguf_file" in (
+            result.message
+        )
+
+    async def test_present_ple_only_shard2_with_ple_only_extra_passes(
+        self, tmp_models_dir: Path
+    ) -> None:
+        """Shard 2 on disk and itself PLE-only: skipped by llama.cpp, still a pass."""
+        shard1 = tmp_models_dir / "M-IQ4_XS-00001-of-00002.gguf"
+        shard1.write_bytes(b"a")
+        self._write_gguf_header(
+            tmp_models_dir / "M-IQ4_XS-00002-of-00002.gguf", ["per_layer_token_embd.weight"]
+        )
+        ple = self._write_gguf_header(
+            tmp_models_dir / "engram-Q8_0.gguf_file", ["per_layer_token_embd.weight"]
+        )
+
+        result = await ModelFileCheck().check(self._ple_service(shard1, f"--ple {ple}"))
+
+        assert result.passed is True
+        assert "All 2 GGUF shards present" in result.message
+
+    async def test_unbalanced_quote_in_extra_args_keeps_strict_shard_rule(
+        self, tmp_models_dir: Path
+    ) -> None:
+        """Unparseable extra_args must not raise; the all-shards rule applies."""
+        shard1 = tmp_models_dir / "M-IQ4_XS-00001-of-00002.gguf"
+        shard1.write_bytes(b"a")
+
+        result = await ModelFileCheck().check(self._ple_service(shard1, "--alias 'oops"))
+
+        assert result.passed is False
+        assert "Missing GGUF shard(s) 2/2" in result.message
+
+    async def test_absent_shard2_fails_when_extra_not_ple_only(self, tmp_models_dir: Path) -> None:
+        """A real (non-PLE) --shard extra keeps the strict all-shards rule."""
+        shard1 = tmp_models_dir / "M-IQ4_XS-00001-of-00002.gguf"
+        shard1.write_bytes(b"a")
+        shard2 = tmp_models_dir / "M-IQ4_XS-00002-of-00002.gguf"
+        extra = self._write_gguf_header(
+            tmp_models_dir / "extra.gguf", ["blk.0.ffn.weight", "blk.1.ffn.weight"]
+        )
+
+        check = ModelFileCheck()
+        result = await check.check(self._ple_service(shard1, f"--shard {extra}"))
+
+        assert result.passed is False
+        assert result.severity == "error"
+        assert result.remediation is not None
+        assert str(shard2) in result.remediation
 
 
 # ---------------------------------------------------------------------------

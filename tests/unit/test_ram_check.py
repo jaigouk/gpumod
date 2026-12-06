@@ -11,19 +11,18 @@ Tests cover:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import struct
+from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 
 from gpumod.preflight.ram_check import (
     DEFAULT_MIN_FREE_MB,
     DEFAULT_MMAP_OVERHEAD_FACTOR,
     RAMCheck,
 )
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -675,3 +674,132 @@ class TestRAMCheckSplitGguf:
 
         assert result.passed is False
         assert result.severity == "error"
+
+
+# ---------------------------------------------------------------------------
+# gpumod-8dk2: llama.cpp --ple engram file
+# ---------------------------------------------------------------------------
+
+
+def _make_ple_gguf(path: Path, size_mb: int) -> Path:
+    """A sparse file whose GGUF v3 header holds one ``per_layer_token_embd.weight``
+    tensor (PLE-only, as llama.cpp's probe defines it), padded to ``size_mb``."""
+    name = b"per_layer_token_embd.weight"
+    header = (
+        b"GGUF"
+        + struct.pack("<IQQ", 3, 1, 0)
+        + struct.pack("<Q", len(name))
+        + name
+        + struct.pack("<IQQIQ", 2, 4, 8, 8, 0)
+    )
+    path.write_bytes(header)
+    with path.open("r+b") as f:
+        f.truncate(size_mb * 1024 * 1024)
+    return path
+
+
+class TestRAMCheckPleShard:
+    """RAMCheck sizes what llama.cpp maps: shard 1 + the ``--ple`` file, with the
+    backbone's own PLE shard 2 skipped (gpumod-8dk2)."""
+
+    @staticmethod
+    def _svc(model_path: Path, extra_args: str) -> Any:
+        svc = _make_mock_service(model_path=str(model_path))
+        svc.extra_config["unit_vars"]["extra_args"] = extra_args
+        return svc
+
+    @pytest.mark.asyncio
+    async def test_ple_file_replaces_skipped_shard2_in_sum(self, tmp_path: Path) -> None:
+        meminfo = tmp_path / "meminfo"
+        _write_meminfo(meminfo, mem_available_mb=1000)
+        shard1 = _make_gguf(tmp_path / "m-00001-of-00002.gguf", size_mb=2000)
+        _make_ple_gguf(tmp_path / "m-00002-of-00002.gguf", size_mb=1100)
+        ple = _make_ple_gguf(tmp_path / "engram-Q8_0.gguf_file", size_mb=2100)
+
+        check = RAMCheck(meminfo_path=meminfo, mmap_overhead_factor=1.0)
+        result = await check.check(self._svc(shard1, f"--ple {ple} -ot per_layer_token_embd=CPU"))
+
+        assert result.passed is False
+        assert "model 4100 MB" in result.message
+
+    @pytest.mark.asyncio
+    async def test_no_ple_flag_keeps_sum_of_all_shards(self, tmp_path: Path) -> None:
+        meminfo = tmp_path / "meminfo"
+        _write_meminfo(meminfo, mem_available_mb=1000)
+        shard1 = _make_gguf(tmp_path / "m-00001-of-00002.gguf", size_mb=2000)
+        _make_ple_gguf(tmp_path / "m-00002-of-00002.gguf", size_mb=1100)
+
+        check = RAMCheck(meminfo_path=meminfo, mmap_overhead_factor=1.0)
+        result = await check.check(
+            self._svc(shard1, "--lazy-mode on -ot per_layer_token_embd=CPU")
+        )
+
+        assert result.passed is False
+        assert "model 3100 MB" in result.message
+
+    @pytest.mark.asyncio
+    async def test_ple_with_factor_override_uses_corrected_denominator(
+        self, tmp_path: Path
+    ) -> None:
+        meminfo = tmp_path / "meminfo"
+        # (2000 + 2100) * 0.6 + 1024 = 3484 required. 3483 fails; the old
+        # denominator (2000 + 1100) * 0.6 + 1024 = 2884 would have passed.
+        _write_meminfo(meminfo, mem_available_mb=3483)
+        shard1 = _make_gguf(tmp_path / "m-00001-of-00002.gguf", size_mb=2000)
+        _make_ple_gguf(tmp_path / "m-00002-of-00002.gguf", size_mb=1100)
+        ple = _make_ple_gguf(tmp_path / "engram-Q8_0.gguf_file", size_mb=2100)
+        svc = self._svc(shard1, f"--ple={ple}")
+        svc.extra_config["unit_vars"]["mmap_overhead_factor"] = 0.6
+
+        result = await RAMCheck(meminfo_path=meminfo).check(svc)
+
+        assert result.passed is False
+        assert "3484 MB required" in result.message
+        assert "model 4100 MB * 0.6" in result.message
+
+    @pytest.mark.asyncio
+    async def test_unbalanced_quote_in_extra_args_does_not_raise(self, tmp_path: Path) -> None:
+        """Unparseable extra_args keep today's sizing (no --ple seen), never raise."""
+        meminfo = tmp_path / "meminfo"
+        _write_meminfo(meminfo, mem_available_mb=1000)
+        shard1 = _make_gguf(tmp_path / "m-00001-of-00002.gguf", size_mb=2000)
+        _make_gguf(tmp_path / "m-00002-of-00002.gguf", size_mb=1100)
+
+        check = RAMCheck(meminfo_path=meminfo, mmap_overhead_factor=1.0)
+        result = await check.check(self._svc(shard1, "--alias 'unterminated"))
+
+        assert result.passed is False
+        assert "model 3100 MB" in result.message
+
+
+def _load_preset_unit_vars(preset_id: str) -> dict[str, Any]:
+    preset_file = Path(__file__).resolve().parents[2] / f"presets/llm/{preset_id}.yaml"
+    unit_vars: dict[str, Any] = yaml.safe_load(preset_file.read_text())["unit_vars"]
+    return unit_vars
+
+
+class TestRAMCheckQwen4PresetUnchanged:
+    """The shipped qwen4-35b-a3b-iq4xs preset passes no ``--ple``, so its RAMCheck
+    still sums both split shards with factor 0.6 (gpumod-8dk2 regression)."""
+
+    @pytest.mark.asyncio
+    async def test_iq4xs_preset_unit_vars_still_sum_both_shards(self, tmp_path: Path) -> None:
+        unit_vars = _load_preset_unit_vars("qwen4-35b-a3b-iq4xs")
+        assert "--ple" not in unit_vars["extra_args"]
+        assert "--shard" not in unit_vars["extra_args"]
+
+        meminfo = tmp_path / "meminfo"
+        _write_meminfo(meminfo, mem_available_mb=1000)
+        name = Path(unit_vars["model_path"]).name
+        shard1 = _make_gguf(tmp_path / name, size_mb=2000)
+        _make_ple_gguf(tmp_path / name.replace("00001-of", "00002-of"), size_mb=1100)
+        svc = _make_mock_service(model_path=str(shard1))
+        svc.extra_config["unit_vars"].update(
+            {k: v for k, v in unit_vars.items() if k != "model_path"}
+        )
+
+        result = await RAMCheck(meminfo_path=meminfo).check(svc)
+
+        # (2000 + 1100) * 0.6 = 1860 + 1024 floor
+        assert "2884 MB required" in result.message
+        assert "model 3100 MB * 0.6" in result.message

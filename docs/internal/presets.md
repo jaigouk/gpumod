@@ -253,6 +253,22 @@ the missing paths plus an `hf download <model_id> --include
 llama-server fail at `ExecStart`. Non-split `model_path`-only presets are
 still skipped by `model_file`.
 
+**`--ple` / `--shard` files** (gpumod-8dk2): llama.cpp attaches extra GGUF
+files named by `--ple FILE[,FILE...]` (alias `--shard`, repeatable) in
+`unit_vars.extra_args`. If any of them is **PLE-only** (its header holds exactly
+one tensor, `per_layer_token_embd.weight`), llama.cpp skips each backbone shard
+k ≥ 2 that is absent or itself PLE-only, and maps the `--ple` file instead.
+Preflight mirrors that rule: RAMCheck's `model_size` is the sum over the files
+llama.cpp actually maps (shard 1 + the `--ple` file, not shard 1 + the quant's
+own shard 2), and `model_file` fails when a `--ple`/`--shard` file is missing,
+but passes with shard 2 absent when a PLE-only `--ple` file covers it. For
+Qwen4-35B-A3B UD-IQ4_XS that moves `model_size` from 30552 MiB (plain split) to
+40318 MiB (+ engram Q8_0) or 34214 MiB (+ engram Q5_1). The `--ple` table is a
+lazy CPU mmap, so recalibrate `mmap_overhead_factor` for a `--ple` preset
+against this **corrected** denominator (peak ΔMemAvailable ÷ (shard 1 + `--ple`
+file)); a factor carried over from the plain split over-requires (at 0.6, XS +
+Q8_0 needs 25214 MiB).
+
 **`unit_vars.mmap_overhead_factor`** (gpumod-3kf7) overrides the factor per
 preset (valid range 0–1.1; invalid values are ignored). Use it when part of
 the model is a **permanent, lazily-mmapped CPU-resident split** that is
