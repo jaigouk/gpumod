@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from gpumod.benchmarks.coding.sampler_config import (
     GEMMA_CODING,
@@ -23,7 +24,7 @@ from gpumod.benchmarks.coding.sampler_config import (
     THINKING_CODING,
     VIBETHINKER_CODING,
 )
-from gpumod.benchmarks.model_registry import REGISTRY, ModelSpec
+from gpumod.benchmarks.model_registry import REGISTRY, STRATA_SERVED_MODEL_ID, ModelSpec
 from gpumod.benchmarks.normalizers import CodeAnswerNormalizer
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -83,6 +84,13 @@ EXPECTED_IDS = {
     "qwen4-35b-a3b-iq4xs-nothink",
     # gpumod-w9of bench arm
     "qwen38-27b-iq3xxs",
+    # gpumod-bqt2.3 retune arms (S4 = -e8: the C1 ladder kept the Q8_0 engram)
+    "qwen4-35b-a3b-iq4xs-low",
+    "qwen4-35b-a3b-iq4xs-t06",
+    "qwen4-35b-a3b-iq4xs-e8",
+    "qwen4-35b-a3b-iq4nl-e8",
+    "qwen4-35b-a3b-strata-bal",
+    "qwen4-35b-a3b-strata-bal-loop",
 }
 
 
@@ -254,3 +262,81 @@ class TestModelJsonSchemaUnchanged:
         identity = runner._model_identity(spec)
         assert set(identity.keys()) == set(baseline["model"].keys())
         assert set(identity["sampler"].keys()) == set(baseline["model"]["sampler"].keys())
+
+
+class TestQwen4RetuneEntries:
+    """gpumod-bqt2.3 arms S1, S2, S3, S5, S6 (epic arms table)."""
+
+    LLAMACPP = ("qwen4-35b-a3b-iq4xs-low", "qwen4-35b-a3b-iq4xs-e8", "qwen4-35b-a3b-iq4nl-e8")
+    STRATA = ("qwen4-35b-a3b-strata-bal", "qwen4-35b-a3b-strata-bal-loop")
+    T06 = "qwen4-35b-a3b-iq4xs-t06"
+    # Arms from before this epic; their ports/services are already taken by design.
+    PRE_EXISTING = frozenset({"qwen4-35b-a3b-iq4xs", "qwen4-35b-a3b-iq4xs-nothink"})
+
+    def test_qwen4_retune_samplers(self) -> None:
+        for key in (*self.LLAMACPP, *self.STRATA):
+            assert REGISTRY[key].sampler == QWEN4_THINKING, key
+        assert REGISTRY[self.T06].sampler == THINKING_CODING
+
+    def test_t06_entry_reuses_q545_service(self) -> None:
+        t06, q545 = REGISTRY[self.T06], REGISTRY["qwen4-35b-a3b-iq4xs"]
+        assert t06.service_id == "qwen4-35b-a3b-iq4xs"
+        assert t06.port == 7126
+        for field in ("repo", "quant", "file", "architecture"):
+            assert getattr(t06, field) == getattr(q545, field), field
+
+    def test_llamacpp_entries_identity(self) -> None:
+        ports = {
+            "qwen4-35b-a3b-iq4xs-low": (7131, "UD-IQ4_XS"),
+            "qwen4-35b-a3b-iq4xs-e8": (7132, "UD-IQ4_XS"),
+            "qwen4-35b-a3b-iq4nl-e8": (7133, "UD-IQ4_NL"),
+        }
+        for key, (port, quant) in ports.items():
+            spec = REGISTRY[key]
+            assert spec.service_id == key
+            assert spec.port == port
+            assert spec.repo == "unsloth/Qwen4-35B-A3B-GGUF"
+            assert spec.file == f"Qwen4-35B-A3B-{quant}-00001-of-00002.gguf"
+            assert spec.quant.startswith(quant)
+            assert spec.architecture.startswith("moe-35B-A3B+engram")
+
+    def test_strata_entries_identity(self) -> None:
+        ports = {"qwen4-35b-a3b-strata-bal": 7130, "qwen4-35b-a3b-strata-bal-loop": 7136}
+        for key, port in ports.items():
+            spec = REGISTRY[key]
+            assert spec.port == port
+            assert spec.service_id == key  # transient systemd-run unit name
+            assert spec.repo == "strata-engine/Qwen4-35B-A3B-Strata"
+            assert spec.file == "Qwen4-35B-A3B-Balanced.strata"
+            assert spec.quant == "Strata-Balanced"
+
+    def test_strata_served_model_id(self) -> None:
+        # /v1/models on the hand smoke (2026-12-06); the registry ids stay -strata-bal*.
+        assert STRATA_SERVED_MODEL_ID == "qwen4-35b-a3b-balanced"
+        assert STRATA_SERVED_MODEL_ID not in REGISTRY
+
+    def test_retune_ports_unique_among_registry_and_presets(self) -> None:
+        presets = {}
+        for path in (_REPO_ROOT / "presets").rglob("*.yaml"):
+            raw = yaml.safe_load(path.read_text())
+            if isinstance(raw, dict) and "id" in raw:
+                presets[raw["id"]] = raw.get("port")
+        retune = [
+            spec
+            for key, spec in REGISTRY.items()
+            if key.startswith("qwen4-35b-a3b-") and key not in self.PRE_EXISTING
+        ]
+        assert len(retune) >= 5
+        checked = []
+        for spec in retune:
+            # S2 deliberately reuses an existing preset (service + port 7126): exempt.
+            if spec.service_id != spec.id and spec.service_id in presets:
+                assert presets[spec.service_id] == spec.port, spec.id
+                continue
+            others = [s.port for k, s in REGISTRY.items() if k != spec.id]
+            assert spec.port not in others, spec.id
+            # The arm's own preset (Part B) may carry the same port.
+            preset_ports = [p for pid, p in presets.items() if pid != spec.service_id]
+            assert spec.port not in preset_ports, spec.id
+            checked.append(spec.port)
+        assert sorted(checked) == [7130, 7131, 7132, 7133, 7136]

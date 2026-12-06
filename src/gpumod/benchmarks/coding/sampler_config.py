@@ -175,6 +175,11 @@ _CONFIGS: dict[str, SamplerConfig] = {
 }
 
 
+def config_names() -> list[str]:
+    """Sorted names accepted by :func:`get_config` (e.g. for CLI ``choices``)."""
+    return sorted(_CONFIGS)
+
+
 def get_config(name: str) -> SamplerConfig:
     """Get a sampler config by name.
 

@@ -369,3 +369,135 @@ def test_main_records_budget_and_truncation(
     assert result["generation"] == {"max_tokens": 8192, "temperature": 0.6, "timeout_s": 1800.0}
     assert result["n_truncated"] == 1
     assert [r["finish_reason"] for r in result["records"]] == ["stop", "length"]
+
+
+# --- gpumod-bqt2.3: per-arm recipe sampler (--sampler) ------------------------
+
+
+def test_config_names_lists_every_registered_sampler() -> None:
+    from gpumod.benchmarks.coding import sampler_config
+
+    names = sampler_config.config_names()
+    assert "qwen4_thinking" in names
+    assert "non_thinking" in names
+    assert list(names) == sorted(names)
+    for name in names:
+        sampler_config.get_config(name)  # every listed name resolves
+
+
+def _run_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *extra: str) -> MagicMock:
+    """Run main() on one fake sample; return the fake OpenAI client."""
+    openai_client = MagicMock()
+    openai_client.chat.completions.create.return_value = _completion()
+    judge = MagicMock()
+    judge.score.return_value = DimensionScores(3, 3, 3, 3, 3)
+    sample = SimpleNamespace(task="mcp", id="s1", turn_idx=0, ground_truth="obs")
+    monkeypatch.setattr(aw, "OpenAI", MagicMock(return_value=openai_client))
+    monkeypatch.setattr(aw, "ClaudeJudge", MagicMock(return_value=judge))
+    monkeypatch.setattr(aw, "load_samples", MagicMock(return_value=[sample]))
+    monkeypatch.setattr(aw, "build_messages", MagicMock(return_value=[]))
+    monkeypatch.setattr(aw.httpx, "Client", MagicMock())
+    _parse(monkeypatch, *extra, out=str(tmp_path))
+    assert aw.main() == 0
+    return openai_client
+
+
+def _create_kwargs(client: MagicMock) -> dict[str, Any]:
+    call = client.chat.completions.create.call_args
+    assert call is not None
+    return dict(call.kwargs)
+
+
+def test_sampler_flag_sends_full_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _run_main(tmp_path, monkeypatch, "--sampler", "qwen4_thinking")
+
+    kw = _create_kwargs(client)
+    assert kw["temperature"] == 1.0
+    assert kw["top_p"] == 0.95
+    assert kw["presence_penalty"] == 0.0
+    assert kw["extra_body"] == {"top_k": 20, "min_p": 0.0}
+
+
+def test_sampler_sends_repetition_penalty_when_not_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _run_main(tmp_path, monkeypatch, "--sampler", "gemma_coding")
+
+    kw = _create_kwargs(client)
+    assert kw["temperature"] == 1.0
+    assert kw["extra_body"] == {"top_k": 64, "min_p": 0.0, "repetition_penalty": 1.05}
+
+
+def test_sampler_non_thinking_sends_presence_penalty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # pi's deciding protocol (pushback 8): NON_THINKING 0.7 / 0.8 / 20 / 0 / pp 1.5.
+    client = _run_main(tmp_path, monkeypatch, "--sampler", "non_thinking")
+
+    kw = _create_kwargs(client)
+    assert (kw["temperature"], kw["top_p"], kw["presence_penalty"]) == (0.7, 0.8, 1.5)
+    assert kw["extra_body"] == {"top_k": 20, "min_p": 0.0}
+
+
+def test_sampler_and_gen_temp_mutually_exclusive(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        _parse(monkeypatch, "--sampler", "qwen4_thinking", "--gen-temp", "0.6")
+    assert exc.value.code == 2
+    assert "not allowed with" in capsys.readouterr().err
+
+
+def test_unknown_sampler_rejected(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        _parse(monkeypatch, "--sampler", "no_such_sampler")
+    assert exc.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+
+def test_default_still_temp_0_6_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _run_main(tmp_path, monkeypatch)
+
+    kw = _create_kwargs(client)
+    assert set(kw) == {"model", "messages", "max_tokens", "temperature"}
+    assert kw["temperature"] == 0.6
+    result = json.loads((tmp_path / "result_agentworld_arm.json").read_text())
+    assert result["generation"]["temperature"] == 0.6
+    assert "sampler" not in result["generation"]
+
+
+def test_gen_temp_alone_still_works(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _run_main(tmp_path, monkeypatch, "--gen-temp", "0.3")
+
+    kw = _create_kwargs(client)
+    assert set(kw) == {"model", "messages", "max_tokens", "temperature"}
+    assert kw["temperature"] == 0.3
+
+
+def test_result_records_sampler_name_and_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run_main(tmp_path, monkeypatch, "--sampler", "qwen4_thinking")
+
+    gen = json.loads((tmp_path / "result_agentworld_arm.json").read_text())["generation"]
+    assert gen["sampler"] == "qwen4_thinking"
+    assert gen["sampler_values"] == {
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+    }
+    assert gen["temperature"] == 1.0
+
+
+def test_model_flag_is_sent_for_strata_served_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Strata serves the model as qwen4-35b-a3b-balanced (C2 smoke); AW sends --model.
+    client = _run_main(
+        tmp_path, monkeypatch, "--sampler", "qwen4_thinking", "--model", "qwen4-35b-a3b-balanced"
+    )
+    assert _create_kwargs(client)["model"] == "qwen4-35b-a3b-balanced"
