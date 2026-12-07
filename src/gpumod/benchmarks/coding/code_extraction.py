@@ -23,6 +23,7 @@ Pure function, no I/O. Safe to use everywhere the script previously called
 from __future__ import annotations
 
 import ast
+import builtins
 import textwrap
 import warnings
 from dataclasses import dataclass
@@ -127,7 +128,14 @@ class Extraction:
     """
 
     code: str
-    rule: Literal["longest_parsing", "first_python", "first_bare", "unfenced", "empty"]
+    rule: Literal[
+        "longest_parsing",
+        "first_python",
+        "first_bare",
+        "unfenced",
+        "empty",
+        "final_self_contained",
+    ]
     fence_index: int | None
     fence_count: int
 
@@ -181,6 +189,107 @@ def extract_with_provenance(response: str) -> Extraction:
 
     return Extraction(
         code=response.strip(), rule="unfenced", fence_index=None, fence_count=py_count
+    )
+
+
+def _v2_fences(text: str) -> list[tuple[int, str]]:
+    """The (index, dedented code) pairs of every ```python fence, v1's split."""
+    parts = text.split("```python")
+    return [
+        (index, textwrap.dedent(part.split("```")[0]).strip())
+        for index, part in enumerate(parts[1:])
+    ]
+
+
+def _top_level_defines(tree: ast.Module, names: frozenset[str]) -> bool:
+    """Whether every name in ``names`` is defined at module top level.
+
+    Top level means function/class defs and simple ``Assign`` targets in the
+    module body (the v2 rule's definition, gpumod-n40t.4).
+    """
+    defined: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defined.add(node.name)
+        elif isinstance(node, ast.Assign):
+            defined.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            defined.add(node.target.id)
+    return names <= defined
+
+
+def _binding_set(tree: ast.AST) -> set[str]:
+    """The prototype's scope-ignoring binding set over the WHOLE tree.
+
+    Union of def/class names, ``Name`` with Store/Del ctx, ``arg`` names,
+    import aliases (first dotted component, or the ``asname``),
+    ``ExceptHandler.name``, plus ``builtins`` and ``__name__``/``__file__``.
+    No scope analysis: a name bound inside any function still counts as
+    bound (accepted imprecision — it matches the prototype gpumod-n40t.4's
+    flip numbers come from).
+    """
+    bound: set[str] = set(dir(builtins)) | {"__name__", "__file__"}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            bound.add(node.id)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, ast.alias):
+            bound.add(node.asname or node.name.split(".")[0])
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound.add(node.name)
+    return bound
+
+
+def _self_contained(tree: ast.Module) -> bool:
+    """Every ``Name`` Load id in the tree is in the binding set."""
+    bound = _binding_set(tree)
+    return all(
+        node.id in bound
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+    )
+
+
+def extract_v2_with_provenance(response: str, required_names: frozenset[str]) -> Extraction:
+    """The fence-v2 rule: the LAST self-contained answer fence.
+
+    With fewer than two ```python fences (after the v1 unwrap/normalise) the
+    v1 result is returned unchanged. Otherwise a candidate fence is one that
+    is non-empty, ``ast.parse``-s, defines every ``required_names`` name at
+    top level, and is self-contained under the scope-ignoring binding set
+    (see :func:`_binding_set`). The LAST candidate wins
+    (``rule="final_self_contained"``); with no candidate the v1 result is
+    returned (its ``rule`` says which v1 branch fired).
+    """
+    if not response:
+        return extract_with_provenance(response)
+    unwrapped = _unwrap_artifact_response(response)
+    if unwrapped.count("```python") < 2:
+        return extract_with_provenance(response)
+    candidates: list[tuple[int, str]] = []
+    for index, code in _v2_fences(unwrapped):
+        if not code or not _parses(code):
+            continue
+        try:
+            tree = ast.parse(code)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            continue
+        if required_names and not _top_level_defines(tree, required_names):
+            continue
+        if not _self_contained(tree):
+            continue
+        candidates.append((index, code))
+    if not candidates:
+        return extract_with_provenance(response)
+    index, code = candidates[-1]
+    return Extraction(
+        code=code,
+        rule="final_self_contained",
+        fence_index=index,
+        fence_count=unwrapped.count("```python"),
     )
 
 

@@ -32,7 +32,6 @@ import hashlib
 import json
 import subprocess
 import sys
-from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,11 +39,6 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict
 
-from gpumod.benchmarks.coding.code_extraction import (
-    Extraction,
-    extract_with_provenance,
-    split_artifact_response,
-)
 from gpumod.benchmarks.coding.grading import (
     GRADER_VERSION,
     RULES,
@@ -55,6 +49,8 @@ from gpumod.benchmarks.coding.levels import PytestValidator, ValidationResult, g
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
+
+    from gpumod.benchmarks.coding.code_extraction import Extraction
 
 MANIFEST_DEFAULT = Path("tests/fixtures/grader_corpus.jsonl")
 _ERROR_PREFIX = "ERROR:"
@@ -141,8 +137,17 @@ def tracked_artifacts(root: Path) -> list[str]:
 
 
 def _ctx_of(artifact: str) -> _Ctx | None:
-    """Parse ``docs/benchmarks/<bench>/artifacts/<model>/iter_<NN>/L<n>_response.txt``."""
+    """Parse ``docs/benchmarks/<bench>[/sub]/artifacts/<model>/iter_<NN>/L<n>_response.txt``.
+
+    A nested bench sub-directory (e.g. ``.../<bench>/screen/artifacts/...``,
+    the bqt2 screen layout) is folded into the bench id so
+    ``_stored_passed`` keeps resolving ``result_<model>.json`` inside it
+    (gpumod-n40t.4: without this the screen incident rows never enter the
+    corpus; change approved by the tech-lead, R3a's file).
+    """
     parts = Path(artifact).parts
+    if len(parts) == 8 and parts[3] != "artifacts" and parts[4] == "artifacts":
+        parts = (*parts[:2], f"{parts[2]}/{parts[3]}", *parts[4:])
     if len(parts) != 7 or parts[1] != "benchmarks" or parts[3] != "artifacts":
         return None
     if not parts[5].startswith("iter_") or not parts[5][5:].isdigit():
@@ -183,19 +188,20 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _extraction_for(root: Path, artifact: str) -> tuple[_Ctx, Extraction] | None:
-    """Normalise + extract one artifact with the current grader (no validation)."""
+def _extraction_for(
+    root: Path, artifact: str, grader_version: str
+) -> tuple[_Ctx, Extraction] | None:
+    """Normalise + extract one artifact under ``grader_version`` (no validation)."""
     ctx = _ctx_of(artifact)
     if ctx is None:
         return None
     try:
-        text = (root / artifact).read_text()
+        pair = _grade_with(root, artifact, ctx, _NullValidator().validate, grader_version)
     except OSError:
         return None
-    normalizer = normalizer_for(ctx.model_id)
-    reasoning, content = split_artifact_response(text)
-    source = normalizer.extract_answer(content, reasoning or None)
-    return ctx, extract_with_provenance(source)
+    except Exception:  # pathological output must not crash the scan
+        return None
+    return ctx, pair[0]
 
 
 def _grade_with(
@@ -203,8 +209,9 @@ def _grade_with(
     artifact: str,
     ctx: _Ctx,
     validate_fn: Callable[[str, str], ValidationResult],
+    grader_version: str = GRADER_VERSION,
 ) -> tuple[Extraction, ValidationResult | None, bool]:
-    """Full grade of one artifact: extraction + optional re-validation.
+    """Full grade of one artifact under ``grader_version``: extraction + re-validation.
 
     The third element is ``True`` when the stored response carries the runner's
     ``ERROR:`` prefix — those rows never reach pytest and are expected to fail.
@@ -217,6 +224,7 @@ def _grade_with(
         level=level_def,
         normalizer=normalizer_for(ctx.model_id),
         validator=_NullValidator(),
+        grader_version=grader_version,
     )
     if errored:
         return grade.extraction, None, True
@@ -264,14 +272,14 @@ def _select(rows: dict[str, Extraction], stored: dict[str, bool | None]) -> list
 
 
 def _scan_artifacts(
-    root: Path, artifacts: list[str]
+    root: Path, artifacts: list[str], grader_version: str
 ) -> tuple[dict[str, Extraction], dict[str, _Ctx], dict[str, bool | None]]:
     """Pass 1: extraction provenance and stored status for every artifact."""
     extractions: dict[str, Extraction] = {}
     ctxs: dict[str, _Ctx] = {}
     stored: dict[str, bool | None] = {}
     for artifact in artifacts:
-        pair = _extraction_for(root, artifact)
+        pair = _extraction_for(root, artifact, grader_version)
         if pair is None:
             continue
         ctx, extraction = pair
@@ -305,14 +313,16 @@ def build_manifest(
     if not artifacts:
         msg = "no tracked *_response.txt artifacts under docs/benchmarks"
         raise CorpusError(msg)
-    extractions, ctxs, stored = _scan_artifacts(root, artifacts)
+    extractions, ctxs, stored = _scan_artifacts(root, artifacts, grader_version)
     selected = _select(extractions, stored)
     note(f"build: {len(artifacts)} tracked artifacts, {len(selected)} selected")
 
     def _build_row(artifact: str) -> tuple[CorpusRow | None, bool]:
         ctx = ctxs[artifact]
         try:
-            extraction, validation, errored = _grade_with(root, artifact, ctx, validate_fn)
+            extraction, validation, errored = _grade_with(
+                root, artifact, ctx, validate_fn, grader_version
+            )
         except Exception as exc:  # pathological output must not crash the build
             note(f"build: skip {artifact}: {type(exc).__name__}: {exc}")
             return None, False
@@ -396,7 +406,9 @@ def check_manifest(
         if ctx is None:
             return f"{row.artifact}: does not match the artifact layout"
         try:
-            extraction, validation, _errored = _grade_with(root, row.artifact, ctx, validate_fn)
+            extraction, validation, _errored = _grade_with(
+                root, row.artifact, ctx, validate_fn, grader_version
+            )
         except Exception as exc:  # report, never crash the sweep
             return f"{row.artifact}: grader error {type(exc).__name__}: {exc}"
         sha = _sha256(extraction.code)
@@ -487,7 +499,9 @@ def _refresh_row(
     if ctx is None:
         return None
     try:
-        extraction, validation, errored = _grade_with(root, row.artifact, ctx, validate_fn)
+        extraction, validation, errored = _grade_with(
+            root, row.artifact, ctx, validate_fn, grader_version
+        )
     except Exception as exc:
         note(f"update: keep {row.artifact} (grader error {type(exc).__name__})")
         return None

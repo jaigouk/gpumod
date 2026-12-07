@@ -158,16 +158,11 @@ def test_update_never_auto_acks_pass_to_fail(fake_repo: Path) -> None:
     assert any("UNACKED pass->fail" in n for n in notes)
 
 
-def test_update_records_previous_grade(fake_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # fence-v2 does not exist yet (R3b); register a stand-in rule so "update"
-    # exercises a real grader-version change without pinning a corpus grade.
-    from gpumod.benchmarks.coding import grading
-    from gpumod.benchmarks.coding.code_extraction import extract_with_provenance
-
-    monkeypatch.setitem(
-        grading.RULES, "fence-v2", lambda text, _names: extract_with_provenance(text)
-    )
-    rows = build_manifest(fake_repo, validate_fn=_always(True))
+def test_update_records_previous_grade(fake_repo: Path) -> None:
+    # gpumod-n40t.4: GRADER_VERSION is now fence-v2, so pin the OLD baseline
+    # explicitly (fence-v1 stays registered forever) and update to the real
+    # fence-v2 rule — no stand-in monkeypatch, no corpus grade pinned.
+    rows = build_manifest(fake_repo, grader_version="fence-v1", validate_fn=_always(True))
     # Change one artifact's stored response so its extraction changes under the
     # new version; every row is re-stamped to fence-v2 and gets previous+ack.
     target = rows[-1].artifact
