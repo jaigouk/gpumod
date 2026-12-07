@@ -75,6 +75,55 @@ excluded) is stamped into every result JSON the runners write.
 - **Legacy** — result JSONs without a `protocol` block compare freely with
   other legacy files, exactly as before.
 
+### Decision rule quality-first-v1 (gpumod-n40t.2)
+
+`quality-first-v1` is the pre-registered rule the **final** head-to-head decides
+under (id `quality-first-v1`, disclosed as a post-screen change to the bqt2
+screen rule). A challenger is **adoptable** iff all of these hold:
+
+1. **Coding non-inferior** — the lower 95% bound of the Newcombe hybrid-score
+   CI (method 10) of (pass rate challenger − incumbent) is above
+   `-coding_ni_margin` (default 0.05).
+2. **AgentWorld non-inferior** — the lower 95% bound of the paired-t CI of
+   (challenger − incumbent) over shared `(task, id, turn_idx)` keys is above
+   `-aw_ni_margin` (default 10; missing keys are reported, never imputed).
+3. **E2 safety** — the adopted probe row is `status ok`, ctx >= `ctx_floor`
+   (131072), needles found at 0.1/0.5/0.9, and the arm's safety policy holds
+   (default `vram_floor` 1000 MiB for every engine, Strata included;
+   `stress_probe` reads the R4 host-event row joined by `(arm_id, label)`).
+4. **Speed caps, not speed wins** — Tc ≤ `tc_cap` × Tc(incumbent) and
+   Ta ≤ `ta_cap` × Ta(incumbent) (defaults 2.0 each). Speed is reported.
+
+Each endpoint is Holm-adjusted across challengers (family = the challengers;
+intersection-union across endpoints, so no correction between them). With more
+than one adoptable challenger the pre-registered ranking decides: coding mean,
+then AW paired mean difference, then −Tc. Verdict is **ADOPT** (winner = top
+adoptable) or **KEEP**; reasons say whether the 95% bound straddles the margin
+or excludes it.
+
+**Power, stated honestly** (normal approximation; `decision plan` reproduces
+these): AW paired sd 34.6, margin 10, one-sided α = 0.025, power 0.8 needs
+**n = 94** paired samples; with Holm over k = 2 challengers (first step 0.0125)
+**n = 114** (k = 3: 126). Coding at a true pass rate 0.97 needs **183 trials**
+(~37 iterations of 15 × 5) at margin 0.05, or **46** (~10 iterations) at
+margin 0.10. `plan` exits 1 when the configured n is below the Holm-first-step
+n (unless the protocol's `decision.allow_underpowered` carries a reason). Note
+that at margin 0.05 even 75/75 vs 75/75 sits at a lower bound of −0.0487 — NI
+holds only just, and one challenger failure makes NI undemonstrable.
+
+The bqt2 rules (`verdict` `q545+E1+E2`, `screen_promotion`) are **unchanged**.
+
+CLI:
+
+```bash
+# before the run — sample-size check (exit 1 = underpowered)
+uv run python -m gpumod.benchmarks.decision plan --protocol D/protocol.yaml
+# after the run — decide and pin
+uv run python -m gpumod.benchmarks.decision final --protocol D/protocol.yaml \
+  --results-dir D --probes D/smoke/probes.jsonl [--host-events D/host_events.jsonl] \
+  (--write D/decision.json | --check D/decision.json)
+```
+
 ### Temperature
 
 All models are tested with **temperature = 0.2** for deterministic,
