@@ -419,3 +419,78 @@ class TestAgentworldPerfReviewFixes:
         a = self._aw(tmp_path, [{"draft_n": 0, "draft_n_accepted": 0}])
 
         assert a["draft_acceptance"] is None
+
+
+# ---------------------------------------------------------------------------
+# Protocol uniformity + --protocol filter in main() (gpumod-n40t.1)
+# ---------------------------------------------------------------------------
+
+
+def _stamped_coding_result(model_id: str, protocol_hash: str | None) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "model": {"id": model_id, "repo": "r", "architecture": "a", "quant": "q", "file": "f"},
+        "iterations": [{"levels": [_level(1)]}],
+        "summary": {"stats": {"mean": 1.0}, "tps": {"mean": None}},
+    }
+    if protocol_hash is not None:
+        data["protocol"] = {"hash": protocol_hash}
+    return data
+
+
+def _main_argv(tmp_path: Path, *extra: str) -> tuple[list[str], Path]:
+    out = tmp_path / "report"
+    argv = [
+        "prog",
+        "--coding",
+        str(tmp_path / "result_m1.json"),
+        str(tmp_path / "result_m2.json"),
+        "--output-dir",
+        str(out),
+        "--no-setup",
+        *extra,
+    ]
+    return argv, out
+
+
+def test_mixed_protocol_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(tmp_path / "result_m1.json", _stamped_coding_result("m1", "h1"))
+    _write(tmp_path / "result_m2.json", _stamped_coding_result("m2", "h2"))
+    argv, out = _main_argv(tmp_path)
+    monkeypatch.setattr(sys, "argv", argv)
+    assert rb.main() == 2
+    assert "mixed protocol stamps" in capsys.readouterr().err
+    assert not (out / "README.md").exists()
+
+
+def test_mixed_protocol_override_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(tmp_path / "result_m1.json", _stamped_coding_result("m1", "h1"))
+    _write(tmp_path / "result_m2.json", _stamped_coding_result("m2", None))
+    argv, out = _main_argv(tmp_path, "--allow-mixed-protocol", "operator ruled")
+    monkeypatch.setattr(sys, "argv", argv)
+    assert rb.main() == 0
+    readme = (out / "README.md").read_text()
+    assert "Mixed protocol stamps merged by override" in readme
+    assert "operator ruled" in readme
+
+
+def test_protocol_filter_merges_only_deciding_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from gpumod.benchmarks.protocol import protocol_hash
+    from tests.unit.benchmarks.protocol_factory import make_protocol, write_protocol
+
+    write_protocol(tmp_path / "protocol.yaml")
+    target = protocol_hash(make_protocol())
+    _write(tmp_path / "result_m1.json", _stamped_coding_result("m1", target))
+    _write(tmp_path / "result_m2.json", _stamped_coding_result("m2", "sha256:other"))
+    argv, _out = _main_argv(tmp_path, "--protocol", str(tmp_path / "protocol.yaml"))
+    monkeypatch.setattr(sys, "argv", argv)
+    assert rb.main() == 0
+    captured = capsys.readouterr()
+    assert "skipped" in captured.out
+    assert "result_m2.json" in captured.out
+    assert "Models: ['m1']" in captured.out

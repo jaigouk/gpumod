@@ -665,3 +665,83 @@ def test_no_hardcoded_strata_ctx_in_module() -> None:
     src = Path(v.__file__).read_text()
     for ctx in ("262144", "196608", "98304", "65536"):
         assert ctx not in src
+
+
+# ---------------------------------------------------------------------------
+# Protocol uniformity in the CLI (gpumod-n40t.1)
+# ---------------------------------------------------------------------------
+
+
+def _stamp_arm(d: Path, arm_id: str, protocol_hash: str, *, aw: bool = True) -> None:
+    """Retro-stamp an already-written arm's result files with a protocol hash."""
+    p = d / f"result_{arm_id}.json"
+    data = json.loads(p.read_text())
+    data["protocol"] = {"hash": protocol_hash}
+    p.write_text(json.dumps(data))
+    if aw:
+        p = d / f"result_agentworld_{arm_id}.json"
+        data = json.loads(p.read_text())
+        data["protocol"] = {"hash": protocol_hash}
+        p.write_text(json.dumps(data))
+
+
+def test_mixed_protocol_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    d, probes = _bench(tmp_path)
+    _stamp_arm(d, Q, "h1")
+    out = tmp_path / "verdict.json"
+    assert main(_write_args(d, probes, out)) == 2
+    err = capsys.readouterr().err
+    assert "mixed protocol stamps" in err
+    assert str(d / f"result_{Q}.json") in err
+
+
+def test_mixed_protocol_override_recorded(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    d, probes = _bench(tmp_path)
+    _stamp_arm(d, Q, "h1")
+    out = tmp_path / "verdict.json"
+    args = [*_write_args(d, probes, out), "--allow-mixed-protocol", "operator ruled"]
+    assert main(args) == 0
+    data = json.loads(out.read_text())
+    assert data["protocol"]["hash"] is None
+    assert data["protocol"]["override"]["reason"] == "operator ruled"
+    # The check path reproduces the recorded override.
+    check = [
+        "--results-dir",
+        str(d),
+        "--from-verdict",
+        str(out),
+        "--check",
+        str(out),
+        "--allow-mixed-protocol",
+        "operator ruled",
+    ]
+    assert main(check) == 0
+
+
+def test_mixed_protocol_conflicting_hashes_refused(tmp_path: Path) -> None:
+    d, probes = _bench(tmp_path)
+    _stamp_arm(d, Q, "h1")
+    _stamp_arm(d, Q2, "h2")
+    out = tmp_path / "verdict.json"
+    assert main(_write_args(d, probes, out)) == 2
+
+
+def test_mixed_protocol_uniform_records_hash_without_override(tmp_path: Path) -> None:
+    d, probes = _bench(tmp_path)
+    for arm_id in (PI, Q, Q2):
+        _stamp_arm(d, arm_id, "h1")
+    out = tmp_path / "verdict.json"
+    assert main(_write_args(d, probes, out)) == 0
+    data = json.loads(out.read_text())
+    assert data["protocol"] == {"hash": "h1", "override": None}
+
+
+def test_legacy_results_unchanged_output(tmp_path: Path) -> None:
+    d, probes = _bench(tmp_path)
+    out = tmp_path / "verdict.json"
+    assert main(_write_args(d, probes, out)) == 0
+    data = json.loads(out.read_text())
+    # Every result legacy (no stamps) -> no protocol key in verdict.json.
+    assert "protocol" not in data

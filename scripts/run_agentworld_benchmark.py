@@ -39,13 +39,24 @@ from gpumod.benchmarks.agentworld.scorer import DimensionScores, aggregate
 from gpumod.benchmarks.coding.sampler_config import config_names, get_config
 from gpumod.benchmarks.llama_server import count_tokens_sync, usage_reasoning_tokens
 from gpumod.benchmarks.normalizers import TextAnswerNormalizer
+from gpumod.benchmarks.protocol import (
+    ArmProtocol,
+    BenchProtocol,
+    load_protocol,
+)
+from gpumod.benchmarks.protocol import (
+    arm as protocol_arm,
+)
+from gpumod.benchmarks.protocol import (
+    stamp as protocol_stamp,
+)
 
 DEFAULT_GEN_TEMP = 0.6
 # OpenAI SDK keyword arguments; every other sampler key goes in ``extra_body``.
 _OPENAI_SAMPLER_KWARGS = frozenset({"temperature", "top_p", "presence_penalty"})
 
 
-def parse_args() -> argparse.Namespace:
+def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="AgentWorldBench world-modeling eval")
     p.add_argument("--model-name", required=True, help="label for the model-under-test")
     p.add_argument(
@@ -53,6 +64,11 @@ def parse_args() -> argparse.Namespace:
         required=True,
         help="OpenAI-compatible URL of the served model, e.g. http://localhost:7112/v1",
     )
+    # gpumod-n40t.1: --protocol PATH --arm ID derives every generation knob.
+    p.add_argument(
+        "--protocol", type=Path, default=None, help="BenchProtocol YAML (with --arm ID)"
+    )
+    p.add_argument("--arm", default=None, help="Arm id in --protocol")
     p.add_argument("--model", default="local", help="model name sent to the served endpoint")
     p.add_argument(
         "--sample", type=int, default=None, help="max samples per domain (default: all)"
@@ -83,7 +99,74 @@ def parse_args() -> argparse.Namespace:
     # the coding runner's 32768 budget, with a timeout that covers it at ~20 t/s.
     p.add_argument("--gen-max-tokens", type=int, default=32768)
     p.add_argument("--gen-timeout", type=float, default=1800.0)
-    return p.parse_args()
+    return p
+
+
+def parse_args() -> argparse.Namespace:
+    p = _build_parser()
+    args = p.parse_args()
+    if args.protocol is not None and args.arm is None:
+        p.error("--arm is required with --protocol")
+    if args.arm is not None and args.protocol is None:
+        p.error("--arm is only valid with --protocol")
+    return args
+
+
+def _apply_protocol(
+    args: argparse.Namespace, parser: argparse.ArgumentParser
+) -> dict[str, str] | None:
+    """Derive every generation knob from ``--protocol`` (gpumod-n40t.1).
+
+    ``--gen-temp`` is refused outright; every other flag is refused only when
+    it disagrees with the protocol. Returns the result-JSON protocol stamp,
+    or ``None`` when the run is protocol-less.
+    """
+    if args.protocol is None:
+        return None
+    refuse = parser.error
+    try:
+        protocol: BenchProtocol = load_protocol(args.protocol)
+        a: ArmProtocol = protocol_arm(protocol, args.arm)
+    except (OSError, ValueError) as exc:
+        refuse(f"--protocol {args.protocol}: {exc}")
+    awp = protocol.agentworld
+    if args.gen_temp is not None:
+        refuse("--gen-temp is refused with --protocol (the protocol owns sampling)")
+    if args.model_name != a.id:
+        refuse(f"--model-name {args.model_name!r} must equal the arm id {a.id!r}")
+    if args.sampler is not None and args.sampler != a.sampler:
+        refuse(f"--sampler {args.sampler!r} conflicts with the arm sampler {a.sampler!r}")
+    if args.sample is not None and args.sample != awp.sample_per_domain:
+        refuse(f"--sample {args.sample} conflicts with the protocol ({awp.sample_per_domain})")
+    if args.domains is not None and tuple(args.domains) != awp.domains:
+        refuse(f"--domains {args.domains} conflicts with the protocol ({awp.domains})")
+    if args.gen_max_tokens not in (awp.gen_max_tokens, 32768):
+        refuse(
+            f"--gen-max-tokens {args.gen_max_tokens} conflicts with the protocol "
+            f"({awp.gen_max_tokens})"
+        )
+    if args.gen_timeout not in (awp.gen_timeout_s, 1800.0):
+        refuse(
+            f"--gen-timeout {args.gen_timeout} conflicts with the protocol "
+            f"({awp.gen_timeout_s})"
+        )
+    if args.judge_model is not None and args.judge_model != awp.judge_model:
+        refuse(
+            f"--judge-model {args.judge_model!r} conflicts with the protocol "
+            f"({awp.judge_model!r})"
+        )
+    args.sample = awp.sample_per_domain
+    args.domains = list(awp.domains) if awp.domains is not None else None
+    args.gen_max_tokens = awp.gen_max_tokens
+    args.gen_timeout = awp.gen_timeout_s
+    args.judge_model = awp.judge_model
+    if awp.sampling == "arm_sampler":
+        args.sampler = a.sampler
+        args.gen_temp = None
+    else:
+        args.sampler = None
+        args.gen_temp = awp.temperature
+    return protocol_stamp(protocol, args.protocol, a.id)
 
 
 def _sampling_kwargs(args: argparse.Namespace) -> dict[str, Any]:
@@ -202,7 +285,9 @@ def _fill_reasoning_tokens(
 
 
 def main() -> int:
+    parser = _build_parser()
     args = parse_args()
+    pstamp = _apply_protocol(args, parser)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     domains = tuple(args.domains) if args.domains else None
 
@@ -289,6 +374,9 @@ def main() -> int:
         "summary": summary,
         "records": records,
     }
+    # gpumod-n40t.1: present only under --protocol; legacy runs have no key.
+    if pstamp is not None:
+        result["protocol"] = pstamp
     out = args.output_dir / f"result_agentworld_{args.model_name}.json"
     out.write_text(json.dumps(result, indent=2))
 
