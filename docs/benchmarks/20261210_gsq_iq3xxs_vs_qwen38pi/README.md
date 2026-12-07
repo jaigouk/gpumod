@@ -53,19 +53,25 @@ requirement:
 | qwen4-35b-gsq-iq3xxs (high) | 24/25 | 95.0 | 46.43 | 24.84 | levels 24/25; AW < bar |
 | qwen4-35b-gsq-iq3xxs-low | 24/25 | **98.0** | 42.14 | 13.64 | levels 24/25; AW < bar |
 
-Notable: A2's coding mean 98.0 is the best Qwen4-family coding result vs pi (pi 97.0;
-q545's thinking arm was 97.0, non-thinking 92.7), and its Tc 13.6 s is inside the
-pre-registered speed cap for the first time (q545's Tc was 25.0 s > 2× pi) — but the
-screen rule requires all three of 25/25 levels, E2 and AW ≥ pi − 10, and A2 failed the
-first two decisively. Both arms also lost one coding level each (24/25, same as pi) and
-AW trails by 12.5 / 16.8 points at n=14.
+Notable: A2's coding mean 98.0 is above pi (97.0) and q545's thinking arm (97.0,
+non-thinking 92.7), below the retune screen's `-low` arm (100.0, 1.71× pi's Tc, 37.1
+AW). Its Tc 13.6 s is 2.06× pi's, still outside the pre-registered ≤ 2× speed cap (q545's
+Tc was 25.0 s > 3× pi). The screen rule requires all three of 25/25 levels, E2 and
+AW ≥ pi − 10, and A2 failed the first two. Both arms lost one coding level each (24/25,
+same as pi), and AW trails by 12.5 / 16.8 points at n=14 (paired standard error about 8
+and 6 points; the rule is a rule on means, applied as pre-registered).
+
+All three coding misses (pi it3 L4, A1 it4 L2, A2 it4 L5) are partial test credit
+scored 0 — the grader-artifact family tracked in `gpumod-ckpk`. Re-scoring them as
+passes would not change the verdict: each challenger still misses the AW bar.
 
 ## Decision
 
 **KEEP — pi (qwen38-27b-pi-q4xl-mtp) stays the production code-mode unit.** The
 pre-registered screen rule produced a futility stop (`promotion.json` `futility: true`,
 reproduced by `--check`), so the quality-first-v1 final (gpumod-n40t.2) never ran:
-`verdict.json` (verdict.py from the screen dir, the bqt2.5 pattern) records
+`verdict.json` (verdict.py from the screen dir under its own stricter `q545+E1+E2`
+rule, no −10 allowance; the bqt2.5 pattern) records
 `verdict: KEEP, winner: qwen38-27b-pi-q4xl-mtp-nb` with no arm passing. Caveats for any
 future re-bench: the challenger ran MTP-less (ladder rung (c) rejected MTP on this host)
 against an MTP-n2 incumbent under the unchanged ≤ 2× speed-cap rule, and the Q8_0
