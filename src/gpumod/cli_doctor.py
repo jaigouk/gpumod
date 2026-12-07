@@ -23,7 +23,7 @@ Exit codes:
 from __future__ import annotations
 
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
@@ -35,6 +35,9 @@ from gpumod.services.venv_compat import (
 )
 
 if TYPE_CHECKING:
+    from typing import NoReturn
+
+    from gpumod.discovery.freshness import FreshnessReport, PinnedModel
     from gpumod.models import Service
 
 doctor_app = typer.Typer(
@@ -321,6 +324,234 @@ def offload_command(
         raise typer.Exit(code=0)
 
     run_async(_cmd())
+
+
+@doctor_app.command("model-freshness")
+def model_freshness_command(  # noqa: PLR0913 — one option per CLI flag
+    repo: str | None = typer.Option(
+        None,
+        "--repo",
+        help="HF repo id, e.g. 'org/Model-GGUF'.",
+    ),
+    revision: str | None = typer.Option(
+        None,
+        "--revision",
+        help="Pinned 40-hex commit sha. A branch name is refused (exit 2).",
+    ),
+    dir_: str | None = typer.Option(
+        None,
+        "--dir",
+        help="Local model directory; files are addressed relative to it.",
+    ),
+    files: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--file",
+            help=(
+                "Repo-relative file to check; repeatable. Default: every LFS "
+                "path at the pinned revision."
+            ),
+        ),
+    ] = None,
+    protocol: str | None = typer.Option(
+        None,
+        "--protocol",
+        help="Bench protocol YAML; checks every arm's model pins.",
+    ),
+    as_json: bool = typer.Option(
+        False,
+        "--json",
+        help="Print {pins: [...], warnings: [...]} instead of text lines.",
+    ),
+    allow_stale: bool = typer.Option(
+        False,
+        "--allow-stale",
+        help="Downgrade 'upstream changed' (exit 3) to a warning; exit 0.",
+    ),
+    no_cache: bool = typer.Option(
+        False,
+        "--no-cache",
+        help="Bypass the sha256 cache under $XDG_CACHE_HOME/gpumod/.",
+    ),
+) -> None:
+    """Verify pinned model files against the HF LFS oids (gpumod-n40t.6).
+
+    Compares each pinned file's local sha256 with its LFS oid at the pinned
+    revision and flags files whose oid changed upstream. A missing local file
+    is a failure, not a skip.
+
+    Needs the network and minutes on a cold cache, so it is deliberately not
+    wired into systemd ExecStartPre; run it at bench start and on demand.
+
+    Exit codes:
+      0 — fresh (or only un-pinned arms; or --allow-stale with a warning)
+      1 — local mismatch or missing local file
+      2 — cannot verify (usage error, bad revision, network/auth failure)
+      3 — upstream changed a pinned file (suppressed by --allow-stale)
+    """
+    warnings, pins = _freshness_collect_pins(repo, revision, dir_, files, protocol)
+    reports = _freshness_check(pins, warnings, no_cache, as_json)
+
+    exit_code = 0
+    stale: list[str] = []
+    for report in reports:
+        if report.exit_code == 1:
+            exit_code = 1
+        elif report.exit_code == 3 and exit_code == 0:
+            exit_code = 3
+        stale.extend(report.upstream_changed_files)
+    if allow_stale and exit_code == 3:
+        sys.stderr.write(
+            "warning: upstream changed (staying with the pin): "
+            + ", ".join(sorted(set(stale)))
+            + "\n"
+        )
+        exit_code = 0
+    raise typer.Exit(code=exit_code)
+
+
+def _freshness_usage(msg: str) -> NoReturn:
+    sys.stderr.write(f"doctor model-freshness: {msg}\n")
+    raise typer.Exit(code=2) from None
+
+
+def _freshness_collect_pins(
+    repo: str | None,
+    revision: str | None,
+    dir_: str | None,
+    files: list[str] | None,
+    protocol: str | None,
+) -> tuple[list[str], list[PinnedModel]]:
+    """Validate the argument arms and turn them into PinnedModel pins."""
+    from pathlib import Path
+
+    from gpumod.discovery import freshness
+
+    warnings: list[str] = []
+    pins: list[freshness.PinnedModel] = []
+    if protocol is not None and (repo or revision or dir_ or files):
+        _freshness_usage("--protocol cannot be combined with --repo/--revision/--dir/--file")
+    if protocol is None and (repo is None or revision is None or dir_ is None):
+        _freshness_usage("give --repo R --revision SHA --dir D (or --protocol P)")
+    try:
+        if protocol is not None:
+            from gpumod.benchmarks.protocol import load_protocol
+
+            for arm in load_protocol(Path(protocol)).arms:
+                if not arm.models:
+                    warnings.append(f"{arm.id}: no pin (not checked)")
+                    continue
+                pins.extend(
+                    freshness.PinnedModel(
+                        repo=pin.repo,
+                        revision=pin.revision,
+                        local_dir=Path(pin.local_dir).expanduser(),
+                        files=pin.files,
+                    )
+                    for pin in arm.models
+                )
+        else:
+            rev = (revision or "").lower()
+            if len(rev) != 40 or any(c not in "0123456789abcdef" for c in rev):
+                _freshness_usage(f"--revision must be a 40-hex commit sha, got {revision!r}")
+            pins.append(
+                freshness.PinnedModel(
+                    repo=repo or "",
+                    revision=rev,
+                    local_dir=Path(dir_ or "").expanduser(),
+                    files=tuple(files or ()),
+                )
+            )
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        _freshness_usage(f"cannot verify: {type(exc).__name__}: {exc}")
+    return warnings, pins
+
+
+def _freshness_check(
+    pins: list[PinnedModel],
+    warnings: list[str],
+    no_cache: bool,
+    as_json: bool,
+) -> list[FreshnessReport]:
+    """Run check_freshness for every pin and print the report (json or text)."""
+    import json as _json
+
+    from gpumod.discovery import freshness
+
+    reports: list[freshness.FreshnessReport] = []
+    current_repo = "?"
+    try:
+        # No pins: nothing to fetch, so no network touch and no hub client.
+        if pins:
+            hub: freshness.HubClient = freshness.HfHubClient()
+            hasher: freshness.Hasher = (
+                freshness.UncachedSha256() if no_cache else freshness.CachedSha256()
+            )
+            for pin in pins:
+                current_repo = pin.repo
+                resolved = freshness.resolve_pinned_files(pin, hub)
+                reports.append(freshness.check_freshness(resolved, hub, hasher))
+    except Exception as exc:
+        # Network or auth failure: never treated as fresh (gpumod-n40t.6).
+        sys.stderr.write(
+            f"doctor model-freshness: cannot verify {current_repo}: {type(exc).__name__}: {exc}\n"
+        )
+        raise typer.Exit(code=2) from None
+
+    if as_json:
+        typer.echo(
+            _json.dumps(
+                {
+                    "pins": [_report_json(r) for r in reports],
+                    "warnings": warnings,
+                },
+                sort_keys=True,
+            )
+        )
+    else:
+        for report in reports:
+            _print_freshness_report(report)
+        for warning in warnings:
+            typer.echo(f"warning: {warning}")
+    return reports
+
+
+def _report_json(report: FreshnessReport) -> dict[str, object]:
+    """JSON shape for one freshness report (gpumod-n40t.6)."""
+    return {
+        "repo": report.repo,
+        "pinned": report.pinned,
+        "head": report.head,
+        "exit_code": report.exit_code,
+        "files": [
+            {
+                "path": f.path,
+                "status": f.status,
+                "upstream_changed": f.upstream_changed,
+            }
+            for f in report.files
+        ],
+    }
+
+
+def _print_freshness_report(report: FreshnessReport) -> None:
+    """Text output: one line per file, repo-relative paths only."""
+    words = {
+        "ok": "OK",
+        "mismatch": "MISMATCH",
+        "missing_local": "MISSING-LOCAL",
+        "not_lfs": "NOT-LFS",
+        "missing_upstream": "MISSING-UPSTREAM",
+    }
+    typer.echo(f"{report.repo} @ {report.pinned[:12]}")
+    for verdict in report.files:
+        typer.echo(f"{words[verdict.status]:16}{verdict.path}")
+        if verdict.upstream_changed:
+            typer.echo(f"[upstream-changed] {verdict.path}")
+    head_note = f" (head {report.head[:12]})" if report.head != report.pinned else ""
+    typer.echo(f"{report.repo}@{report.pinned[:12]}{head_note}: exit {report.exit_code}")
 
 
 async def _query_gpu_total_mb() -> int:
