@@ -22,17 +22,18 @@
 
 Why KEEP pi:
 
-- **The screen promotion rule is 25/25 levels AND E2 AND AgentWorld ≥ AW(pi) − 10 (bar 48.93). No challenger is promotion-eligible, so the quality-first-v1 final (gpumod-n40t.2) never runs** — the futility stop is a pre-registered outcome of `gpumod-95i6`; `screen/promotion.json` (`futility: true`) reproduces it via `gpumod.benchmarks.screen_promotion --check`, and `verdict.json` (verdict.py from the screen dir) records the KEEP.
-- **A2 (`-low`) is the strongest Qwen4-family coding result yet**: 98.0 coding mean beats pi's 97.0 and every prior Qwen4 arm (q545 thinking 97.0, retune `-low` 100.0 screen but 37.1 AW), and its Tc 13.6 s is the first Qwen4 arm inside the pre-registered ≤ 2× speed cap (q545's thinking arm was 25.0 s, > 3× pi). But the screen rule requires all three conditions and A2 fails two of them: one L5 miss (24/25) and AW 42.1, 6.8 points under the bar (on 14 samples, about 5 judge points).
+- **The screen promotion rule is 25/25 levels AND E2 AND AgentWorld ≥ AW(pi) − 10 (bar 48.93). No challenger is promotion-eligible, so the quality-first-v1 final (gpumod-n40t.2) never runs** — the futility stop is a pre-registered outcome of `gpumod-95i6`; `screen/promotion.json` (`futility: true`) reproduces it via `gpumod.benchmarks.screen_promotion --check`, and `verdict.json` (verdict.py from the screen dir, run under its own stricter `q545+E1+E2` rule with no −10 allowance) records the same KEEP.
+- **A2 (`-low`) scores 98.0 coding at 2.06× pi's Tc**: above pi's 97.0 and q545's thinking arm (97.0, 25.0 s, > 3× pi), below the retune screen's `-low` arm (100.0, 1.71× pi's Tc, but 37.1 AW). It is still outside the pre-registered ≤ 2× speed cap. The screen rule requires all three conditions and A2 fails two of them: one L5 miss (24/25) and AW 42.1, 6.8 points under the bar.
 - **A1 (`high`) fails the same two ways**: one L2 miss and AW 46.4, 2.5 under the bar, at 3.8× pi's Tc.
 - **The challenger ran MTP-less against an MTP-n2 incumbent.** The smoke ladder rejected the GSQ build's embedded MTP draft head on this host (rung (c): every ctx where draft-mtp loads leaves < 1000 MiB VRAM free — 768 at 393216, 204 at 458752 with `--ubatch-size 256`, load OOM at 458752+ub512); the freed VRAM went to context instead (524288 vs pi's 163840). The ≤ 2× speed-cap rule is unchanged, so pi keeps its drafting advantage by design.
 - **The Q8_0 n-gram table is unbenchmarked upstream** (card: all card numbers were measured with the BF16 table, which cannot fit this host's RAM). The end-task numbers here are its first benchmark; a BF16-table re-run is the natural follow-up if the family is revisited.
 
 Errata / context:
 
-1. **pi's screen miss (it3 L4) is the known grader-artifact family (gpumod-n40t.4):** partial test credit (1/2 tests passed) scored 0/15. pi was effectively 25/25 on its own answers. Stored results are not re-scored in place — the erratum is tracked in `gpumod-ckpk`. This does not change the verdict: pi still holds the baseline AW score, and every challenger still fails on its own numbers.
+1. **All three screen misses are partial test credit scored 0** (the grader-artifact family of gpumod-n40t.4): pi it3 L4 (1/2 tests, 0/15), A1 it4 L2 (2/3 tests, 0/25), A2 it4 L5 (4/5 tests, 0/10). Stored results are not re-scored in place — the erratum is tracked in `gpumod-ckpk`. This does not change the verdict: even with its level re-scored as a pass, each challenger still misses the AgentWorld bar on its own numbers.
 2. **This is the screen report, not the final run.** 5 iterations per arm (25 levels): one failed level moves an arm from eligible to not eligible. No final follows here — the futility stop is the end point (Stage 3 was conditional on a promoted finalist).
 3. pi scores AW 58.9 under its own `non_thinking` recipe — higher than the 47.5 of the retune screen — so the −10 allowance bar was 48.93, not 37.5.
+4. At n = 14 the AgentWorld gaps are noisy: the paired difference against pi has a standard error of about 8 points for A1 and 6 for A2. The screen rule is a rule on means and was applied as pre-registered.
 
 ## Charts
 
