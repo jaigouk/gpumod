@@ -120,3 +120,45 @@ def test_perf_keys_are_timing_keys_plus_reasoning_tokens() -> None:
     # Single source of truth: the runner copies TIMING_LEVEL_KEYS from the
     # client's last_timing; reasoning_tokens is resolved separately.
     assert (*TIMING_LEVEL_KEYS, "reasoning_tokens") == PERF_LEVEL_KEYS
+
+
+def test_serialize_level_omits_grade_when_none() -> None:
+    from gpumod.benchmarks.coding.result_schema import LevelArtifact, serialize_level
+
+    lv = LevelArtifact(
+        level=1,
+        name="n",
+        points_possible=25,
+        prompt="p",
+        response="r",
+        validation={"passed": True},
+        points_earned=25,
+        duration_seconds=1.0,
+        timestamp="t",
+    )
+    assert "grade" not in serialize_level(lv)
+
+
+def test_serialize_level_includes_grade() -> None:
+    from gpumod.benchmarks.coding.result_schema import LevelArtifact, serialize_level
+
+    lv = LevelArtifact(
+        level=1,
+        name="n",
+        points_possible=25,
+        prompt="p",
+        response="r",
+        validation={"passed": True},
+        points_earned=25,
+        duration_seconds=1.0,
+        timestamp="t",
+        grade={
+            "grader_version": "fence-v1",
+            "rule": "first_python",
+            "fence_index": 0,
+            "fence_count": 1,
+        },
+    )
+    data = serialize_level(lv)
+    assert data["grade"] == lv.grade
+    assert data["grade"]["grader_version"] == "fence-v1"

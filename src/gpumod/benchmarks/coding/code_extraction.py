@@ -25,6 +25,8 @@ from __future__ import annotations
 import ast
 import textwrap
 import warnings
+from dataclasses import dataclass
+from typing import Literal
 
 _REASONING_OPEN = "<reasoning_content>"
 _CONTENT_OPEN = "<content>"
@@ -90,28 +92,96 @@ def _parses(code: str) -> bool:
     return True
 
 
-def _longest_parsing_fence(text: str) -> str | None:
-    """Return the longest ``ast.parse``-able ```python block, or ``None``.
+def _longest_parsing_fence(text: str) -> tuple[str, int] | None:
+    """Return the longest ``ast.parse``-able ```python block with its fence index.
 
     Only applies when ``text`` has more than one ```python fence. Each block
     is dedented and stripped before parsing; empty blocks are skipped, and a
     block that hits a parser limit (``RecursionError``/``MemoryError``) counts
-    as not parsing (see ``_parses``). Ties keep the earliest block. Returns
-    ``None`` for zero or one fence, or when no non-empty block parses, so the
-    caller falls back to the first-fence rule unchanged (gpumod-a7v7,
-    gpumod-haez).
+    as not parsing (see ``_parses``). Ties keep the earliest block. The index
+    is 0-based among the ```python fences. Returns ``None`` for zero or one
+    fence, or when no non-empty block parses, so the caller falls back to the
+    first-fence rule unchanged (gpumod-a7v7, gpumod-haez).
     """
     parts = text.split("```python")
     if len(parts) <= 2:
         return None
-    best: str | None = None
-    for part in parts[1:]:
+    best: tuple[str, int] | None = None
+    for index, part in enumerate(parts[1:]):
         code = textwrap.dedent(part.split("```")[0]).strip()
         if not code or not _parses(code):
             continue
-        if best is None or len(code) > len(best):
-            best = code
+        if best is None or len(code) > len(best[0]):
+            best = (code, index)
     return best
+
+
+@dataclass(frozen=True)
+class Extraction:
+    """Extraction result with fence provenance (gpumod-n40t.3, rule fence-v1).
+
+    ``rule`` is which fallback tier produced ``code``; ``fence_index`` is the
+    0-based index among `````python`` fences (``None`` when the code did not
+    come from a python fence); ``fence_count`` is the number of `````python``
+    fences seen in the (unwrapped) response.
+    """
+
+    code: str
+    rule: Literal["longest_parsing", "first_python", "first_bare", "unfenced", "empty"]
+    fence_index: int | None
+    fence_count: int
+
+
+def extract_with_provenance(response: str) -> Extraction:
+    """The fence-v1 extraction rule, with the fence it graded recorded.
+
+    Byte-identical to ``extract_code`` on the code (the two share one
+    implementation); the provenance fields are additive.
+    """
+    if not response:
+        return Extraction(code="", rule="empty", fence_index=None, fence_count=0)
+
+    response = _unwrap_artifact_response(response)
+    py_count = response.count("```python")
+
+    longest = _longest_parsing_fence(response)
+    if longest is not None:
+        code, index = longest
+        return Extraction(
+            code=code, rule="longest_parsing", fence_index=index, fence_count=py_count
+        )
+
+    if py_count >= 1:
+        parts = response.split("```python")
+        code_part = parts[1].split("```")[0]
+        return Extraction(
+            code=textwrap.dedent(code_part).strip(),
+            rule="first_python",
+            fence_index=0,
+            fence_count=py_count,
+        )
+
+    if "```" in response:
+        parts = response.split("```")
+        if len(parts) > 1:
+            code_part = parts[1]
+            # Dedent first while indentation is intact across all lines.
+            # `code_part.strip()` before dedent would erase the leading
+            # whitespace on line 1 and break dedent's common-prefix search.
+            dedented = textwrap.dedent(code_part)
+            lines = dedented.strip().split("\n")
+            if lines and not lines[0].startswith(("def ", "class ", "import ", "from ")):
+                lines = lines[1:]
+            return Extraction(
+                code="\n".join(lines).strip(),
+                rule="first_bare",
+                fence_index=None,
+                fence_count=py_count,
+            )
+
+    return Extraction(
+        code=response.strip(), rule="unfenced", fence_index=None, fence_count=py_count
+    )
 
 
 def extract_code(response: str) -> str:
@@ -132,33 +202,8 @@ def extract_code(response: str) -> str:
     Always applies ``textwrap.dedent`` to the extracted code so fences emitted
     inside indented contexts (e.g. numbered list items in a chat template)
     parse at column 0.
+
+    Byte-identical to ``extract_with_provenance(...).code`` — the two share one
+    implementation (gpumod-n40t.3); the provenance function is the real one.
     """
-    if not response:
-        return ""
-
-    response = _unwrap_artifact_response(response)
-
-    longest = _longest_parsing_fence(response)
-    if longest is not None:
-        return longest
-
-    if "```python" in response:
-        parts = response.split("```python")
-        if len(parts) > 1:
-            code_part = parts[1].split("```")[0]
-            return textwrap.dedent(code_part).strip()
-
-    if "```" in response:
-        parts = response.split("```")
-        if len(parts) > 1:
-            code_part = parts[1]
-            # Dedent first while indentation is intact across all lines.
-            # `code_part.strip()` before dedent would erase the leading
-            # whitespace on line 1 and break dedent's common-prefix search.
-            dedented = textwrap.dedent(code_part)
-            lines = dedented.strip().split("\n")
-            if lines and not lines[0].startswith(("def ", "class ", "import ", "from ")):
-                lines = lines[1:]
-            return "\n".join(lines).strip()
-
-    return response.strip()
+    return extract_with_provenance(response).code

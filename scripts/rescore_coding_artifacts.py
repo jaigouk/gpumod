@@ -37,18 +37,19 @@ import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
-from gpumod.benchmarks.coding.code_extraction import extract_code, split_artifact_response
+from gpumod.benchmarks.coding.grading import (
+    GRADER_VERSION,
+    Validator,
+    grade_artifact,
+    normalizer_for,
+)
 from gpumod.benchmarks.coding.levels import PytestValidator, ValidationResult, get_level
 from gpumod.benchmarks.coding.scoring import calculate_confidence_interval, calculate_stats
-from gpumod.benchmarks.model_registry import REGISTRY
-from gpumod.benchmarks.normalizers import CodeAnswerNormalizer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-
-    from gpumod.benchmarks.normalizers import ResponseNormalizer
 
 TOOL_NAME = "rescore_coding_artifacts.py"
 _TICKET_RE = re.compile(r"^gpumod-[a-z0-9]+(\.[0-9]+)*$")
@@ -59,10 +60,6 @@ class RescoreError(Exception):
     """A result cannot be re-scored (e.g. a saved response file is missing)."""
 
 
-class Validator(Protocol):
-    def validate(self, code: str, test_code: str) -> ValidationResult: ...
-
-
 @dataclass
 class RescoreOutcome:
     model_id: str
@@ -70,22 +67,6 @@ class RescoreOutcome:
     new_scores: list[int]
     fail_to_pass: int
     pass_to_fail: int
-
-
-def normalizer_for(model_id: str) -> ResponseNormalizer:
-    spec = REGISTRY.get(model_id)
-    if spec is not None and spec.normalizer is not None:
-        return spec.normalizer
-    return CodeAnswerNormalizer()
-
-
-def grade_response(
-    response: str, normalizer: ResponseNormalizer, validator: Validator, test_code: str
-) -> tuple[str, ValidationResult]:
-    """Same path as the runner after gpumod-hs69.33."""
-    reasoning, content = split_artifact_response(response)
-    code = extract_code(normalizer.extract_answer(content, reasoning))
-    return code, validator.validate(code, test_code)
 
 
 def recompute_iteration(iteration: dict[str, Any]) -> None:
@@ -146,16 +127,20 @@ def rescore_result_file(
             response = response_path.read_text()
             if response.startswith(_ERROR_PREFIX):
                 continue
-            test_code = get_level(level["level"]).test_code
-            code, result = grade_response(response, normalizer, validator, test_code)
+            level_def = get_level(level["level"])
+            grade = grade_artifact(
+                response, level=level_def, normalizer=normalizer, validator=validator
+            )
+            result = grade.validation
             was = bool(level["validation"]["passed"])
             fail_to_pass += int(result.passed and not was)
             pass_to_fail += int(was and not result.passed)
             level["validation"] = _validation_dict(result)
+            level["grade"] = grade.provenance
             level["points_earned"] = level["points_possible"] if result.passed else 0
             code_path = iter_dir / f"L{level['level']}_code.py"
             if code_path.exists():
-                code_writes[code_path] = code
+                code_writes[code_path] = grade.code
         recompute_iteration(iteration)
         summary_path = iter_dir / "summary.json"
         if summary_path.exists():
@@ -172,6 +157,7 @@ def rescore_result_file(
         "tool": TOOL_NAME,
         "ticket": ticket,
         "rescored_at": datetime.now(UTC).isoformat(),
+        "grader_version": GRADER_VERSION,
         "previous_scores": old_scores,
         "flips": {"fail_to_pass": fail_to_pass, "pass_to_fail": pass_to_fail},
     }

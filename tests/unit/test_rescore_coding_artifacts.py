@@ -321,3 +321,22 @@ def test_missing_response_file_raises_clear_error(tree: Path) -> None:
     with pytest.raises(rescore.RescoreError, match=r"L1_response\.txt"):
         rescore.rescore_bench_dir(tree, ticket="gpumod-test", validator=_ParsesValidator())
     assert _snapshot(tree) == before  # nothing half-written
+
+
+def test_rescore_uses_grading_module() -> None:
+    # gpumod-n40t.3: the local grade_response copy is gone; grading comes from
+    # gpumod.benchmarks.coding.grading (one grading path for runner + rescore).
+
+    src = _SCRIPT.read_text()
+    assert "def grade_response" not in src
+    assert "from gpumod.benchmarks.coding.grading import" in src
+    assert "grade_artifact(" in src
+    # And the loaded module exposes the grading path (not TYPE_CHECKING-only).
+    assert hasattr(rescore, "grade_artifact")
+    assert hasattr(rescore, "normalizer_for")
+
+
+def test_rescore_block_records_grader_version() -> None:
+    # The rescore block stamps which grader produced the new grades.
+    src = _SCRIPT.read_text()
+    assert '"grader_version": GRADER_VERSION' in src

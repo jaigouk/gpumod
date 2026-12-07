@@ -85,6 +85,10 @@ class LevelArtifact:
     draft_n_accepted: int | None = None
     reasoning_tokens: int | None = None
     code: str = ""
+    # gpumod-n40t.3: grade provenance (grader_version, rule, fence_index,
+    # fence_count). Written only when the runner graded via grading.py; old
+    # readers (LEGACY_LEVEL_KEYS) never see it.
+    grade: dict[str, Any] | None = None
 
 
 def serialize_level(lv: LevelArtifact) -> dict[str, Any]:
@@ -93,4 +97,7 @@ def serialize_level(lv: LevelArtifact) -> dict[str, Any]:
     Prompt and response text are deliberately excluded; the runner writes
     them to ``L<n>_response.txt`` / ``L<n>_code.py`` instead.
     """
-    return {key: getattr(lv, key) for key in (*LEGACY_LEVEL_KEYS, *PERF_LEVEL_KEYS)}
+    data = {key: getattr(lv, key) for key in (*LEGACY_LEVEL_KEYS, *PERF_LEVEL_KEYS)}
+    if lv.grade is not None:
+        data["grade"] = lv.grade
+    return data
