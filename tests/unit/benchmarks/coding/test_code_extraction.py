@@ -10,6 +10,8 @@ Two pure-correctness fixes:
 
 from __future__ import annotations
 
+from gpumod.benchmarks.coding.code_extraction import extract_code, extract_with_provenance
+
 
 class TestExtractCodePlainFences:
     """Existing-behavior regression — must keep passing after the fixes."""
@@ -275,3 +277,71 @@ class TestExtractCodeLongestParsingFence:
 
         response = "```python\ndef broken(:\n```\ntext\n```python\n\n```\n"
         assert extract_code(response) == "def broken(:"
+
+
+class TestExtractionProvenance:
+    """gpumod-n40t.3: extract_with_provenance records the graded fence."""
+
+    def test_provenance_longest_parsing_index(self) -> None:
+        # 3 python fences; the unparsable one is skipped, so the third parses
+        # and wins -> index 2.
+        short = "x = 1\n"
+        long = "def a():\n    return 1\n"
+        bad = "def (:(\n"
+        response = f"a\n```python\n{short}```\nb\n```python\n{bad}```\nc\n```python\n{long}```\n"
+        ex = extract_with_provenance(response)
+        assert ex.rule == "longest_parsing"
+        assert ex.fence_index == 2
+        assert ex.fence_count == 3
+        assert ex.code == long.strip()
+
+    def test_provenance_single_fence(self) -> None:
+        ex = extract_with_provenance("```python\ndef a():\n    pass\n```\n")
+        assert ex.rule == "first_python"
+        assert ex.fence_index == 0
+        assert ex.fence_count == 1
+
+    def test_provenance_bare_fence(self) -> None:
+        ex = extract_with_provenance("```\nimport os\n```\n")
+        assert ex.rule == "first_bare"
+        assert ex.fence_index is None
+        assert ex.fence_count == 0
+
+    def test_provenance_unfenced(self) -> None:
+        ex = extract_with_provenance("def a():\n    pass\n")
+        assert ex.rule == "unfenced"
+        assert ex.fence_index is None
+        assert ex.fence_count == 0
+
+    def test_provenance_empty(self) -> None:
+        ex = extract_with_provenance("")
+        assert ex.rule == "empty"
+        assert ex.code == ""
+        assert ex.fence_index is None
+        assert ex.fence_count == 0
+
+    def test_provenance_wrapped_response_counts_content_fences(self) -> None:
+        wrapped = (
+            "<reasoning_content>\ndraft ```python\nx = 1\n```\n</reasoning_content>\n\n"
+            "<content>\n```python\ndef a():\n    pass\n```\n</content>"
+        )
+        ex = extract_with_provenance(wrapped)
+        # Only the content fence counts after the wrapper is unwrapped.
+        assert ex.rule == "first_python"
+        assert ex.fence_count == 1
+        assert ex.fence_index == 0
+
+    def test_extract_code_equals_provenance_code(self) -> None:
+        cases = [
+            "",
+            "def a():\n    pass\n",
+            "```python\ndef a():\n    pass\n```\n",
+            "```\nimport os\n```\n",
+            "```python\nx = 1\n```\ntext\n```python\ndef a():\n    return 1\n```\n",
+            "<reasoning_content>\nr\n</reasoning_content>\n\n"
+            "<content>\n```python\ny = 2\n```\n</content>",
+            "```python\ndef (:(\n```\n",
+            "prose only, no code",
+        ]
+        for case in cases:
+            assert extract_code(case) == extract_with_provenance(case).code, case
