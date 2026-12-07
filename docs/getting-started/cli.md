@@ -802,3 +802,47 @@ count as `--fit on`.
 
 Exit codes: 0 = no findings, 1 = at least one finding or the card size could
 not be read (pass `--gpu-mb`).
+
+### doctor model-freshness
+
+Verify pinned model files against their Hugging Face LFS oids (gpumod-n40t.6).
+For every pinned file, the local sha256 is compared with the file's LFS oid at
+the pinned revision, and when the repo's head commit has moved past the pin,
+files whose oid changed upstream are flagged. A missing local file is a
+failure, not a skip.
+
+Two argument arms — either an explicit pin, or a bench protocol:
+
+```bash
+# Explicit pin: repo, 40-hex revision, local dir, one or more files
+# (without --file, every LFS path at the pinned revision is checked)
+gpumod doctor model-freshness \
+  --repo org/Model-GGUF \
+  --revision 85a51187d937d87d799be9a10fa30732ee31432c \
+  --dir ~/models/Model-35B-A3B \
+  --file UD-IQ4_XS/Model-UD-IQ4_XS-00001-of-00002.gguf
+
+# Bench protocol: every arm's model: pin (un-pinned arms are warned, not failed)
+gpumod doctor model-freshness --protocol bench/protocol.yaml
+
+# Options
+gpumod doctor model-freshness --protocol bench/protocol.yaml --json --allow-stale --no-cache
+```
+
+A branch name is refused as `--revision` (exit 2): a pin is a 40-hex commit,
+not a moving ref. Output paths are relative to the model dir; the command
+never prints an absolute local path.
+
+Hashes are cached under `$XDG_CACHE_HOME/gpumod/sha256.json` keyed by the file
+stat (device, inode, size, mtime), so hard-linked shards are hashed once; pass
+`--no-cache` to bypass it.
+
+Exit codes: 0 = fresh (or only un-pinned arms; or `--allow-stale` with a
+warning), 1 = local mismatch or missing local file, 2 = cannot verify (usage
+error, bad revision, network/auth failure — never treated as fresh), 3 =
+upstream changed a pinned file (`--allow-stale` downgrades this to a warning
+naming the files and exits 0).
+
+This check needs the network and can take minutes on a cold cache, so it is
+deliberately not wired into systemd `ExecStartPre`. Run it at bench start and
+on demand.
