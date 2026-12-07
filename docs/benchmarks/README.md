@@ -124,6 +124,54 @@ uv run python -m gpumod.benchmarks.decision final --protocol D/protocol.yaml \
   (--write D/decision.json | --check D/decision.json)
 ```
 
+### Engine launch checks and model freshness (gpumod-n40t.5, n40t.6)
+
+Before any deciding run: `gpumod doctor model-freshness --protocol D/protocol.yaml`
+verifies every arm's pinned model against upstream (HF revision + LFS sha256; exit 3 = a pinned
+file changed upstream). After every arm start, `python -m gpumod.benchmarks.engine_argv` writes
+one `LaunchCheckRow` per engine process into `D/smoke/launch_checks.jsonl`, proving every
+protocol-expected flag (e.g. Strata's `--vram-reserve=<MiB>`) actually reached the engine argv.
+The rows never carry argv — argv contains home paths.
+
+### Dedicated report (gpumod-n40t.7)
+
+The bench README is generated, not typed. Every numeric table comes from the run's committed
+inputs, so `--check` can prove the README still matches them:
+
+```bash
+uv run python -m gpumod.benchmarks.dedicated_report --bench-dir D \
+  --protocol D/protocol.yaml --decision D/decision.json --triage D/triage.json \
+  [--probes D/smoke/probes.jsonl] [--launch-checks D/smoke/launch_checks.jsonl] \
+  [--appendix aw_secondary=D/aw_secondary] [--appendix name=D/file.md] \
+  (--write D/README.md | --check D/README.md)
+```
+
+Exit 0 ok, 1 check mismatch, 2 input error. `--write` merges into an existing README:
+generated blocks are replaced, hand-written prose is kept byte-for-byte.
+
+The robustness pipeline runs in this order, each step's output feeding the next:
+**protocol** (R1, hashed and stamped into every result JSON) → **model freshness**
+(`gpumod doctor model-freshness`) → **launch checks** (`engine_argv`, R4 rows in
+`D/smoke/launch_checks.jsonl`) → **runs** (both runners) → **triage**
+(`python -m gpumod.benchmarks.coding.failure_triage`, `D/triage.json`) → **decision**
+(`decision final --rule quality-first-v1`, `D/decision.json`) → **report** (this generator).
+
+- **Markers** — generated tables live in `<!-- gen:NAME -->` ... `<!-- /gen:NAME -->` blocks;
+  hand-written interpretation lives only in `<!-- prose:NAME -->` ... `<!-- /prose:NAME -->`
+  blocks (`question`, `caveats`, `verdict-notes`). Section order follows the q545 layout:
+  title → question → Arms → Decision rule → Context per arm → Setup → Method → Results →
+  Where the levels fail → Launch checks → Caveats → Verdict, then any `--appendix` blocks.
+- **`--check`** — fails when a gen block is stale against a fresh render, when a gen block is
+  missing or unexpected, when `--triage` was not given (triage is mandatory for C6b), or when a
+  decimal/percent in prose is not backed by a generated block. Bare integers (dates, ctx sizes,
+  ticket ids) and dotted version strings (`llama.cpp v1.1.1`) are exempt; if a number is
+  legitimately unbacked, render it in a gen block rather than allowlisting it. A `--appendix
+  NAME=FILE` verbatim file is byte-checked the same way.
+- **Appendices** — `--appendix NAME=D/aw_secondary` (a directory) renders a table labelled
+  "not deciding" whenever its stamped protocol hash differs from the deciding protocol's hash,
+  so secondary runs can be shown without ever deciding. All emitted paths are bench-dir-relative;
+  the generator never emits a local filesystem path.
+
 ### Temperature
 
 All models are tested with **temperature = 0.2** for deterministic,
