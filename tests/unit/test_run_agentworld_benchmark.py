@@ -501,3 +501,179 @@ def test_model_flag_is_sent_for_strata_served_id(
         tmp_path, monkeypatch, "--sampler", "qwen4_thinking", "--model", "qwen4-35b-a3b-balanced"
     )
     assert _create_kwargs(client)["model"] == "qwen4-35b-a3b-balanced"
+
+
+# ---------------------------------------------------------------------------
+# --protocol/--arm in the AgentWorld runner (gpumod-n40t.1)
+# ---------------------------------------------------------------------------
+
+from gpumod.benchmarks.coding.grading import GRADER_VERSION  # noqa: E402
+from tests.unit.benchmarks.protocol_factory import write_protocol  # noqa: E402
+
+_PROT_ARGS = ["--base-url", "http://localhost:7112/v1"]
+
+
+def _protocol_argv(
+    tmp_path: Path, *extra: str, arm: str = "qwen36-27b", model_name: str | None = None
+) -> list[str]:
+    path = tmp_path / "protocol.yaml"
+    if not path.exists():
+        write_protocol(path, stage="secondary", coding=None, decision=None)
+    return [
+        "run_agentworld_benchmark.py",
+        "--model-name",
+        model_name or arm,
+        "--protocol",
+        str(path),
+        "--arm",
+        arm,
+        "--output-dir",
+        str(tmp_path),
+        *_PROT_ARGS,
+        *extra,
+    ]
+
+
+def _derive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *extra: str, **overrides: Any) -> Any:
+    import yaml as _yaml
+
+    path = tmp_path / "protocol.yaml"
+    from tests.unit.benchmarks.protocol_factory import make_protocol
+
+    path.write_text(
+        _yaml.safe_dump(
+            make_protocol(stage="secondary", coding=None, decision=None, **overrides).model_dump(
+                mode="json"
+            )
+        )
+    )
+    monkeypatch.chdir(tmp_path)  # the stamp's path is cwd-relative
+    monkeypatch.setattr(sys, "argv", _protocol_argv(tmp_path, *extra, model_name="qwen36-27b"))
+    args = aw.parse_args()
+    parser = aw._build_parser()
+    pstamp = aw._apply_protocol(args, parser)
+    return args, pstamp
+
+
+def test_protocol_refuses_gen_temp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(
+        sys, "argv", _protocol_argv(tmp_path, "--gen-temp", "0.6", model_name="qwen36-27b")
+    )
+    args = aw.parse_args()
+    with pytest.raises(SystemExit) as excinfo:
+        aw._apply_protocol(args, aw._build_parser())
+    assert excinfo.value.code == 2
+
+
+def test_protocol_model_name_must_equal_arm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sys, "argv", _protocol_argv(tmp_path, model_name="some-other-label"))
+    args = aw.parse_args()
+    with pytest.raises(SystemExit) as excinfo:
+        aw._apply_protocol(args, aw._build_parser())
+    assert excinfo.value.code == 2
+
+
+def test_protocol_derives_sampler_sample_and_judge(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    args, pstamp = _derive(
+        monkeypatch,
+        tmp_path,
+        agentworld={
+            "sampling": "arm_sampler",
+            "sample_per_domain": 2,
+            "domains": ("web", "mcp"),
+            "gen_max_tokens": 2048,
+            "gen_timeout_s": 300,
+            "judge_model": "sonnet",
+        },
+    )
+    assert args.sample == 2
+    assert args.domains == ["mcp", "web"]
+    assert args.gen_max_tokens == 2048
+    assert args.gen_timeout == 300.0
+    assert args.judge_model == "sonnet"
+    # arm_sampler -> the arm's sampler recipe, no temperature override.
+    assert args.sampler == "thinking_coding"
+    assert args.gen_temp is None
+    assert pstamp is not None
+    assert pstamp["grader_version"] == GRADER_VERSION
+
+
+def test_protocol_result_json_carries_stamp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    openai_client = _protocol_main_harness(monkeypatch)
+    monkeypatch.setattr(sys, "argv", _protocol_argv(tmp_path, model_name="qwen36-27b"))
+    assert aw.main() == 0
+    data = json.loads((tmp_path / "result_agentworld_qwen36-27b.json").read_text())
+    assert data["protocol"]["arm"] == "qwen36-27b"
+    assert data["protocol"]["grader_version"] == GRADER_VERSION
+    assert data["protocol"]["hash"].startswith("sha256:")
+    # arm_sampler -> the arm recipe went out.
+    kwargs = openai_client.chat.completions.create.call_args.kwargs
+    assert kwargs["temperature"] == 0.6
+    assert kwargs["extra_body"]["top_k"] == 20
+
+
+def test_protocol_secondary_fixed_temperature_sends_temperature_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    openai_client = _protocol_main_harness(monkeypatch)
+    import yaml as _yaml
+
+    from tests.unit.benchmarks.protocol_factory import make_protocol
+
+    path = tmp_path / "protocol.yaml"
+    path.write_text(
+        _yaml.safe_dump(
+            make_protocol(
+                stage="secondary",
+                coding=None,
+                decision=None,
+                agentworld={"sampling": "fixed_temperature", "temperature": 0.6},
+            ).model_dump(mode="json")
+        )
+    )
+    monkeypatch.setattr(sys, "argv", _protocol_argv(tmp_path, model_name="qwen36-27b"))
+    assert aw.main() == 0
+    kwargs = openai_client.chat.completions.create.call_args.kwargs
+    # fixed_temperature -> temperature only; no sampler recipe, no extra_body.
+    assert kwargs["temperature"] == 0.6
+    assert "extra_body" not in kwargs
+    assert "top_p" not in kwargs
+    data = json.loads((tmp_path / "result_agentworld_qwen36-27b.json").read_text())
+    assert data["generation"]["temperature"] == 0.6
+    assert "sampler" not in data["generation"]
+    assert "protocol" in data
+
+
+def _protocol_main_harness(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Fake every external dependency of main() (same as test_main_tokenizes...)."""
+    clock = _FakeClock()
+    resp = _completion()
+    created: dict[str, Any] = {}
+
+    def create(**kwargs: Any) -> ChatCompletion:
+        created.update(kwargs)
+        clock.now += 1.0
+        return resp
+
+    sample = SimpleNamespace(task="mcp", id="s1", turn_idx=0, ground_truth="obs")
+    judge = MagicMock()
+    judge.score.return_value = DimensionScores(3, 3, 3, 3, 3)
+    openai_client = MagicMock()
+    openai_client.chat.completions.create.side_effect = create
+    monkeypatch.setattr(aw, "time", clock)
+    monkeypatch.setattr(aw, "OpenAI", MagicMock(return_value=openai_client))
+    monkeypatch.setattr(aw, "ClaudeJudge", MagicMock(return_value=judge))
+    monkeypatch.setattr(aw, "load_samples", MagicMock(return_value=[sample]))
+    monkeypatch.setattr(aw, "build_messages", MagicMock(return_value=[]))
+    monkeypatch.setattr(aw, "count_tokens_sync", MagicMock(return_value=None))
+    tokenize_http = MagicMock()
+    monkeypatch.setattr(aw.httpx, "Client", MagicMock(return_value=tokenize_http))
+    return openai_client

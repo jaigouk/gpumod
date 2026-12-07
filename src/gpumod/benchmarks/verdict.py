@@ -58,6 +58,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from gpumod.benchmarks.protocol import ProtocolCheck, check_uniform, result_stamp
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -172,11 +174,20 @@ class ArmVerdict(_Strict):
     reasons: list[str]
 
 
+class _ProtocolRecord(_Strict):
+    """The protocol uniformity outcome stamped into verdict.json (gpumod-n40t.1)."""
+
+    hash: str | None
+    override: dict[str, Any] | None
+
+
 class VerdictFile(_Strict):
     """The pinned ``verdict.json`` schema (G9/G10 rely on it).
 
     ``incumbent_rerun`` (the re-run's results dir) is written only after a BLOCKED
     verdict was resolved by re-running the incumbent; otherwise the key is absent.
+    ``protocol`` is written when a uniform hash was found or a mixed override was
+    recorded; absent when every result file is legacy (no stamps).
     """
 
     verdict: VerdictName
@@ -188,11 +199,15 @@ class VerdictFile(_Strict):
     probes: str
     arms: dict[str, ArmVerdict]
     incumbent_rerun: str | None = None
+    protocol: _ProtocolRecord | None = None
 
     def to_json(self) -> dict[str, Any]:
         data = self.model_dump(mode="json")
         if data["incumbent_rerun"] is None:
             del data["incumbent_rerun"]
+        p = data.get("protocol")
+        if p is not None and p["hash"] is None and p["override"] is None:
+            del data["protocol"]
         return data
 
 
@@ -230,7 +245,12 @@ class Verdict:
     ctx_floor: int
     arms: dict[str, ArmVerdict] = field(default_factory=dict)
 
-    def to_file(self, probes: str, incumbent_rerun: str | None = None) -> VerdictFile:
+    def to_file(
+        self,
+        probes: str,
+        incumbent_rerun: str | None = None,
+        protocol: ProtocolCheck | None = None,
+    ) -> VerdictFile:
         return VerdictFile(
             verdict=self.verdict,
             winner=self.winner,
@@ -241,6 +261,9 @@ class Verdict:
             probes=probes,
             arms=self.arms,
             incumbent_rerun=incumbent_rerun,
+            protocol=None
+            if protocol is None
+            else _ProtocolRecord(hash=protocol.hash, override=protocol.override),
         )
 
 
@@ -465,6 +488,12 @@ def _parser() -> argparse.ArgumentParser:
         help="dir with the incumbent re-run's result JSONs (resolves a BLOCKED verdict)",
     )
     p.add_argument("--ctx-floor", type=int, default=None, help=f"default {CTX_FLOOR}")
+    p.add_argument(
+        "--allow-mixed-protocol",
+        default=None,
+        metavar="REASON",
+        help="record this reason instead of refusing mixed protocol stamps",
+    )
     p.add_argument("--from-verdict", type=Path, default=None)
     out = p.add_mutually_exclusive_group()
     out.add_argument("--write", type=Path, default=None)
@@ -479,6 +508,20 @@ def cwd_relative(path: Path) -> str:
     except ValueError:
         msg = f"{path} is outside the cwd; run from the repo root with a relative path"
         raise ValueError(msg) from None
+
+
+def _collect_stamps(
+    coding_paths: Sequence[Path], aw_paths: Sequence[Path]
+) -> dict[str, str | None]:
+    """Read every result file's protocol stamp (gpumod-n40t.1).
+
+    Legacy files (no ``protocol`` block) stamp ``None``; a missing file was
+    already reported by ``load_arm``.
+    """
+    stamps: dict[str, str | None] = {}
+    for p in (*coding_paths, *aw_paths):
+        stamps[str(p)] = result_stamp(json.loads(p.read_text()))
+    return stamps
 
 
 def json_diff(expected: dict[str, Any], actual: dict[str, Any], prefix: str = "") -> list[str]:
@@ -529,7 +572,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         chs = [load_arm(args.results_dir, c, probes) for c in challengers]
         result = decide(inc, chs, ctx_floor=ctx_floor, incumbent_rerun=rerun)
-        recomputed = result.to_file(probes_str, rerun_str).to_json()
+        # gpumod-n40t.1: every loaded result file must carry the same protocol
+        # stamp (legacy = no stamp). Mixed stamps raise unless a reason was given.
+        coding_paths = [args.results_dir / f"result_{incumbent}.json"]
+        aw_paths = [args.results_dir / f"result_agentworld_{incumbent}.json"]
+        if rerun_dir:
+            coding_paths.append(rerun_dir / f"result_{incumbent}.json")
+        for c in challengers:
+            coding_paths.append(args.results_dir / f"result_{c}.json")
+            aw_paths.append(args.results_dir / f"result_agentworld_{c}.json")
+        pc = check_uniform(
+            _collect_stamps(coding_paths, aw_paths), allow_mixed=args.allow_mixed_protocol
+        )
+        recomputed = result.to_file(probes_str, rerun_str, protocol=pc).to_json()
 
         if args.check:
             on_disk = VerdictFile.model_validate_json(args.check.read_text()).to_json()

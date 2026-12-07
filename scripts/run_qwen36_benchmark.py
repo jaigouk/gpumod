@@ -24,11 +24,11 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from gpumod.benchmarks.coding.code_extraction import extract_code
+from gpumod.benchmarks.coding.grading import GRADER_VERSION, grade_level
 from gpumod.benchmarks.coding.levels import (
     LEVEL_REGISTRY,
     PytestValidator,
@@ -41,9 +41,21 @@ from gpumod.benchmarks.coding.result_schema import (
     LevelArtifact,
     serialize_level,
 )
+from gpumod.benchmarks.coding.sampler_config import get_config
 from gpumod.benchmarks.coding.scoring import calculate_confidence_interval, calculate_stats
 from gpumod.benchmarks.model_registry import REGISTRY, ModelSpec
 from gpumod.benchmarks.normalizers import CodeAnswerNormalizer
+from gpumod.benchmarks.protocol import (
+    ArmProtocol,
+    BenchProtocol,
+    load_protocol,
+)
+from gpumod.benchmarks.protocol import (
+    arm as protocol_arm,
+)
+from gpumod.benchmarks.protocol import (
+    stamp as protocol_stamp,
+)
 
 DEFAULT_OUTPUT_DIR = Path("docs/benchmarks/20260423_qwen36_gemma4_comparison")
 
@@ -124,8 +136,11 @@ class ArchitectureBenchmark:
         iterations: int = 15,
         output_dir: Path | None = None,
         max_tokens: int = 32768,
+        protocol_stamp: dict[str, str] | None = None,
     ) -> None:
         self.model = model
+        # gpumod-n40t.1: written into the result JSON only under --protocol.
+        self.protocol_stamp = protocol_stamp
         self.base_url = base_url
         self.iterations = iterations
         self.output_dir = output_dir or DEFAULT_OUTPUT_DIR
@@ -246,7 +261,19 @@ class ArchitectureBenchmark:
             # (gpumod-hs69.33); only empty or prose-only content falls back to
             # reasoning_content. Raw `response` is kept for the artifact below.
             normalizer = self.model.normalizer or CodeAnswerNormalizer()
-            extract_source = normalizer.extract_answer(response, reasoning)
+            # gpumod-n40t.3: one grading path — grade_level composes
+            # normalise -> extract -> validate and records grader provenance,
+            # which travels in the level artifact's "grade" block.
+            grade = grade_level(
+                response,
+                reasoning,
+                level=level_def,
+                normalizer=normalizer,
+                validator=self.validator,
+                grader_version=GRADER_VERSION,
+            )
+            validation_result = grade.validation
+            code = grade.code
             # Artifact preserves the RAW response (incl. any <think> trace) plus
             # reasoning_content for post-hoc debugging, even though extraction
             # used the think-stripped final answer.
@@ -269,8 +296,6 @@ class ArchitectureBenchmark:
 
             perf = await _level_perf_fields(self.client, errored=errored)
 
-            code = extract_code(extract_source)
-            validation_result = self.validator.validate(code, level_def.test_code)
             passed = validation_result.passed
             points = level_def.points if passed else 0
 
@@ -304,6 +329,10 @@ class ArchitectureBenchmark:
                 # gpumod-hs69.33: the exact string the validator scored;
                 # _save_artifacts writes it verbatim (one extraction path).
                 code=code,
+                # gpumod-n40t.3: grader provenance (grader_version, rule,
+                # fence_index, fence_count); serialize_level emits it only
+                # when set, so legacy readers see no change.
+                grade=grade.provenance,
             )
             level_artifacts.append(artifact)
 
@@ -389,7 +418,7 @@ class ArchitectureBenchmark:
         print(f"Saved artifacts: {artifacts_dir}")
 
     def _serialize_run(self, run: BenchmarkRun) -> dict[str, Any]:
-        return {
+        result: dict[str, Any] = {
             "model": _model_identity(run.model),
             "config": run.config,
             "iterations": [
@@ -407,6 +436,10 @@ class ArchitectureBenchmark:
             "started_at": run.started_at,
             "completed_at": run.completed_at,
         }
+        # gpumod-n40t.1: present only under --protocol; legacy runs have no key.
+        if self.protocol_stamp is not None:
+            result["protocol"] = self.protocol_stamp
+        return result
 
 
 def _save_combined_results(all_runs: list[BenchmarkRun], output_dir: Path) -> None:
@@ -432,26 +465,53 @@ def _save_combined_results(all_runs: list[BenchmarkRun], output_dir: Path) -> No
 
 
 def parse_args() -> argparse.Namespace:
+    parser = _build_parser()
+    args = parser.parse_args()
+    if args.protocol is None and args.model is None:
+        parser.error("--model is required without --protocol")
+    if args.protocol is not None and args.arm is None:
+        parser.error("--arm is required with --protocol")
+    if args.arm is not None and args.protocol is None:
+        parser.error("--arm is only valid with --protocol")
+    return args
+
+
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run Qwen3.6 vs Gemma4 architecture comparison benchmark",
     )
-    parser.add_argument(
+    # gpumod-n40t.1: --model OR --protocol PATH --arm ID.
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument(
         "--model",
         # gpumod-nor9: choices derive from the registry — adding a known-arch
         # model is one REGISTRY entry, no runner edit.
         choices=[*sorted(REGISTRY), "all"],
-        required=True,
-        help="Model to benchmark (or 'all' for sequential run)",
+        default=None,
+        help="Model to benchmark (or 'all' for sequential run; without --protocol)",
+    )
+    source.add_argument(
+        "--protocol",
+        type=Path,
+        default=None,
+        help="BenchProtocol YAML the run follows (with --arm ID)",
+    )
+    parser.add_argument(
+        "--arm",
+        default=None,
+        help="Arm id in --protocol (a REGISTRY id)",
     )
     parser.add_argument(
         "--base-url",
         default=None,
         help="Override llama.cpp server URL (default: use model's configured port)",
     )
+    # gpumod-n40t.1: None sentinels -> 15/32768 without a protocol; under a
+    # protocol an explicit differing value is refused (exit 2).
     parser.add_argument(
         "--iterations",
         type=int,
-        default=15,
+        default=None,
         help="Number of iterations per model (default: 15)",
     )
     parser.add_argument(
@@ -463,14 +523,75 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--max-tokens",
         type=int,
-        default=32768,
+        default=None,
         help="Max output tokens per request (default: 32768; lower for degenerate models)",
     )
-    return parser.parse_args()
+    return parser
+
+
+def _refuse(parser: argparse.ArgumentParser, msg: str) -> NoReturn:
+    parser.error(msg)  # exits 2
+
+
+def _resolve_protocol(
+    args: argparse.Namespace, parser: argparse.ArgumentParser
+) -> tuple[BenchProtocol, ArmProtocol] | None:
+    """Load ``--protocol`` and derive the run from its arm (gpumod-n40t.1).
+
+    Returns ``(protocol, arm)`` or ``None`` when the run is protocol-less.
+    Every conflict with the explicit flags or the registry exits 2.
+    """
+    if args.protocol is None:
+        return None
+    try:
+        protocol = load_protocol(args.protocol)
+    except (OSError, ValueError) as exc:
+        _refuse(parser, f"--protocol {args.protocol}: {exc}")
+    try:
+        a = protocol_arm(protocol, args.arm)
+    except ValueError as exc:
+        _refuse(parser, str(exc))
+    if protocol.coding is None:
+        _refuse(parser, f"protocol {args.protocol} has no coding section")
+    assert protocol.coding is not None
+    model = REGISTRY[a.id]
+    if get_config(a.sampler) != model.sampler:
+        _refuse(
+            parser,
+            f"arm {a.id}: protocol sampler {a.sampler!r} does not match the "
+            f"registry sampler for {model.id}",
+        )
+    if protocol.grader_version != GRADER_VERSION:
+        _refuse(
+            parser,
+            f"protocol pins grader_version {protocol.grader_version!r}, "
+            f"runner grades with {GRADER_VERSION!r}",
+        )
+    if args.iterations is not None and args.iterations != protocol.coding.iterations:
+        _refuse(
+            parser,
+            f"--iterations {args.iterations} conflicts with the protocol "
+            f"({protocol.coding.iterations})",
+        )
+    if args.max_tokens is not None and args.max_tokens != protocol.coding.max_tokens:
+        _refuse(
+            parser,
+            f"--max-tokens {args.max_tokens} conflicts with the protocol "
+            f"({protocol.coding.max_tokens})",
+        )
+    args.iterations = protocol.coding.iterations
+    args.max_tokens = protocol.coding.max_tokens
+    args.model = a.id
+    return protocol, a
 
 
 async def main() -> int:
+    parser = _build_parser()
     args = parse_args()
+    resolved = _resolve_protocol(args, parser)
+    pstamp = (
+        protocol_stamp(resolved[0], args.protocol, resolved[1].id) if resolved else None
+    )
 
     models = list(REGISTRY.values()) if args.model == "all" else [REGISTRY[args.model]]
     all_runs: list[BenchmarkRun] = []
@@ -481,9 +602,10 @@ async def main() -> int:
         benchmark = ArchitectureBenchmark(
             model=model,
             base_url=base_url,
-            iterations=args.iterations,
+            iterations=args.iterations or 15,
             output_dir=args.output_dir,
-            max_tokens=args.max_tokens,
+            max_tokens=args.max_tokens or 32768,
+            protocol_stamp=pstamp,
         )
 
         run = await benchmark.run()

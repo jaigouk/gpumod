@@ -47,6 +47,34 @@ docs/benchmarks/
 
 ## Methodology
 
+### Bench protocol (gpumod-n40t.1)
+
+A **bench protocol** is a versioned YAML file that records exactly which
+settings produced a benchmark number: the arms (registry id, engine, sampler,
+safety policy, model pins), the coding and AgentWorld suite parameters, and
+the decision rule. Its content hash ("sha256:" of the canonical JSON, notes
+excluded) is stamped into every result JSON the runners write.
+
+- **Schema** — `gpumod.benchmarks.protocol.BenchProtocol`: `stage` is `final`
+  (requires `coding` + `decision`) or `secondary` (AgentWorld-only; both may be
+  omitted). `ArmProtocol.safety` defaults to `vram_floor` with a 1000 MiB
+  minimum-free for every engine; `ModelPin` entries pin repo + 40-hex revision
+  + local dir (home paths are rejected).
+- **Runners** — both runners accept `--protocol PATH --arm ID`. The coding
+  runner derives `--iterations`/`--max-tokens` from the protocol and refuses
+  explicit conflicts; the AgentWorld runner refuses `--gen-temp` outright and
+  refuses any flag that disagrees with the protocol. `sampling:
+  arm_sampler` sends the arm's sampler recipe; `sampling: fixed_temperature`
+  sends temperature only.
+- **Comparing** — `verdict` and `scripts/run_benchmarks.py` refuse mixed
+  protocol stamps (exit 2) unless `--allow-mixed-protocol REASON` is given,
+  in which case the reason and every file's stamp are recorded in the output.
+  `run_benchmarks --protocol P` merges only inputs stamped with P's hash —
+  this is how a secondary protocol's results (keep them in an
+  `aw_secondary/` subdirectory) are excluded from deciding numbers.
+- **Legacy** — result JSONs without a `protocol` block compare freely with
+  other legacy files, exactly as before.
+
 ### Temperature
 
 All models are tested with **temperature = 0.2** for deterministic,

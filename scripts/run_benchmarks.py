@@ -22,6 +22,7 @@ import json
 import os
 import statistics
 import subprocess
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -32,6 +33,14 @@ import numpy as np
 
 from gpumod.benchmarks.agentworld.dataset import DOMAINS
 from gpumod.benchmarks.agentworld.scorer import DIMENSIONS
+from gpumod.benchmarks.protocol import (
+    MixedProtocolError,
+    ProtocolCheck,
+    check_uniform,
+    load_protocol,
+    protocol_hash,
+    result_stamp,
+)
 from gpumod.benchmarks.report import build_report
 
 COLORS = ["#2196F3", "#FF5722", "#4CAF50", "#9C27B0", "#FF9800", "#00BCD4", "#795548"]
@@ -565,6 +574,19 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="markdown file rendered as the '## Verdict' section right after the TL;DR",
     )
+    # gpumod-n40t.1: protocol uniformity across the merged inputs.
+    p.add_argument(
+        "--allow-mixed-protocol",
+        default=None,
+        metavar="REASON",
+        help="record this reason instead of refusing mixed protocol stamps",
+    )
+    p.add_argument(
+        "--protocol",
+        type=Path,
+        default=None,
+        help="merge only inputs stamped with this protocol's hash",
+    )
     p.add_argument("--no-setup", action="store_true", help="skip Setup auto-detection")
     return p.parse_args()
 
@@ -603,8 +625,32 @@ def _read_verdict(path: Path | None) -> str | None:
     return path.read_text().strip()
 
 
+def _collect_stamps(paths: list[Path]) -> dict[str, str | None]:
+    """Every input's protocol stamp (gpumod-n40t.1); legacy files stamp None."""
+    return {str(p): result_stamp(json.loads(p.read_text())) for p in paths}
+
+
 def main() -> int:
     args = parse_args()
+    stamps = _collect_stamps([*args.coding, *args.agentworld])
+    if args.protocol is not None:
+        # gpumod-n40t.1: merge only the deciding hash; e.g. the deciding
+        # REPORT.md excludes D/aw_secondary/ results this way.
+        target = protocol_hash(load_protocol(args.protocol))
+        kept: dict[Path, bool] = {}
+        for p in (*args.coding, *args.agentworld):
+            ok = stamps[str(p)] == target
+            kept[Path(p)] = ok
+            if not ok:
+                print(f"skipped {p}: stamp {stamps[str(p)] or 'legacy (no stamp)'}")
+        args.coding = [p for p in args.coding if kept[Path(p)]]
+        args.agentworld = [p for p in args.agentworld if kept[Path(p)]]
+        stamps = {k: v for k, v in stamps.items() if v == target}
+    try:
+        pc: ProtocolCheck | None = check_uniform(stamps, allow_mixed=args.allow_mixed_protocol)
+    except MixedProtocolError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     results = merge(args.coding, args.agentworld)
     if not results:
         print("No result files given (--coding / --agentworld).")
@@ -614,6 +660,11 @@ def main() -> int:
     print(f"Models: {[r['model_name'] for r in results]}")
     chart_refs = generate_charts(results, args.output_dir / "charts")
     caveats = _coverage_caveats(results) + list(args.caveat or [])
+    if pc is not None and pc.override is not None:
+        caveats.append(
+            f"**Mixed protocol stamps merged by override:** {pc.override['reason']} "
+            f"({len(pc.override['hashes'])} file(s))."
+        )
     md = build_report(
         results,
         title=args.title,
