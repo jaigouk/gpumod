@@ -91,6 +91,9 @@ EXPECTED_IDS = {
     "qwen4-35b-a3b-iq4nl-e8",
     "qwen4-35b-a3b-strata-bal",
     "qwen4-35b-a3b-strata-bal-loop",
+    # gpumod-95i6 GSQ-RCO IQ3_XXS bench arms
+    "qwen4-35b-gsq-iq3xxs",
+    "qwen4-35b-gsq-iq3xxs-low",
 }
 
 
@@ -262,6 +265,38 @@ class TestModelJsonSchemaUnchanged:
         identity = runner._model_identity(spec)
         assert set(identity.keys()) == set(baseline["model"].keys())
         assert set(identity["sampler"].keys()) == set(baseline["model"]["sampler"].keys())
+
+
+class TestGsqIq3xxsEntries:
+    """gpumod-95i6 GSQ-RCO IQ3_XXS arms (3-bit-class sibling of the retune epic)."""
+
+    GSQ = ("qwen4-35b-gsq-iq3xxs", "qwen4-35b-gsq-iq3xxs-low")
+
+    def test_gsq_entries_samplers(self) -> None:
+        # Card thinking defaults (temp 1.0 / top-p 0.95 / top-k 20) = QWEN4_THINKING,
+        # resolved by identity via config_names()/get_config (run_screen.sh:90 pattern).
+        for key in self.GSQ:
+            assert REGISTRY[key].sampler == QWEN4_THINKING, key
+
+    def test_gsq_ports_unique_among_registry_and_presets(self) -> None:
+        ports = {"qwen4-35b-gsq-iq3xxs": 7134, "qwen4-35b-gsq-iq3xxs-low": 7135}
+        others = {k: s.port for k, s in REGISTRY.items() if k not in self.GSQ}
+        assert not (set(ports.values()) & set(others.values()))
+        preset_ports = {
+            yaml.safe_load(p.read_text()).get("port")
+            for p in (_REPO_ROOT / "presets").rglob("*.yaml")
+            if p.name not in ("qwen4-35b-gsq-iq3xxs.yaml", "qwen4-35b-gsq-iq3xxs-low.yaml")
+        }
+        assert not (set(ports.values()) & preset_ports)
+
+    def test_gsq_repo_and_file(self) -> None:
+        for key in self.GSQ:
+            spec = REGISTRY[key]
+            assert spec.repo == "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
+            assert spec.file == "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
+            assert spec.service_id == spec.id
+            assert spec.quant == "IQ3_XXS + ngram Q8_0"
+            assert spec.architecture == "moe-35B-A3B+engram-ngram"
 
 
 class TestQwen4RetuneEntries:

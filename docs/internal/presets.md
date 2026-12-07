@@ -90,6 +90,7 @@ gpumod ships 40+ presets in `presets/llm/`, `presets/vllm/`, and
 | `qwen35-27b-q4` / `-q3` | llama.cpp | Qwen 3.5 27B dense | 18-20 GB | Dense (all params active) |
 | `qwen35-35b-a3b-*` | llama.cpp | Qwen 3.5 35B-A3B MoE | 18-22 GB | Several imatrix variants |
 | `qwen4-35b-a3b-iq4xs-low` / `-iq4xs-e8` / `-iq4nl-e8` | llama.cpp | Qwen4-35B-A3B MoE (UD-IQ4_XS / UD-IQ4_NL) | 23 GB | Retune bench arms S1/S3/S4 (gpumod-bqt2), not production: effort low; `--ple` Q8_0 engram; IQ4_NL + `--ple` Q8_0 at 147456 ctx |
+| `qwen4-35b-gsq-iq3xxs` / `-low` | llama.cpp | Qwen4-35B-A3B MoE GSQ-RCO IQ3_XXS (3.25 bpw non-uniform) | 23 GB | 3-bit-class bench arms (gpumod-95i6), not production: `--ple` Q8_0 n-gram table (21.76 GB, PLE-only — no backbone shard 2); 524288 ctx q8_0 K/V; no MTP (rejected by the ladder); `-low` adds reasoning_effort low |
 | `llama-3.1-8b` | vLLM | Llama 3.1 8B Instruct | 8 GB | Small reference |
 | `mistral-7b` | vLLM | Mistral 7B v0.3 | 6 GB | Small reference |
 
@@ -297,6 +298,16 @@ demand-paged and reclaimable, so the 0.9 full-residency premise does not hold:
   full prompt cache: ceil₀.₀₅((8192 + 8K RSS + 1024) ÷ size) = 0.30 for both,
   i.e. 13119 / 13424 MiB required. The value and its derivation are in each
   preset header and pinned by `tests/unit/test_preset_bench_qwen4_retune.py`.
+- `qwen4-35b-gsq-iq3xxs` and `qwen4-35b-gsq-iq3xxs-low` (bench arms A1/A2,
+  gpumod-95i6): `0.35`. **`--ple` caveat, same shape as the e8 arms:** these
+  presets map the 20756 MiB Q8_0 n-gram table via `--ple` (PLE-only — the GSQ
+  GGUF has no backbone shard 2; llama.cpp skips it, gpumod-8dk2), so RAMCheck
+  sizes them at 35570 MiB (shard 1 14825 + table 20756). Factor
+  ceil₀.₀₅((8192 + 2205 MiB 8K RSS + 1024) ÷ 35570) = 0.35 → 13473 MiB required,
+  against 20978–22574 MiB idle MemAvailable; covers the measured peak
+  ΔMemAvailable of 8968 / 7897 MiB (0.252 / 0.222 of the size). Derivation in
+  each preset header and `docs/benchmarks/20261210_gsq_iq3xxs_vs_qwen38pi/smoke/ladder.md`,
+  pinned by `tests/unit/test_preset_bench_gsq_iq3xxs.py`.
 
 ### Preflight VRAMCheck and MTP accounting
 

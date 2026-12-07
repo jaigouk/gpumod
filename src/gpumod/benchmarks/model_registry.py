@@ -585,4 +585,35 @@ REGISTRY: dict[str, ModelSpec] = {
         service_id="qwen4-35b-a3b-strata-bal-loop",
         sampler=QWEN4_THINKING,
     ),
+    # gpumod-95i6 GSQ-RCO IQ3_XXS bench arms (3-bit class, sibling of the bqt2
+    # retune epic). Non-uniform 3.25 bpw quant; the n-gram table (20.5B params)
+    # ships separately and is attached via --ple (Q8_0 build; card measured the
+    # BF16 one). Token embd and n-gram table stay on CPU for any -ngl (card).
+    # Thinking ON; A1 effort = template default high, A2 effort low via the
+    # preset's --chat-template-kwargs. No MTP: the smoke ladder rejected it
+    # (< 1000 MiB VRAM free at every ctx where it loads).
+    "qwen4-35b-gsq-iq3xxs": ModelSpec(
+        id="qwen4-35b-gsq-iq3xxs",
+        name="Qwen4-35B-A3B GSQ-RCO IQ3_XXS (thinking)",
+        architecture="moe-35B-A3B+engram-ngram",
+        repo="ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+        quant="IQ3_XXS + ngram Q8_0",
+        file="Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+        port=7134,
+        service_id="qwen4-35b-gsq-iq3xxs",
+        sampler=QWEN4_THINKING,
+    ),
+    # A2: A1 + reasoning_effort low (preset carries the kwarg; ladder (a): low
+    # 386.0 vs high 1550.6 mean reasoning tokens).
+    "qwen4-35b-gsq-iq3xxs-low": ModelSpec(
+        id="qwen4-35b-gsq-iq3xxs-low",
+        name="Qwen4-35B-A3B GSQ-RCO IQ3_XXS (thinking, effort low)",
+        architecture="moe-35B-A3B+engram-ngram",
+        repo="ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+        quant="IQ3_XXS + ngram Q8_0",
+        file="Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+        port=7135,
+        service_id="qwen4-35b-gsq-iq3xxs-low",
+        sampler=QWEN4_THINKING,
+    ),
 }
