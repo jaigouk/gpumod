@@ -10,7 +10,11 @@ Two pure-correctness fixes:
 
 from __future__ import annotations
 
-from gpumod.benchmarks.coding.code_extraction import extract_code, extract_with_provenance
+from gpumod.benchmarks.coding.code_extraction import (
+    extract_code,
+    extract_v2_with_provenance,
+    extract_with_provenance,
+)
 
 
 class TestExtractCodePlainFences:
@@ -345,3 +349,112 @@ class TestExtractionProvenance:
         ]
         for case in cases:
             assert extract_code(case) == extract_with_provenance(case).code, case
+
+
+class TestRuleV2LastSelfContainedFence:
+    """gpumod-n40t.4: the fence-v2 rule (last self-contained answer fence)."""
+
+    def test_extract_code_is_v1_unchanged(self) -> None:
+        # extract_code stays the v1 rule: with two fences it grades the LONGEST
+        # parsing fence, not the last self-contained one.
+        response = (
+            "```python\nx = 1\n```\n"
+            "```python\nimport threading\n\n\nclass JobQueue:\n"
+            "    def __init__(self):\n        self._lock = threading.Lock()\n```\n"
+        )
+        assert extract_code(response) == (
+            "import threading\n\n\nclass JobQueue:\n"
+            "    def __init__(self):\n        self._lock = threading.Lock()"
+        )
+        # while v2, given the same response, picks the same fence here —
+        # but only because it is the last self-contained one too.
+        ex = extract_v2_with_provenance(response, frozenset({"JobQueue"}))
+        assert ex.rule == "final_self_contained"
+        assert ex.fence_index == 1
+
+    def test_v2_prefers_last_self_contained_fence(self) -> None:
+        # Draft (longer, parses) first, corrected final answer last.
+        response = (
+            "```python\nclass JobQueue:\n    def draft(self):\n        return 1\n```\n"
+            "```python\nclass JobQueue:\n    def final(self):\n        return 2\n```\n"
+        )
+        ex = extract_v2_with_provenance(response, frozenset({"JobQueue"}))
+        assert ex.rule == "final_self_contained"
+        assert ex.fence_index == 1
+        assert ex.code == "class JobQueue:\n    def final(self):\n        return 2"
+        assert ex.fence_count == 2
+
+    def test_v2_rejects_partial_alternative_snippet(self) -> None:
+        # The S1 screen shape: the last fence is a partial "alternative"
+        # snippet without the import the tests' JobQueue needs; self-containment
+        # must reject it and keep the earlier complete fence.
+        response = (
+            "```python\nimport threading\n\n\nclass JobQueue:\n    def __init__(self):\n"
+            "        self._lock = threading.Lock()\n```\n"
+            "```python\nclass Alternative:\n    def __init__(self):\n        self.q = []\n```\n"
+        )
+        ex = extract_v2_with_provenance(response, frozenset({"JobQueue"}))
+        assert ex.rule == "final_self_contained"
+        assert ex.fence_index == 0
+        assert ex.code.startswith("import threading")
+
+    def test_v2_requires_required_names(self) -> None:
+        response = "```python\nx = 1\n```\n```python\ny = 2\n```\n"
+        ex = extract_v2_with_provenance(response, frozenset({"JobQueue"}))
+        # No candidate defines JobQueue at top level -> the v1 result
+        # (longest parsing fence; equal lengths keep the earliest).
+        assert ex.rule == "longest_parsing"
+        assert ex.code == "x = 1"
+
+    def test_v2_falls_back_to_v1_when_no_candidate(self) -> None:
+        # Every fence is non-self-contained (free name in Load position).
+        response = (
+            "```python\nclass JobQueue:\n    def __init__(self):\n"
+            "        self._lock = mystery_lock()\n```\n"
+            "```python\nclass JobQueue:\n    def __init__(self):\n"
+            "        self._lock = other_lock()\n```\n"
+        )
+        ex = extract_v2_with_provenance(response, frozenset({"JobQueue"}))
+        assert ex.rule == "longest_parsing"
+
+    def test_v2_single_fence_equals_v1(self) -> None:
+        response = "```python\nclass JobQueue:\n    pass\n```\n"
+        ex = extract_v2_with_provenance(response, frozenset({"JobQueue"}))
+        v1 = extract_with_provenance(response)
+        assert ex == v1
+        assert ex.rule == "first_python"
+
+    def test_v2_binding_set_ignores_scope(self) -> None:
+        # A name bound only inside some other function still counts as bound
+        # (scope-ignoring binding set, per the prototype the numbers come from).
+        response = (
+            "```python\nclass JobQueue:\n    def __init__(self):\n"
+            "        self._lock = unused_lock\n```\n"
+            "```python\nclass JobQueue:\n    def __init__(self):\n"
+            "        self._lock = shared\n\n\ndef _elsewhere():\n    shared = 1\n```\n"
+        )
+        ex = extract_v2_with_provenance(response, frozenset({"JobQueue"}))
+        assert ex.rule == "final_self_contained"
+        assert ex.fence_index == 1
+
+    def test_v2_provenance_rule_names(self) -> None:
+        response = (
+            "```python\nclass JobQueue:\n    pass\n```\n"
+            "```python\nclass JobQueue:\n    pass\n```\n"
+        )
+        ex = extract_v2_with_provenance(response, frozenset({"JobQueue"}))
+        assert ex.rule == "final_self_contained"
+        assert ex.fence_index == 1
+        assert ex.fence_count == 2
+        # empty response -> the v1 empty result
+        empty = extract_v2_with_provenance("", frozenset({"X"}))
+        assert empty.rule == "empty"
+
+    def test_v2_star_import_and_walrus_are_bound(self) -> None:
+        response = (
+            "```python\nclass JobQueue:\n    pass\n```\n"
+            "```python\nfrom threading import *\n\n\nclass JobQueue:\n    def __init__(self):\n"
+            "        if (lock := str(1)):\n            self._lock = lock\n```\n"
+        )
+        ex = extract_v2_with_provenance(response, frozenset({"JobQueue"}))
+        assert ex.rule == "final_self_contained"

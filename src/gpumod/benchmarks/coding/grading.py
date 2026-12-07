@@ -1,4 +1,4 @@
-"""Single grading path for the coding suite (gpumod-n40t.3, rule fence-v1).
+"""Single grading path for the coding suite (gpumod-n40t.3; current rule fence-v2).
 
 One function composes normalise -> extract -> validate for the runner, the
 rescore tool, the regression corpus and (R3b) triage. Every grade records
@@ -6,8 +6,10 @@ rescore tool, the regression corpus and (R3b) triage. Every grade records
 rule change can never silently re-grade history: registered versions stay
 selectable, and the corpus (``grader_corpus``) pins each version's behaviour.
 
-R3a pins the current behaviour (``fence-v1``); R3b adds ``fence-v2`` to
-``RULES`` without touching any caller.
+R3a built the single path and pinned ``fence-v1``; R3b registered
+``fence-v2`` (the last self-contained answer fence) and bumped the default.
+Both versions stay selectable; the corpus (``grader_corpus``) pins each one's
+behaviour.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from gpumod.benchmarks.coding.code_extraction import (
     Extraction,
+    extract_v2_with_provenance,
     extract_with_provenance,
     split_artifact_response,
 )
@@ -27,13 +30,14 @@ from gpumod.benchmarks.normalizers import CodeAnswerNormalizer, ResponseNormaliz
 if TYPE_CHECKING:
     from gpumod.benchmarks.coding.levels import LevelDefinition, ValidationResult
 
-GRADER_VERSION = "fence-v1"  # R3b bumps to "fence-v2"
+GRADER_VERSION = "fence-v2"  # gpumod-n40t.4: the last self-contained answer fence
 
 ExtractFn = Callable[[str, frozenset[str]], Extraction]
 #: version -> extraction rule. Every registered version stays selectable, so
 #: old benches can be re-graded under the rule they were run with.
 RULES: Mapping[str, ExtractFn] = {
     "fence-v1": lambda text, _names: extract_with_provenance(text),
+    "fence-v2": extract_v2_with_provenance,
 }
 
 
