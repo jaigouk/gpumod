@@ -67,6 +67,12 @@ at n = 14) is inside the paired noise band of ~6–8 points, and the adoption ri
 pre-registered rule rather than a significance claim. The production preset change is a
 separate follow-up commit and needs a fresh preflight pass before it serves.
 
+**Operator decision (2026-12-08, after serving the adopted config for a few hours): the
+production preset went back to the Q4_K_XL + MTP stack.** The rule's 2× speed cap made the
+Q5 base adoptable, but in interactive use a halved decode rate (~33 vs ~69 TPS) outweighs
+a world-modeling gain that sits inside the noise band. The Q5 result stands as a finding;
+revisit if a future host can fit the MTP draft head next to the Q5 base.
+
 ## How we test
 
 | Component | Value |
