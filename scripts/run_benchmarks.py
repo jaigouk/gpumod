@@ -274,6 +274,16 @@ def merge(coding_paths: list[Path], agentworld_paths: list[Path]) -> list[dict]:
     return list(combined.values())
 
 
+def _final_setup(args: argparse.Namespace) -> dict[str, str]:
+    """Auto-detected Setup table, with the two override rows applied last."""
+    setup = {} if args.no_setup else detect_setup()
+    if args.llamacpp_version is not None:
+        setup["llama.cpp"] = args.llamacpp_version
+    if args.driver_version is not None:
+        setup["NVIDIA driver"] = args.driver_version
+    return setup
+
+
 def detect_setup() -> dict[str, str]:
     setup: dict[str, str] = {}
     try:
@@ -286,6 +296,15 @@ def detect_setup() -> dict[str, str]:
         )
         if out.stdout.strip():
             setup["GPU"] = out.stdout.strip().splitlines()[0]
+        out2 = subprocess.run(  # noqa: S603
+            ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if out2.stdout.strip():
+            setup["NVIDIA driver"] = out2.stdout.strip().splitlines()[0]
     except (OSError, subprocess.SubprocessError):
         pass
     try:
@@ -588,6 +607,16 @@ def parse_args() -> argparse.Namespace:
         help="merge only inputs stamped with this protocol's hash",
     )
     p.add_argument("--no-setup", action="store_true", help="skip Setup auto-detection")
+    p.add_argument(
+        "--llamacpp-version",
+        default=None,
+        help="Setup table llama.cpp row override — the build the run used (e.g. 'v1.1.1'); the auto-detect probes ~/bin/llama-server, which may not be the bench build",
+    )
+    p.add_argument(
+        "--driver-version",
+        default=None,
+        help="Setup table NVIDIA driver row override — the loaded driver at run time; auto-detect reports the driver now loaded, which is wrong for an older bench",
+    )
     return p.parse_args()
 
 
@@ -668,7 +697,7 @@ def main() -> int:
     md = build_report(
         results,
         title=args.title,
-        setup=None if args.no_setup else detect_setup(),
+        setup=_final_setup(args),
         chart_files=chart_refs,
         caveats=caveats or None,
         verdict=_read_verdict(args.verdict_file),

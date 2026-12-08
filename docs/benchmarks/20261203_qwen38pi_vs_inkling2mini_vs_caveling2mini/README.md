@@ -1,4 +1,4 @@
-# Qwen3.8-pi vs Inkling-2-Mini vs Caveling-2-Mini vs qwen36-27b-mtp-q4 (gpumod-hs69.5)
+# Qwen3.8-pi vs Inkling-2-Mini vs Caveling-2-Mini vs Qwen3.6-27B-MTP — coding + AgentWorldBench (RTX 4090, 2026-12-03)
 
 The tables and charts that `scripts/run_benchmarks.py` generates are in
 [REPORT.md](REPORT.md), which `run_bench.sh` rewrites (`REPORT_ONLY=1` regenerates it from the
@@ -6,6 +6,23 @@ committed result JSONs without the GPU). This README is written by hand. Every n
 comes from a committed file in this directory: the `result_*.json` files,
 [vram_peak.tsv](vram_peak.tsv) and `smoke/`. The run's `isolation.log` is cited
 below but kept off-repo (`*.log` is gitignored).
+
+**The models**
+
+- **pi** (`qwen38-27b-pi-q4xl-mtp`) — dense Qwen3.8-27B (thinking off) in Unsloth's 4-bit
+  GGUF ([unsloth/Qwen3.8-27B-GGUF](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)) + the
+  0.3 GiB pi LoRA adapter trained for the pi.dev coding agent
+  ([harness-hub/Qwen3.8-27B-pi-adapted-GGUF](https://huggingface.co/harness-hub/Qwen3.8-27B-pi-adapted-GGUF))
+  + an MTP draft head (unsloth repo). This is the arm the comparison crowns.
+- **Qwen3.6-27B-MTP** (`qwen36-27b-mtp-q4-b96k`) — the previous incumbent: dense Qwen3.6-27B
+  with MTP, thinking on, in Unsloth's 4-bit GGUF
+  ([unsloth/Qwen3.6-27B-MTP-GGUF](https://huggingface.co/unsloth/Qwen3.6-27B-MTP-GGUF)).
+- **Inkling-2-Mini** (`inkling2-mini-*`) — a 26B looped-MoE thinking model (two builds tested:
+  Unsloth's 4-bit [unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)
+  and ggml-org's NVFP4 [ggml-org/Inkling-2-Mini-GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF)),
+  run with speculative drafting ("dspark").
+- **Caveling-2-Mini** (`caveling2-mini-nvfp4-dspark`) — same looped-MoE family, NVFP4 build
+  ([caveman-so/caveling-2-mini-GGUF](https://huggingface.co/caveman-so/caveling-2-mini-GGUF)).
 
 **Arms** (run in this order on the eGPU host: RTX 4090 24 GB, PCIe Gen1, llama.cpp v1.1.0):
 

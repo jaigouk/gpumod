@@ -83,7 +83,7 @@ rows = [json.loads(l) for l in pathlib.Path(probes).read_text().splitlines() if 
 adopted = [r["arm_id"] for r in rows if r.get("adopted") is True]
 sk = pathlib.Path(skipped)
 skip = set(sk.read_text().split()) if sk.exists() else set()
-order = [incumbent, "qwen4-35b-gsq-iq3xxs", "qwen4-35b-gsq-iq3xxs-low"]
+order = [incumbent, "qwen4-35b-gsq-iq3xxs", "qwen4-35b-gsq-iq3xxs-low", "qwen4-35b-gsq-iq3xxs-xhigh"]
 arms = [incumbent] + [a for a in dict.fromkeys(adopted) if a not in skip and a != incumbent]
 arms.sort(key=lambda a: order.index(a) if a in order else len(order))
 for a in arms:
@@ -253,15 +253,17 @@ write_report() {  # unified report from the result JSONs in $OUT -> $OUT/REPORT.
   local caveats=(
     --caveat "SCREEN, not the final run: 5 coding iterations per arm (25 levels). Promotion rule: 25/25 levels AND E2 AND AgentWorld >= AW(pi) - 10 (promotion.json, gpumod.benchmarks.screen_promotion); the final ADOPT/KEEP rule is quality-first-v1 (gpumod-n40t.2)."
     --caveat "All arms on llama.cpp v1.1.1. The pi arm is qwen38-27b-pi-q4xl-mtp-nb, a twin of the production pick that differs only in build/port/alias; thinking OFF."
-    --caveat "AgentWorld runs the deciding protocol only: each arm's own sampler recipe via --sampler (pi-nb non_thinking; both GSQ arms qwen4_thinking, temp 1.0 = the card defaults). --gen-max-tokens 32768."
+    --caveat "AgentWorld runs the deciding protocol only: each arm's own sampler recipe via --sampler (pi-nb non_thinking; all GSQ arms qwen4_thinking, temp 1.0 = the card defaults). --gen-max-tokens 32768."
     --caveat "Context and KV come from the presets: GSQ arms 524288 q8_0 K/V, --ple ngram Q8_0 (lazy CPU mmap, PLE-only), NO MTP (smoke ladder rejected it) while pi runs MTP n2 at 163840 q4_0 K/V (its preset, qwen38-27b-pi-q4xl-mtp-nb.yaml)."
-    --caveat "The -low arm sets reasoning_effort low server-side. One untimed warm-up request per arm runs before iteration 1; major faults are logged per arm in isolation.log."
+    --caveat "The -low arm sets reasoning_effort low server-side; the -xhigh arm (post-hoc disclosure arm, gpumod-us6p: the card's numbers are measured at xhigh) sets reasoning_effort xhigh the same way — it was not part of the pre-registered screen pair, so its rows read as a disclosure, not a rule edit. One untimed warm-up request per arm runs before iteration 1; major faults are logged per arm in isolation.log."
   )
   RPT="$SP/report"
   AW_ARGS=(); [ "${#AWR[@]}" -gt 0 ] && AW_ARGS=(--agentworld "${AWR[@]}")
   run uv run python -u scripts/run_benchmarks.py --coding "${CODING[@]}" "${AW_ARGS[@]}" \
     --output-dir "$RPT" \
-    --title "Qwen4-35B-A3B GSQ-RCO IQ3_XXS screen vs qwen38-27b-pi-q4xl-mtp: coding (L1-L5, 5 iters) + AgentWorldBench (RTX 4090 eGPU, Gen1)" \
+    --title "Qwen4-35B-A3B GSQ-RCO IQ3_XXS screen (incl. post-hoc xhigh arm) vs qwen38-27b-pi-q4xl-mtp: coding (L1-L5, 5 iters) + AgentWorldBench (RTX 4090 eGPU, Gen1)" \
+    --llamacpp-version "v1.1.1 (~/bin/llama.cpp-v1.1.1, commit 1579b02, includes PR #33626)" \
+    --driver-version "580.159.03 (open kernel modules; loaded for the whole run window)" \
     "${caveats[@]}"
   run cp "$RPT/README.md" "$OUT/REPORT.md"
   run rm -rf "$OUT/charts"

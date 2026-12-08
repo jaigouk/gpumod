@@ -30,7 +30,7 @@ Why KEEP pi:
 
 What Qwen4 does offer: 30% more context (212992 vs 163840 tokens) in the same VRAM, and the fastest decode on the card. That is not enough to trade correctness for, in a coding agent.
 
-1. Re-scored by gpumod-a7v7. As first graded, the arm scored 92.0 with 67/75 levels: five of its L4 levels (iterations 1, 3, 4, 5, 15) failed because the extractor graded a short snippet quoting the bug instead of the full fix that came after it. The fixed extractor grades the longest python fence that parses; the result JSONs were re-scored in place (5 fail→pass, 0 pass→fail). Re-scored, the arm scores 97.0 [91.9, 102.1] with 72/75 levels and a minimum of 65. That is still a FAIL, and the verdict does not change. The table and REPORT.md show the re-scored grades.
+1. Re-scored after a grader fix. As first graded, the arm scored 92.0 with 67/75 levels: five of its L4 levels (iterations 1, 3, 4, 5, 15) failed because the extractor graded a short snippet quoting the bug instead of the full fix that came after it. The fixed extractor grades the longest python fence that parses; the result JSONs were re-scored in place (5 fail→pass, 0 pass→fail). Re-scored, the arm scores 97.0 [91.9, 102.1] with 72/75 levels and a minimum of 65. That is still a FAIL, and the verdict does not change. The table and REPORT.md show the re-scored grades.
 
 ## Charts
 
@@ -59,8 +59,10 @@ What Qwen4 does offer: 30% more context (212992 vs 163840 tokens) in the same VR
 | Component | Value |
 |---|---|
 | GPU | NVIDIA GeForce RTX 4090, 24564 MiB |
+| NVIDIA driver | 580.159.03 (open kernel modules; loaded for the whole run window) |
 | Host RAM | 29 GiB |
 | Stability defaults | GGML_CUDA_NO_PINNED=1 (template default); preflight RAM/VRAM checks |
+| llama.cpp | v1.1.1 (~/bin/llama.cpp-v1.1.1, commit 1579b02, includes PR #33626) |
 
 ## Models tested
 
@@ -110,11 +112,11 @@ Five-dimensional reference-grounded judge, 0-100 per domain.
 
 ## Methodology caveats
 
-- All arms on llama.cpp v1.1.1. The pi arm is qwen38-27b-pi-q4xl-mtp-nb, a twin of the hs69 pick that differs only in build/port/alias; the smoke measured no build delta (62.2 vs 62.1 t/s).
+- All arms on llama.cpp v1.1.1. The pi arm is qwen38-27b-pi-q4xl-mtp-nb, a twin of the production pi pick that differs only in build/port/alias; the smoke measured no build delta (62.2 vs 62.1 t/s).
 - qwen38-27b-pi-q4xl-mtp-nb and qwen4-35b-a3b-iq4xs-nothink run with thinking OFF; qwen4-35b-a3b-iq4xs runs thinking ON. Compared on time-to-finished-answer (decision rule in README.md).
 - Context and KV differ: Qwen4 212992 q8_0 K/V, no MTP, FA auto; pi 163840 q4_0 K/V + MTP n2, FA on (q545.2 ladder).
 - Qwen4 engram (shard 2, 11 GB) is a lazy CPU mmap read from SSD; one untimed warm-up request per arm runs before iteration 1. Major faults are logged per arm in isolation.log.
-- AgentWorld --gen-temp 0.6 for every arm (overrides the Qwen4 recipe temp 1.0 / 0.7); -nothink also has server-side presence-penalty 1.5. --gen-max-tokens 32768, comparable with hs69.5 only.
-- qwen4-35b-a3b-iq4xs coding is re-scored by gpumod-a7v7: 5 L4 levels (iterations 1, 3, 4, 5, 15) first failed because extract_code graded the first python fence, a short snippet quoting the bug, not the full fix that follows. The fixed extractor grades the longest fence that parses (5 fail→pass, 0 pass→fail): 92.0 → 97.0 [91.9, 102.1], 72/75 levels, min 65, still not PASS. Every remaining failure is real (README.md).
+- AgentWorld --gen-temp 0.6 for every arm (overrides the Qwen4 recipe temp 1.0 / 0.7); -nothink also has server-side presence-penalty 1.5. --gen-max-tokens 32768, comparable only with the 2026-12-03 screen.
+- qwen4-35b-a3b-iq4xs coding is re-scored after a grader fix: 5 L4 levels (iterations 1, 3, 4, 5, 15) first failed because extract_code graded the first python fence, a short snippet quoting the bug, not the full fix that follows. The fixed extractor grades the longest fence that parses (5 fail→pass, 0 pass→fail): 92.0 → 97.0 [91.9, 102.1], 72/75 levels, min 65, still not PASS. Every remaining failure is real (README.md).
 - Decision metrics are means (README.md): Tc = mean coding-level duration (6.24 / 5.94 / 25.02 s), Ta = mean AgentWorld gen_seconds (37.3 / 21.5 / 24.1 s). The Performance table's 'Median answer' is a median and differs.
 - '—' in the Performance table: Draft accept is empty for the Qwen4 arms because they run no drafter (MTP costs ~1.4 GB VRAM; q545.2 ladder). Reasoning tok is empty for pi-nb and -nothink because thinking is off (no reasoning_content).

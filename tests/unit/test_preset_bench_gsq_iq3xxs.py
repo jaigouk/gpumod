@@ -5,6 +5,9 @@ Two arms, sibling of the retune epic (gpumod-bqt2.3), vs qwen38-27b-pi-q4xl-mtp-
 - A1 ``qwen4-35b-gsq-iq3xxs``: ISTA-DASLab GSQ-RCO IQ3_XXS (3.25 bpw non-uniform)
   + ``--ple`` ngram Q8_0 (lazy CPU mmap, PLE-only: no backbone shard 2 exists).
 - A2 ``qwen4-35b-gsq-iq3xxs-low``: A1 with ONE change, reasoning_effort low.
+- A3 ``qwen4-35b-gsq-iq3xxs-xhigh``: A1 with ONE change, reasoning_effort xhigh
+  (post-hoc disclosure arm, gpumod-us6p: the card's numbers are all measured at
+  xhigh; the pre-registered screen ran A1 at the template default high).
 
 The numbers in ``ARMS`` are the adopted rows of ``smoke/probes.jsonl`` (2026-12-07,
 ladder.md), and ``test_arms_match_adopted_probe_rows`` re-reads that file so the
@@ -83,6 +86,11 @@ ARMS: dict[str, Arm] = {
     "qwen4-35b-gsq-iq3xxs-low": Arm(
         7135, _SHARD_1, _NGRAM_Q8, "low", 524288, 22877, 1204, 13,
         35570, 20793 - 12896, 2183, 0.35, "adopt_low_524288",
+    ),
+    # adopt_xhigh_524288: same block, effort xhigh (post-hoc, gpumod-us6p).
+    "qwen4-35b-gsq-iq3xxs-xhigh": Arm(
+        7136, _SHARD_1, _NGRAM_Q8, "xhigh", 524288, 22848, 1234, 13,
+        35570, 21709 - 12791, 1065, 0.35, "adopt_xhigh_524288",
     ),
 }  # fmt: skip
 _IDS = sorted(ARMS)
@@ -308,7 +316,7 @@ class TestGsqCommonBlock:
 
 
 class TestGsqArmSpecific:
-    def test_effort_low_only_on_low_arm(self) -> None:
+    def test_effort_kwargs_only_where_declared(self) -> None:
         for preset_id, arm in ARMS.items():
             kwargs = _flag(_raw_tokens(preset_id), "--chat-template-kwargs")
             if arm.effort is None:
@@ -332,16 +340,15 @@ class TestGsqArmSpecific:
             assert ple.startswith(f"{_GSQ_DIR}/ngram/")
             assert ple.endswith(".gguf")  # the standalone Q8_0 table, not an engram _file
 
-    def test_a2_changes_one_thing_from_a1(self) -> None:
+    @pytest.mark.parametrize("arm_id", ["qwen4-35b-gsq-iq3xxs-low", "qwen4-35b-gsq-iq3xxs-xhigh"])
+    def test_derived_arm_changes_one_thing_from_a1(self, arm_id: str) -> None:
         base = _without(_raw_tokens(_BASE), "--alias")
-        tokens = _without(
-            _raw_tokens("qwen4-35b-gsq-iq3xxs-low"), "--alias", "--chat-template-kwargs"
-        )
+        tokens = _without(_raw_tokens(arm_id), "--alias", "--chat-template-kwargs")
         assert tokens == base
         base_uv = _raw(_BASE)["unit_vars"]
-        low_uv = _raw("qwen4-35b-gsq-iq3xxs-low")["unit_vars"]
+        derived_uv = _raw(arm_id)["unit_vars"]
         skip = {"extra_args"}
-        assert {k: v for k, v in low_uv.items() if k not in skip} == {
+        assert {k: v for k, v in derived_uv.items() if k not in skip} == {
             k: v for k, v in base_uv.items() if k not in skip
         }
 
