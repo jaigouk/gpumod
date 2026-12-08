@@ -46,6 +46,7 @@ This is the first bench to run **both axes** — the v2 coding suite (L1-L5) *an
 | Component | Value |
 |---|---|
 | GPU | NVIDIA GeForce RTX 4090, 24564 MiB |
+| NVIDIA driver | 580-series (exact build not recorded — this host's package logs do not reach back to the run date) |
 | Host RAM | 31 GiB |
 | **llama.cpp** | **version 9784 (`8be759e6f`)** — both arms on this one binary |
 | Stability defaults | `GGML_CUDA_NO_PINNED=1` (template default); preflight RAM/VRAM checks |

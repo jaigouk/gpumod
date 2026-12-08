@@ -16,10 +16,11 @@
 #       until the next step would leave vram_free < 1000 MiB.
 #   C   rung (c): MTP n=1,2,3 at CTX=adopted_ctx-65536, KVD=q8_0 (vs the matching no-MTP
 #       rung (b) row). Adoption: vram_free >= 1000 AND decode >= +5% AND prefill >= 0.8x.
-#   D   adopted rows: exactly one per arm id (A1 default-high, A2 effort low), NEEDLE=1 at
-#       the adopted ctx; doubles as rung (d) RAM evidence (rss/memavail/majflt on the row).
+#   D   adopted rows: exactly one per arm id (A1 default-high, A2 effort low, A3 effort
+#       xhigh post-hoc gpumod-us6p), NEEDLE=1 at the adopted ctx; doubles as rung (d) RAM
+#       evidence (rss/memavail/majflt on the row).
 #
-# Usage: ladder.sh 0|A|B|C|D1|D2
+# Usage: ladder.sh 0|A|B|C|D1|D2|D3
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 P="$HERE/probe.sh"
@@ -41,6 +42,8 @@ case "${1:?phase}" in
         PLE="$NGRAM" NEEDLE=1 "$P" gsq "adopt_${AD_CTX}" ;;
   D2) say "P-D adopted A2 ${AD_CTX:?}"; ARM_ID=qwen4-35b-gsq-iq3xxs-low CTX=$AD_CTX \
         PLE="$NGRAM" EFFORT=low NEEDLE=1 "$P" gsq "adopt_low_${AD_CTX}" ;;
+  D3) say "P-D adopted A3 ${AD_CTX:?}"; ARM_ID=qwen4-35b-gsq-iq3xxs-xhigh CTX=$AD_CTX \
+        PLE="$NGRAM" EFFORT=xhigh EFFORT_RUN=1 NEEDLE=1 "$P" gsq "adopt_xhigh_${AD_CTX}" ;;
   *) echo "unknown phase" >&2; exit 2 ;;
 esac
 say "phase $1 done"

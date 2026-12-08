@@ -1,22 +1,42 @@
-# Qwen4-35B-A3B retune vs qwen38-27b-pi-q4xl-mtp (gpumod-bqt2)
+# Qwen4-35B-A3B retune vs Qwen3.8-pi — coding + AgentWorldBench (RTX 4090, 2026-12-05)
 
-Epic `gpumod-bqt2` asked whether any Qwen4-35B-A3B configuration can replace the coding-agent
+The 2026-12-05 retune epic asked whether any Qwen4-35B-A3B configuration can replace the coding-agent
 model `qwen38-27b-pi-q4xl-mtp` (pi) on the eGPU host (RTX 4090 24 GB, PCIe Gen1, llama.cpp
-v1.1.1). The test is the **unchanged q545 decision rule** plus two pre-registered eligibility
+v1.1.1, NVIDIA driver 580.159.03 open kernel modules). The test is the **unchanged q545 decision rule** plus two pre-registered eligibility
 conditions: E1 (AgentWorld mean ≥ pi's) and E2 (ctx ≥ 131072, with needles found at that ctx
 and ≥ 1000 MiB VRAM free).
 
-| Stage | Ticket | Output |
+| Stage | What it produced |
+|---|---|
+| C1: model hashes + llama.cpp smoke ladder | [smoke/ladder.md](smoke/ladder.md), `smoke/probes.jsonl` (adopted rows) |
+| C2: Strata engine smoke (attempts abandoned) | [smoke/strata.md](smoke/strata.md) |
+| C3: verdict tooling, AgentWorld `--sampler` protocol, arm presets | the verdict module |
+| C4: screen (this page) | [REPORT.md](REPORT.md), `screen/promotion.json` |
+| C5: final run + verdict | `verdict.json` |
+
+## The models
+
+- **pi** (`qwen38-27b-pi-q4xl-mtp-nb`, the incumbent) — the production coding-agent stack:
+  dense Qwen3.8-27B (thinking off) in Unsloth's 4-bit GGUF
+  ([unsloth/Qwen3.8-27B-GGUF](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)) + the 0.3 GiB
+  pi LoRA adapter ([harness-hub/Qwen3.8-27B-pi-adapted-GGUF](https://huggingface.co/harness-hub/Qwen3.8-27B-pi-adapted-GGUF))
+  + an MTP draft head from the unsloth repo.
+- **The Qwen4 arms** — Qwen4-35B-A3B, a newer mixture-of-experts thinking model (35B total,
+  ~3B active per token), in Unsloth's dynamic 4-bit quants
+  ([unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)). The
+  variants test sampler temperature (S2), a lower reasoning effort (S1), and
+  higher-precision/alternative files with the model's separate "engram" table attached at
+  runtime (S3/S4: the main file plus the Q8_0 n-gram table).
+
+| Arm | Sources | Quant |
 |---|---|---|
-| C1: Stage 0 hashes + llama.cpp smoke ladder | `gpumod-bqt2.1` | [smoke/ladder.md](smoke/ladder.md), `smoke/probes.jsonl` (adopted rows) |
-| C2: Strata smoke (S5/S6 abandoned) | `gpumod-bqt2.2` | [smoke/strata.md](smoke/strata.md) |
-| C3: verdict.py, AW `--sampler`, presets S1/S3/S4 | `gpumod-bqt2.3` | `gpumod.benchmarks.verdict` |
-| C4: screen (this page) | `gpumod-bqt2.4` | [REPORT.md](REPORT.md), `screen/promotion.json` |
-| C5: final run + verdict | `gpumod-bqt2.5` | `verdict.json` |
+| `qwen38-27b-pi-q4xl-mtp-nb` | [unsloth/Qwen3.8-27B-GGUF](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF) + [harness-hub/Qwen3.8-27B-pi-adapted-GGUF](https://huggingface.co/harness-hub/Qwen3.8-27B-pi-adapted-GGUF) | UD-Q4_K_XL + F16 LoRA |
+| `qwen4-35b-a3b-iq4xs` variants (S1-S3) | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | UD-IQ4_XS |
+| `qwen4-35b-a3b-iq4nl-e8` (S4) | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | UD-IQ4_NL |
 
 ## Screen (C4, 2026-12-06)
 
-Five arms ran in one session, in this order, under the q545 isolation protocol. Each arm ran
+Five arms ran in one session, in this order. Each arm ran
 5 coding iterations at 32768 max tokens (25 levels) plus AgentWorldBench with `--sample 2`
 (14 scored) and the judge `claude -p --model opus`. AgentWorld ran the **deciding protocol only**:
 each arm's own sampler recipe via `--sampler`.
@@ -66,14 +86,14 @@ re-checked by `python -m gpumod.benchmarks.screen_promotion --results-dir … --
   pre-registered, so this page does not move them after the fact.
 - **The E1 and E2 eligibility in `verdict.json` is a different test.** verdict.json `eligible`
   = E1 and E2 only, not screen-promotion eligibility (operator ruling 4, bd memory
-  `verdict-rule-rulings-bqt2`). Under E1, S1's 37.14 is also below pi's 47.50, so S1 could not
+  recorded operator rulings). Under E1, S1's 37.14 is also below pi's 47.50, so S1 could not
   have been adopted from this data either.
 
 ## Verdict
 
 **KEEP** `qwen38-27b-pi-q4xl-mtp` (pi) as the coding-agent model on the eGPU host.
 
-`verdict.json` was written from the screen dir under the futility stop (C5, `gpumod-bqt2.5`).
+`verdict.json` was written from the screen dir under the futility stop (stage C5).
 G9 was abandoned because there was no final run. Reproduce it with:
 
 ```bash
@@ -96,7 +116,7 @@ uv run python -m gpumod.benchmarks.verdict --results-dir docs/benchmarks/2026120
 
 - **This is a screen, not the final run.** With 5 iterations per arm, one failed level moves an
   arm from eligible to not eligible. The futility stop was pre-registered as a valid outcome
-  (gpumod-bqt2.4).
+  pre-registered in stage C4).
 - **pi itself failed one level** (iteration 4, L4), so pi does not hold PASS in this screen.
   Under the verdict rule (case 2), that does not block KEEP while no challenger is adoptable.
 - **AgentWorld protocol.** AW uses each arm's recipe: pi's `non_thinking` and the Qwen4

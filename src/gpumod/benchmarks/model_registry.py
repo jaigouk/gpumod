@@ -605,6 +605,10 @@ REGISTRY: dict[str, ModelSpec] = {
     ),
     # A2: A1 + reasoning_effort low (preset carries the kwarg; ladder (a): low
     # 386.0 vs high 1550.6 mean reasoning tokens).
+    # A3: A1 + reasoning_effort xhigh — post-hoc disclosure arm (gpumod-us6p): the
+    # card's numbers are measured at xhigh; the pre-registered screen ran A1 at the
+    # template default high. Template accepts xhigh natively (system line renders
+    # "Reasoning effort is set to xhigh.").
     "qwen4-35b-gsq-iq3xxs-low": ModelSpec(
         id="qwen4-35b-gsq-iq3xxs-low",
         name="Qwen4-35B-A3B GSQ-RCO IQ3_XXS (thinking, effort low)",
@@ -614,6 +618,17 @@ REGISTRY: dict[str, ModelSpec] = {
         file="Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
         port=7135,
         service_id="qwen4-35b-gsq-iq3xxs-low",
+        sampler=QWEN4_THINKING,
+    ),
+    "qwen4-35b-gsq-iq3xxs-xhigh": ModelSpec(
+        id="qwen4-35b-gsq-iq3xxs-xhigh",
+        name="Qwen4-35B-A3B GSQ-RCO IQ3_XXS (thinking, effort xhigh)",
+        architecture="moe-35B-A3B+engram-ngram",
+        repo="ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+        quant="IQ3_XXS + ngram Q8_0",
+        file="Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+        port=7136,
+        service_id="qwen4-35b-gsq-iq3xxs-xhigh",
         sampler=QWEN4_THINKING,
     ),
 }

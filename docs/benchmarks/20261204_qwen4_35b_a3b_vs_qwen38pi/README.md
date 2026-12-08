@@ -1,4 +1,4 @@
-# Qwen4-35B-A3B vs qwen38-27b-pi-q4xl-mtp (gpumod-q545)
+# Qwen4-35B-A3B (4-bit) vs Qwen3.8-pi — coding + AgentWorldBench (RTX 4090, 2026-12-04)
 
 The tables and charts that `scripts/run_benchmarks.py` generates are in
 [REPORT.md](REPORT.md), which `run_bench.sh` rewrites (`REPORT_ONLY=1` regenerates it from the
@@ -7,14 +7,26 @@ comes from a committed file in this directory: the `result_*.json` files,
 [vram_peak.tsv](vram_peak.tsv) and `smoke/`. The run's `isolation.log` is cited
 below but kept off-repo (`*.log` is gitignored).
 
-**Question:** can Qwen4-35B-A3B (4-bit) replace `qwen38-27b-pi-q4xl-mtp`, the hs69.5 pick for the
+**Question:** can Qwen4-35B-A3B (4-bit) replace `qwen38-27b-pi-q4xl-mtp`, the pick from the 2026-12-03 comparison, for the
 pi.dev coding agent? **Answer: no. KEEP pi** (see [Verdict](#verdict)).
+
+**The models**
+
+- **pi** (`qwen38-27b-pi-q4xl-mtp-nb`, the incumbent) — dense Qwen3.8-27B (thinking off) in
+  Unsloth's 4-bit GGUF ([unsloth/Qwen3.8-27B-GGUF](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF))
+  + the 0.3 GiB pi LoRA adapter
+  ([harness-hub/Qwen3.8-27B-pi-adapted-GGUF](https://huggingface.co/harness-hub/Qwen3.8-27B-pi-adapted-GGUF))
+  + an MTP draft head (unsloth repo).
+- **Qwen4-35B-A3B** (`qwen4-35b-a3b-iq4xs`, `qwen4-35b-a3b-iq4xs-nothink`) — a newer
+  mixture-of-experts thinking model (35B total, ~3B active per token), in Unsloth's dynamic
+  4-bit quant ([unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF));
+  one arm thinks, one runs with thinking switched off.
 
 **Arms** (run in this order on the eGPU host: RTX 4090 24 GB, PCIe Gen1, llama.cpp v1.1.1):
 
 | # | Arm (service id = registry key) | Port | Class |
 |---|---|---|---|
-| 1 | `qwen38-27b-pi-q4xl-mtp-nb` (the incumbent: the hs69.5 pick on the new build) | 7128 | thinking off |
+| 1 | `qwen38-27b-pi-q4xl-mtp-nb` (the incumbent: the 2026-12-03 pick on the new build) | 7128 | thinking off |
 | 2 | `qwen4-35b-a3b-iq4xs-nothink` | 7127 | thinking off (`--reasoning off`) |
 | 3 | `qwen4-35b-a3b-iq4xs` | 7126 | thinking |
 
@@ -38,7 +50,7 @@ configuration one variable at a time:
 
 | Arm | Ctx | KV K / V | Drafter | FA | Free MiB at peak | Shallow decode t/s |
 |---|---|---|---|---|---|---|
-| qwen38-27b-pi-q4xl-mtp-nb | 163840 (hs69.30) | q4_0 / q4_0 (MTP KV q8_0) | MTP n2 | on | 1596 | 62.2 |
+| qwen38-27b-pi-q4xl-mtp-nb | 163840 (context-tuned earlier) | q4_0 / q4_0 (MTP KV q8_0) | MTP n2 | on | 1596 | 62.2 |
 | qwen4-35b-a3b-iq4xs(-nothink) | **212992** | q8_0 / q8_0 | none | auto (recipe has no flag) | 1154 (smoke) | 108.0 / 101.4 |
 
 - **The published recipe does not fit at 163840.** With f16 K/V, every R0–R3 rung ran out of memory.
@@ -49,7 +61,7 @@ configuration one variable at a time:
 - **212992 is the largest context with ≥1000 MiB free.** 229376 leaves 878 MiB. Shallow decode
   is the same at every context size (~108 t/s). Needles at depths 0.1, 0.5 and 0.9 are found.
 - **Decode falls with a long prompt actually in context** (~54 t/s at 211K). That is how
-  attention scales, not a cost of the setting. The hs69.30 "deep decode ≥95% of shallow" rule
+  attention scales, not a cost of the setting. The earlier context-tuning epic's "deep decode ≥95% of shallow" rule
   was written for a dense model, and no long Qwen4 context meets it. It is reported, not
   deciding.
 - **The engram (shard 2, ~11 GB) is a lazy CPU mmap** (`--load-mode mmap --lazy-mode on
@@ -58,7 +70,8 @@ configuration one variable at a time:
 ## Setup
 
 - **Build:** llama.cpp v1.1.1 (commit `1579b02`, includes PR #33626), under
-  `~/bin/llama.cpp-v1.1.1/`, for every arm. Production binaries are unchanged
+  `~/bin/llama.cpp-v1.1.1/`, for every arm. NVIDIA driver 580.159.03 (open kernel
+  modules) — loaded for the whole run window. Production binaries are unchanged
   ([smoke/build.md](smoke/build.md)).
 - **Model files:** HF revision and sha256 against the LFS oids for both UD-IQ4_XS shards are in
   [smoke/hashes.md](smoke/hashes.md).
@@ -71,7 +84,7 @@ configuration one variable at a time:
 
 ## Method
 
-The driver is [run_bench.sh](run_bench.sh), a copy of the hs69.5 script with three changes:
+The driver is [run_bench.sh](run_bench.sh), a copy of the 2026-12-03 driver with three changes:
 the three arms above, one untimed 64-token warm-up request per arm (so the first cold engram
 read is not in iteration 1), and per-arm major page faults at start and end.
 
@@ -79,7 +92,7 @@ read is not in iteration 1), and per-arm major page faults at start and end.
   each arm with its registry sampler.
 - **AgentWorldBench:** `scripts/run_agentworld_benchmark.py --sample 2 --gen-max-tokens 32768
   --gen-temp 0.6 --judge-model opus`.
-- **Isolation:** the hs69.5 setup. The prod unit is blocked, the router leg is off, the daily
+- **Isolation:** the same isolation setup as the 2026-12-03 run. The prod unit is blocked, the router leg is off, the daily
   agents are stopped, the eGPU integrity check passes, and a 30 s watchdog checks the GPU
   compute apps. **Outcome:** `isolation.log` (off-repo) has **0 CONTAMINATION lines**. Each
   arm ran once, every warm-up returned rc=0, and the prod unit was restored with `/health` OK.
@@ -92,7 +105,7 @@ read is not in iteration 1), and per-arm major page faults at start and end.
 | qwen4-35b-a3b-iq4xs-nothink | no (min 75) | 92.7 [86.4, 98.9] | 70/75 | 5.94 s | 21.5 s | 45.4 [29.2, 61.5] | 99.7 | 86.0 / 4677 | — | 526 | — | 0 | 22836 / 22896 | 14983 |
 | qwen4-35b-a3b-iq4xs | no (min 65) | 97.0 [91.9, 102.1]¹ | 72/75¹ | 25.02 s | 24.1 s | 38.6 [23.4, 53.7] | 105.3 | 90.7 / 4631 | — | 2547 | 1354 | 0 | 22836 / 22896 | 14501 |
 
-1. Re-scored by gpumod-a7v7 (see below): as first graded, 92.0 [86.3, 97.7] and 67/75, with
+1. Re-scored after a grader fix (see below): as first graded, 92.0 [86.3, 97.7] and 67/75, with
    five L4 levels failed by a grader artefact. Re-scored: 97.0 [91.9, 102.1], 72/75, min 65.
    Still not PASS.
 
@@ -112,12 +125,12 @@ Every failure was re-run against its level's tests (artifacts in `artifacts/<arm
 |---|---|---|
 | pi-nb | L4 it 9 | real: thread-safety test `assert 0 > 0` |
 | qwen4 nothink | L1 it 2, 7, 8, 12; L5 it 5 | real: L1 `get_result` raises `KeyError` for an unknown id where the test expects `None`; L5 priority ordering `KeyError: 0` |
-| qwen4 thinking | L4 it 1, 3, 4, 5, 15 (now pass) | **grader artefact, re-scored by gpumod-a7v7:** the response opens with a 88–181-char fence that quotes the bug, then gives the full fix in a later fence. `extract_code` graded the first fence; it now grades the longest fence that parses, and the fix passes 2/2 in all five |
+| qwen4 thinking | L4 it 1, 3, 4, 5, 15 (now pass) | **grader artefact, re-scored:** the response opens with a 88–181-char fence that quotes the bug, then gives the full fix in a later fence. `extract_code` graded the first fence; it now grades the longest fence that parses, and the fix passes 2/2 in all five |
 | qwen4 thinking | L3 it 8; L5 it 8, 10 | real: L3 wrong priority order; L5 it 10 decorated a class with an undefined `@dataclass_placeholder` |
 
-### Build delta: pi on v1.1.1 vs hs69.5 on v1.1.0
+### Build delta: pi on v1.1.1 vs the 2026-12-03 pi on v1.1.0
 
-| | hs69.5 pi (v1.1.0, port 7121) | pi-nb (v1.1.1, port 7128) |
+| | 2026-12-03 pi (v1.1.0, port 7121) | pi-nb (v1.1.1, port 7128) |
 |---|---:|---:|
 | Smoke decode at 163840, shallow | 62.1 t/s | 62.2 t/s |
 | Smoke VRAM peak | 23022 MiB | 23024 MiB |
@@ -149,7 +162,7 @@ not evidence of a build regression, and production pi stays on v1.1.0.
 - **Engram page faults.** The Qwen4 arms take about 15K major faults per arm against pi's 613.
   The warm-up kept the cold read out of iteration 1, and MemAvailable at arm end was the same
   for all arms (13.4–14.0 GiB). Long prompts drop MemAvailable by 5–6 GB (smoke). RAMCheck does
-  not budget shards 2..N (gpumod-ixs1).
+  not budget shards 2..N (tracked separately).
 - **AgentWorld is directional.** With n = 14 and σ ≈ 28–30, the CIs overlap. Only the thinking
   arm's upper bound (53.7) falls below pi's mean.
 - **`reasoning_tokens`** is a re-tokenization of `reasoning_content`, so it is approximate.

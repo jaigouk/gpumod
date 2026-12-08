@@ -36,7 +36,7 @@ The other arms:
 - **Caveling-2-Mini NVFP4:** the cheapest thinking arm (21.6 s, 98.3 coding), but it has the lowest draft acceptance (40.4%), and its context is capped at 98K because decode drops at 256K.
 - **Inkling-2-Mini (Q4_K_XL and NVFP4):** 98.3–100.0 coding, but the slowest on AgentWorld (109.2–158.1 s) and the lowest AgentWorld scores (44.3–48.6).
 
-Limits of this verdict: L1-L5 is saturated (every arm scores 96–100), and AgentWorld with n = 14 is directional only. The pick rests on time to a correct answer, not on a quality gap. pi is a thinking-off arm, so the comparison is "fast correct answer without reasoning" against "reasoning models". It is not a like-for-like ranking. Next challenger: Qwen4-35B-A3B (gpumod-q545), benchmarked against pi on the same build.
+Limits of this verdict: L1-L5 is saturated (every arm scores 96–100), and AgentWorld with n = 14 is directional only. The pick rests on time to a correct answer, not on a quality gap. pi is a thinking-off arm, so the comparison is "fast correct answer without reasoning" against "reasoning models". It is not a like-for-like ranking. Next challenger: Qwen4-35B-A3B (2026-12-04 screen), benchmarked against pi on the same build.
 
 ## Charts
 
@@ -65,8 +65,10 @@ Limits of this verdict: L1-L5 is saturated (every arm scores 96–100), and Agen
 | Component | Value |
 |---|---|
 | GPU | NVIDIA GeForce RTX 4090, 24564 MiB |
+| NVIDIA driver | 580.159.03 (open kernel modules; loaded for the whole run window) |
 | Host RAM | 29 GiB |
 | Stability defaults | GGML_CUDA_NO_PINNED=1 (template default); preflight RAM/VRAM checks |
+| llama.cpp | v1.1.0 (~/bin/llama.cpp-v1.1.0, tag v1.1.0 = b12774, commit 1715275) |
 
 ## Models tested
 
@@ -127,8 +129,8 @@ Five-dimensional reference-grounded judge, 0-100 per domain.
 ## Methodology caveats
 
 - qwen38-27b-pi-q4xl-mtp runs with thinking OFF: a separate class, compared on time-to-finished-answer, not ranked against the thinking arms.
-- Prefill is not head-to-head: the Inkling family runs a smaller -ub than the Qwen arms (compute-buffer limit, hs69.8/hs69.30).
-- Context and KV cache type differ per arm (adopted by gpumod-hs69.30); see README.md for the per-arm table.
+- Prefill is not head-to-head: the Inkling family runs a smaller micro-batch than the Qwen arms (a compute-buffer limit found in earlier context tuning).
+- Context and KV cache type differ per arm (adopted during earlier context tuning); see README.md for the per-arm table.
 - Inkling-family reasoning_effort = template default 0.9 (high). AgentWorld --gen-temp 0.6 for every arm (not Inkling's recommended 1.0).
-- AgentWorld --gen-max-tokens 32768 (gpumod-8d9n): NOT comparable with older bench dirs run at 2048. reasoning_tokens on llama-server is a re-tokenization of reasoning_content (approximate).
-- Coding scores re-scored from saved responses after the gpumod-hs69.33 extraction fix (gpumod-hs69.34); generations unchanged. The 95% CI is mean ± t·s/√n over the 15 iteration scores and is not clipped at the 100-point maximum, so an upper bound can exceed 100 (e.g. 101.9).
+- AgentWorld --gen-max-tokens 32768 (raised from the older 2048 cap): NOT comparable with older bench dirs run at 2048. reasoning_tokens on llama-server is a re-tokenization of reasoning_content (approximate).
+- Coding scores re-scored from saved responses after a code-extraction fix in the grader; generations unchanged. The 95% CI is mean ± t·s/√n over the 15 iteration scores and is not clipped at the 100-point maximum, so an upper bound can exceed 100 (e.g. 101.9).
