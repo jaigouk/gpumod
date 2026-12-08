@@ -42,6 +42,10 @@ _PRESETS_ROOT = _REPO_ROOT / "presets"
 _LLM_DIR = _PRESETS_ROOT / "llm"
 
 _LLAMACPP_BIN = "$HOME/bin/llama.cpp-v1.1.0/build/bin/llama-server"
+# gpumod-ru5q adopt (2026-12-08): the pi preset moved to the Q5_K_XL base (MTP-less,
+# ctx 147456) on the v1.1.1 build the adopt was measured on; the other arms stay.
+_V111_BIN = "$HOME/bin/llama.cpp-v1.1.1/build/bin/llama-server"
+_BIN_BY_ARM = {"qwen38-27b-pi-q4xl-mtp": _V111_BIN}
 _MODELS = "$HOME/bin/models"
 
 
@@ -56,9 +60,10 @@ class Adopted:
 
 
 _HS69_8_INKLING = Adopted(98304, "q8_0", None, "128")  # kept: hs69.30 rule not met
+# pi: gpumod-ru5q adopt — Q5_K_XL base, no drafter, no draft KV types (kvd None).
 _ADOPTED = {
     "qwen36-27b-mtp-q4-b96k": Adopted(196608, "q4_0", "q8_0", None),
-    "qwen38-27b-pi-q4xl-mtp": Adopted(163840, "q4_0", "q8_0", None),
+    "qwen38-27b-pi-q4xl-mtp": Adopted(147456, "q4_0", None, None),
     "inkling2-mini-q4xl-dspark": Adopted(262144, "q4_0", None, "32"),
     "caveling2-mini-nvfp4-dspark": _HS69_8_INKLING,
     "inkling2-mini-nvfp4-dspark": _HS69_8_INKLING,
@@ -66,7 +71,8 @@ _ADOPTED = {
 # MiB per 1K tokens from the load logs: target KV + drafter KV, rounded.
 _KV_PER_1K = {
     "qwen36-27b-mtp-q4-b96k": 20,  # hs69.30: (3456 + 408) / 196.608
-    "qwen38-27b-pi-q4xl-mtp": 20,  # hs69.30: (2880 + 340) / 163.84
+    # gpumod-ru5q adopt: 2592 main KV / 147.456K, no drafter.
+    "qwen38-27b-pi-q4xl-mtp": 18,
     "inkling2-mini-q4xl-dspark": 13,  # hs69.30: (2304 + 1024 f16 drafter) / 262.144
     "caveling2-mini-nvfp4-dspark": 21,  # hs69.8, q8_0 at 98304
     "inkling2-mini-nvfp4-dspark": 21,  # hs69.8, q8_0 at 98304
@@ -91,7 +97,10 @@ ARMS: dict[str, Arm] = {
         7125, f"{_MODELS}/Qwen3.6-27B-MTP-UD-Q4_K_XL.gguf", "thinking_coding"
     ),
     "qwen38-27b-pi-q4xl-mtp": Arm(
-        7121, f"{_MODELS}/Qwen3.8-27B/Qwen3.8-27B-UD-Q4_K_XL.gguf", "non_thinking"
+        # gpumod-ru5q adopt: Q5_K_XL base, MTP-less.
+        7121,
+        f"{_MODELS}/Qwen3.8-27B/Qwen3.8-27B-UD-Q5_K_XL.gguf",
+        "non_thinking",
     ),
     "inkling2-mini-q4xl-dspark": Arm(
         7122,
@@ -112,7 +121,7 @@ _LAN_BOUND = frozenset({"qwen38-27b-pi-q4xl-mtp"})
 # hs69.30 max over the screen and full probes; hs69.8 for the arms that kept 98304.
 _MEASURED_PEAK_MB = {
     "qwen36-27b-mtp-q4-b96k": 23102,
-    "qwen38-27b-pi-q4xl-mtp": 23022,
+    "qwen38-27b-pi-q4xl-mtp": 23054,  # gpumod-ru5q adopt (adopt_q5xl_147456)
     "inkling2-mini-q4xl-dspark": 22600,
     "inkling2-mini-nvfp4-dspark": 22396,
     "caveling2-mini-nvfp4-dspark": 22876,
@@ -216,6 +225,10 @@ class TestBenchArmPresetCommonBlock:
         tokens = _raw_tokens(preset_id)
         assert _flag(tokens, "-ctkd") == _ADOPTED[preset_id].kvd
         assert _flag(tokens, "-ctvd") == _ADOPTED[preset_id].kvd
+        if preset_id == "qwen38-27b-pi-q4xl-mtp":
+            # gpumod-ru5q adopt: the pi preset has no drafter at all.
+            for flag in ("-md", "--spec-type", "--spec-draft-n-max", "--n-gpu-layers-draft"):
+                assert flag not in tokens, flag
 
     def test_ubatch(self, preset_id: str) -> None:
         # inkling2_loop's pp compute buffer is ~ctx x ubatch: 2429 MiB at 98304 / ub 128
@@ -227,7 +240,8 @@ class TestBenchArmPresetCommonBlock:
         assert _raw(preset_id)["kv_cache_per_1k"] == _KV_PER_1K[preset_id]
 
     def test_llamacpp_bin_pinned_to_v1_1_0(self, preset_id: str) -> None:
-        assert _raw(preset_id)["unit_vars"]["llamacpp_bin"] == _LLAMACPP_BIN
+        expected = _BIN_BY_ARM.get(preset_id, _LLAMACPP_BIN)
+        assert _raw(preset_id)["unit_vars"]["llamacpp_bin"] == expected
 
     def test_no_pinned_default_and_localhost(self, preset_id: str) -> None:
         # hs69.7 review: rung (iii) of hs69.2 measured pinned memory at -0.6%
@@ -320,12 +334,15 @@ class TestBenchArmSpecificFlags:
         assert "--cache-type-k" not in raw["unit_vars"]["extra_args"]
 
     def test_qwen38_pi_lora_mtp_thinking_off(self) -> None:
+        # gpumod-ru5q adopt (2026-12-08): Q5_K_XL base, MTP dropped (did not fit),
+        # thinking still OFF. The MTP-era assertions moved to the -nb twin's guards.
         tokens = _raw_tokens("qwen38-27b-pi-q4xl-mtp")
+        assert _raw("qwen38-27b-pi-q4xl-mtp")["model_path"] == (
+            f"{_MODELS}/Qwen3.8-27B/Qwen3.8-27B-UD-Q5_K_XL.gguf"
+        )
         assert _flag(tokens, "--lora") == f"{_MODELS}/Qwen3.8-27B-pi/Qwen3.8-27B-pi-lora-F16.gguf"
-        assert _flag(tokens, "-md") == f"{_MODELS}/Qwen3.8-27B/mtp-Qwen3.8-27B-Q4_0.gguf"
-        assert _flag(tokens, "--n-gpu-layers-draft") == str(_FULL_OFFLOAD)
-        assert _flag(tokens, "--spec-type") == "draft-mtp"
-        assert _flag(tokens, "--spec-draft-n-max") == "2"
+        for flag in ("-md", "--spec-type", "--spec-draft-n-max", "-ctkd", "-ctvd"):
+            assert flag not in tokens, flag
         assert _flag(tokens, "--chat-template-kwargs") == '{"enable_thinking":false}'
 
     @pytest.mark.parametrize("preset_id", sorted(_DSPARK_DRAFTERS))

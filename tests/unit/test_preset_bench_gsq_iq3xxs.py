@@ -353,12 +353,14 @@ class TestGsqArmSpecific:
         }
 
     def test_prior_bench_presets_untouched(self) -> None:
-        # gpumod-95i6 must not modify the production pi, q545 or bqt2 presets
-        # (sha256 pinned 2026-12-07 at the same tree as gate G11's 32a287a check).
+        # gpumod-95i6 must not modify the q545/bqt2 presets (sha256 pinned
+        # 2026-12-07). The production pi preset changed once legitimately, in the
+        # gpumod-ru5q adopt (2026-12-08, Q5_K_XL base MTP-less) — re-pinned below.
+        # The GSQ comparison itself ran against the unchanged -nb twin.
         import hashlib
 
         pinned = """\
-qwen38-27b-pi-q4xl-mtp.yaml ed3379e2db31558d2712213db3f1a57aa13d1de5762a9b1003ccdb9245ab4b1c
+qwen38-27b-pi-q4xl-mtp.yaml df6fcec3dad504f93f88c50086e11e6405def1057208f93974a8c33589cc8f2e
 qwen38-27b-pi-q4xl-mtp-nb.yaml 2ff982cba56d9be24797396c4debded4ed95a491ecf9212eaa36ab31132bbffa
 qwen4-35b-a3b-iq4xs.yaml c1a2c7b564e43756785ad217b6c9093b0fb3b6a1f79485e4909a5b3803df398a
 qwen4-35b-a3b-iq4xs-low.yaml 0bd91ddb79264acfdefc57c5e7720e4c437467a5c6e3143bc9e07cf3336bfecc

@@ -166,10 +166,19 @@ class TestModelSpecContract:
             assert spec.architecture == "moe-35B-A3B+engram"
 
     def test_pi_newbuild_twin_mirrors_pi(self) -> None:
+        # gpumod-ru5q adopt (2026-12-08): pi (the production preset) moved to the
+        # Q5_K_XL MTP-less config; the -nb twin stays the hs69-era Q4+MTP registry
+        # entry it was benchmarked as, so only the sampler still mirrors.
         pi = REGISTRY["qwen38-27b-pi-q4xl-mtp"]
         twin = REGISTRY["qwen38-27b-pi-q4xl-mtp-nb"]
-        for field in ("repo", "quant", "file", "architecture", "sampler", "normalizer"):
-            assert getattr(twin, field) == getattr(pi, field), field
+        assert twin.sampler == pi.sampler
+        assert twin.repo == pi.repo
+        assert twin.quant == "UD-Q4_K_XL"
+        assert pi.quant == "UD-Q5_K_XL"
+        assert twin.file == "Qwen3.8-27B-UD-Q4_K_XL.gguf"
+        assert pi.file == "Qwen3.8-27B-UD-Q5_K_XL.gguf"
+        assert twin.architecture == "dense-27B+mtp+lora"
+        assert pi.architecture == "dense-27B+lora"
         assert twin.port != pi.port
         assert twin.service_id == twin.id
 
