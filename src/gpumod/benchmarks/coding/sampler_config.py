@@ -162,6 +162,20 @@ QWEN4_THINKING = SamplerConfig(
     repetition_penalty=1.0,
 )
 
+# pi-adapted adapter sampling (gpumod-ru5q). Source: the harness-hub/
+# Qwen3.8-27B-pi-adapted card — training AND evaluation used temp 0.8 / top-p 1.0
+# ("the training sampling"), with no top-k, min-p or penalties mentioned. top_k=0
+# DISABLES top-k in llama.cpp (same convention as INKLING_CODING). The production
+# pi arm keeps NON_THINKING; this config exists for the S1 pi-sampler08 arm only.
+PI_TRAINING = SamplerConfig(
+    temperature=0.8,
+    top_p=1.0,
+    top_k=0,
+    min_p=0.0,
+    presence_penalty=0.0,
+    repetition_penalty=1.0,
+)
+
 # Registry of available configs
 _CONFIGS: dict[str, SamplerConfig] = {
     "thinking_coding": THINKING_CODING,
@@ -172,6 +186,7 @@ _CONFIGS: dict[str, SamplerConfig] = {
     "laguna_coding": LAGUNA_CODING,
     "inkling_coding": INKLING_CODING,
     "qwen4_thinking": QWEN4_THINKING,
+    "pi_training": PI_TRAINING,
 }
 
 

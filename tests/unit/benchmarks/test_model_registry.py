@@ -94,6 +94,12 @@ EXPECTED_IDS = {
     # gpumod-95i6 GSQ-RCO IQ3_XXS bench arms
     "qwen4-35b-gsq-iq3xxs",
     "qwen4-35b-gsq-iq3xxs-low",
+    "qwen4-35b-gsq-iq3xxs-xhigh",
+    # gpumod-ru5q pi options arms (q6xl: smoke-rejected, registry-only)
+    "qwen38-27b-pi-q4xl-mtp-sampler08",
+    "qwen38-27b-pi-q4xl-mtp-xhigh",
+    "qwen38-27b-pi-q4xl-mtp-q5xl",
+    "qwen38-27b-pi-q4xl-mtp-q6xl",
 }
 
 
@@ -351,6 +357,10 @@ class TestQwen4RetuneEntries:
         assert STRATA_SERVED_MODEL_ID not in REGISTRY
 
     def test_retune_ports_unique_among_registry_and_presets(self) -> None:
+        # gpumod-us6p: the post-hoc GSQ xhigh arm took port 7136, which the ABANDONED
+        # strata-bal-loop arm (bqt2 C2: no adopted row, never started) also holds.
+        # Abandoned strata arms are exempt from the uniqueness demand.
+        abandoned = {"qwen4-35b-a3b-strata-bal-loop"}
         presets = {}
         for path in (_REPO_ROOT / "presets").rglob("*.yaml"):
             raw = yaml.safe_load(path.read_text())
@@ -364,14 +374,17 @@ class TestQwen4RetuneEntries:
         assert len(retune) >= 5
         checked = []
         for spec in retune:
+            if spec.id in abandoned:
+                continue
             # S2 deliberately reuses an existing preset (service + port 7126): exempt.
             if spec.service_id != spec.id and spec.service_id in presets:
                 assert presets[spec.service_id] == spec.port, spec.id
                 continue
-            others = [s.port for k, s in REGISTRY.items() if k != spec.id]
+            others = [s.port for k, s in REGISTRY.items() if k != spec.id and k not in abandoned]
             assert spec.port not in others, spec.id
             # The arm's own preset (Part B) may carry the same port.
             preset_ports = [p for pid, p in presets.items() if pid != spec.service_id]
             assert spec.port not in preset_ports, spec.id
             checked.append(spec.port)
-        assert sorted(checked) == [7130, 7131, 7132, 7133, 7136]
+        # 7136 (strata-bal-loop) is abandoned, hence skipped above.
+        assert sorted(checked) == [7130, 7131, 7132, 7133]

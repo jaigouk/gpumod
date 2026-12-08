@@ -16,7 +16,15 @@ import pytest
 from pydantic import ValidationError
 
 from gpumod.benchmarks import verdict as v
-from gpumod.benchmarks.verdict import ArmMetrics, ProbeRow, decide, load_arm, main
+from gpumod.benchmarks.verdict import (
+    ArmMetrics,
+    ProbeRow,
+    _eligibility_reasons,
+    _speed_reasons,
+    decide,
+    load_arm,
+    main,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _Q545 = _REPO_ROOT / "docs" / "benchmarks" / "20261204_qwen4_35b_a3b_vs_qwen38pi"
@@ -745,3 +753,94 @@ def test_legacy_results_unchanged_output(tmp_path: Path) -> None:
     data = json.loads(out.read_text())
     # Every result legacy (no stamps) -> no protocol key in verdict.json.
     assert "protocol" not in data
+
+
+# ---------------------------------------------------------------------------
+# ru5q rule preset (gpumod-ru5q): AW allowance 10, inclusive 2x speed caps,
+# knowledge arms measured but never adoptable
+# ---------------------------------------------------------------------------
+
+
+RU5Q = "ru5q:25/25+AW>=pi-10+Tc<=2x+Ta<=2x"
+S2 = "qwen38-27b-pi-q4xl-mtp-xhigh"
+
+
+def _ru5q_args(d: Path, probes: Path, out: Path) -> list[str]:
+    args = [
+        "--results-dir",
+        str(d),
+        "--probes",
+        str(probes),
+        "--rule",
+        RU5Q,
+        "--knowledge-arm",
+        S2,
+    ]
+    return [*args, *_write_args(d, probes, out)]
+
+
+def test_ru5q_allowance_10_and_inclusive_2x_caps() -> None:
+    pi = _pi(aw_mean=60.0, tc=10.0, ta=10.0)
+    # AW 50.0 == pi - 10: at the bar, adoptable; 49.9 is not.
+    assert decide(pi, [_arm(aw_mean=50.0)], rule=RU5Q).verdict == "BLOCKED"
+    assert "E1:" in " ".join(_eligibility_reasons(_arm(aw_mean=49.9), pi, 131072, RU5Q))
+    # Inclusive caps: Tc == 2x and Ta == 2x both pass.
+    out = decide(
+        _pi(passed=False),
+        [_arm(passed=True, tc=20.0, ta=20.0, aw_mean=55.0, ctx=131072, vram_free_mb=1000)],
+        rule=RU5Q,
+        incumbent_rerun=_pi(passed=False, tc=10.0, ta=10.0),
+    )
+    assert out.verdict == "ADOPT"
+    # Just over one cap against a passing incumbent: not adoptable.
+    out = decide(
+        _pi(passed=True, tc=10.0, ta=10.0),
+        [_arm(passed=True, tc=20.1, ta=20.0, aw_mean=55.0, ctx=131072, vram_free_mb=1000)],
+        rule=RU5Q,
+    )
+    assert out.verdict == "KEEP"
+    assert "not <= 2.0 x" in " ".join(out.arms[Q].reasons)
+
+
+def test_ru5q_q545_defaults_unchanged() -> None:
+    pi = _pi(aw_mean=60.0, tc=10.0, ta=10.0)
+    # Default rule: AW 59.9 < 60 fails E1; under ru5q it is inside the allowance.
+    assert "E1:" in " ".join(_eligibility_reasons(_arm(aw_mean=59.9), pi, 131072))
+    assert _eligibility_reasons(_arm(aw_mean=59.9), pi, 131072, RU5Q) == []
+    # q545's Tc is strict < 0.95: equal 0.95 fails there, passes the ru5q <= 2x cap.
+    assert _speed_reasons(_arm(tc=9.5, ta=20.0), pi) != []
+    assert _speed_reasons(_arm(tc=9.5, ta=20.0), pi, RU5Q) == []
+
+
+def test_knowledge_arm_never_adoptable_even_when_it_wins() -> None:
+    pi = _pi(passed=True, tc=10.0, ta=10.0, aw_mean=60.0)
+    out = decide(
+        pi,
+        [_arm(S2, passed=True, tc=1.0, ta=1.0, aw_mean=90.0, ctx=131072, vram_free_mb=2000)],
+        rule=RU5Q,
+        knowledge_arms=[S2],
+    )
+    assert out.verdict == "KEEP"
+    assert out.winner == PI
+    assert out.arms[S2].eligible is False
+    assert "KNOWLEDGE arm (pre-registered): never adoptable" in out.arms[S2].reasons
+
+
+def test_ru5q_cli_writes_and_reproduces(tmp_path: Path) -> None:
+    d, probes = _bench(tmp_path)
+    out = tmp_path / "verdict.json"
+    assert main(_ru5q_args(d, probes, out)) == 0
+    data = json.loads(out.read_text())
+    assert data["rule"] == RU5Q
+    # --from-verdict restores the rule; the knowledge arm must be passed again.
+    check = [
+        "--results-dir",
+        str(d),
+        "--from-verdict",
+        str(out),
+        "--knowledge-arm",
+        S2,
+        "--check",
+        str(out),
+    ]
+    assert main(check) == 0

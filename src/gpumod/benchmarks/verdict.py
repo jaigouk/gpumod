@@ -12,7 +12,8 @@ text left open:
   at depths 0.1/0.5/0.9 at that ctx and >= 1000 MiB VRAM free, all read from the
   arm's single ``adopted`` row (``status == "ok"``) in ``smoke/probes.jsonl``. The
   incumbent is not subject to E1/E2. A challenger is **adoptable** when it passes
-  PASS + E1 + E2.
+  PASS + E1 + E2. The thresholds are parameterized in :data:`RULES` (see the rule
+  presets below); the q545 numbers stay the default.
 - ``eligible`` in ``verdict.json`` means E1 AND E2 only. It is **not** the screen
   promotion eligibility (25/25 + E2 + AW >= AW(pi) - 10), which C4 applies via
   :mod:`gpumod.benchmarks.screen_promotion`.
@@ -37,7 +38,19 @@ text left open:
 
 ``decide`` works on plain :class:`ArmMetrics`; only :func:`load_arm` and the CLI
 touch files. Paths stored in ``verdict.json`` are relative to the cwd (an absolute
-path outside it is refused, so no home path lands in a committed file). Usage::
+path outside it is refused, so no home path lands in a committed file).
+
+Rule presets (:data:`RULES`, picked with ``--rule``; a ``--from-verdict`` recompute
+restores the stored one):
+
+- ``q545+E1+E2`` — the rule above.
+- ``ru5q:25/25+AW>=pi-10+Tc<=2x+Ta<=2x`` — gpumod-ru5q (pi options screen), pre-
+  registered before that screen ran: PASS + E2 as here, but E1 gets a 10-point
+  allowance (``AW >= AW(pi) - 10``) and the speed caps are inclusive ``Tc <= 2x``
+  and ``Ta <= 2x``. Knowledge arms (``--knowledge-arm``, e.g. the S2 pi-xhigh arm)
+  are measured but never adoptable.
+
+Usage::
 
     python -m gpumod.benchmarks.verdict --results-dir D --probes D/smoke/probes.jsonl \
         --incumbent qwen38-27b-pi-q4xl-mtp-nb --challenger <id> ... --write D/verdict.json
@@ -72,6 +85,45 @@ TA_FACTOR = 1.05
 RERUN_SUFFIX = "@rerun"
 
 VerdictName = Literal["ADOPT", "KEEP", "BLOCKED"]
+
+
+@dataclass(frozen=True)
+class RuleSpec:
+    """One pre-registered decision rule's speed/AgentWorld thresholds.
+
+    ``tc_inclusive``/``ta_inclusive`` pick the comparison the rule text states:
+    q545 is ``Tc < 0.95 x`` and ``Ta <= 1.05 x``; the pi options screen (gpumod-ru5q)
+    is ``AW >= AW(pi) - 10 AND Tc <= 2x AND Ta <= 2x``.
+    """
+
+    tc_factor: float
+    tc_inclusive: bool
+    ta_factor: float
+    ta_inclusive: bool
+    aw_allowance: float  # E1 becomes AW >= AW(incumbent) - allowance
+
+
+RULES: dict[str, RuleSpec] = {
+    RULE: RuleSpec(
+        tc_factor=TC_FACTOR,
+        tc_inclusive=False,
+        ta_factor=TA_FACTOR,
+        ta_inclusive=True,
+        aw_allowance=0.0,
+    ),
+    # gpumod-ru5q decision rule, pre-registered before the screen ran (bd
+    # gpumod-ru5q, groom 2026-12-08). S2 pi-xhigh is a knowledge arm: it is never
+    # adoptable regardless of its numbers (passed to decide() separately).
+    "ru5q:25/25+AW>=pi-10+Tc<=2x+Ta<=2x": RuleSpec(
+        tc_factor=2.0,
+        tc_inclusive=True,
+        ta_factor=2.0,
+        ta_inclusive=True,
+        aw_allowance=10.0,
+    ),
+}
+RULE_CHOICES = tuple(sorted(RULES))
+KNOWLEDGE_REASON = "KNOWLEDGE arm (pre-registered): never adoptable"
 
 
 # ---------------------------------------------------------------------------
@@ -250,6 +302,7 @@ class Verdict:
         probes: str,
         incumbent_rerun: str | None = None,
         protocol: ProtocolCheck | None = None,
+        rule: str = RULE,
     ) -> VerdictFile:
         return VerdictFile(
             verdict=self.verdict,
@@ -257,7 +310,7 @@ class Verdict:
             incumbent=self.incumbent,
             challengers=list(self.challengers),
             ctx_floor=self.ctx_floor,
-            rule=RULE,
+            rule=rule,
             probes=probes,
             arms=self.arms,
             incumbent_rerun=incumbent_rerun,
@@ -270,6 +323,28 @@ class Verdict:
 def rank_key(arm: ArmMetrics) -> tuple[int, float, float, float]:
     """Screen promotion rank (higher is better): levels, coding mean, AW mean, -Tc."""
     return (arm.levels_passed, arm.coding_mean, arm.aw_mean, -arm.tc)
+
+
+def _speed_reasons(arm: ArmMetrics, incumbent: ArmMetrics, rule: str = RULE) -> list[str]:
+    spec = RULES[rule]
+    reasons: list[str] = []
+    tc_ok = (
+        arm.tc <= spec.tc_factor * incumbent.tc
+        if spec.tc_inclusive
+        else (arm.tc < spec.tc_factor * incumbent.tc)
+    )
+    ta_ok = (
+        arm.ta <= spec.ta_factor * incumbent.ta
+        if spec.ta_inclusive
+        else (arm.ta < spec.ta_factor * incumbent.ta)
+    )
+    if not tc_ok:
+        op = "<=" if spec.tc_inclusive else "<"
+        reasons.append(f"case 1: Tc {arm.tc:.3f} not {op} {spec.tc_factor} x {incumbent.tc:.3f}")
+    if not ta_ok:
+        op = "<=" if spec.ta_inclusive else "<"
+        reasons.append(f"case 1: Ta {arm.ta:.3f} not {op} {spec.ta_factor} x {incumbent.ta:.3f}")
+    return reasons
 
 
 def e2_reasons(arm: ArmMetrics, ctx_floor: int) -> list[str]:
@@ -287,10 +362,16 @@ def e2_reasons(arm: ArmMetrics, ctx_floor: int) -> list[str]:
     return reasons
 
 
-def _eligibility_reasons(arm: ArmMetrics, incumbent: ArmMetrics, ctx_floor: int) -> list[str]:
+def _eligibility_reasons(
+    arm: ArmMetrics, incumbent: ArmMetrics, ctx_floor: int, rule: str = RULE
+) -> list[str]:
     reasons: list[str] = []
-    if arm.aw_mean < incumbent.aw_mean:
-        reasons.append(f"E1: AgentWorld mean {arm.aw_mean:g} < incumbent {incumbent.aw_mean:g}")
+    allowance = RULES[rule].aw_allowance
+    if arm.aw_mean < incumbent.aw_mean - allowance:
+        bar = f"incumbent {incumbent.aw_mean:g}"
+        if allowance:
+            bar += f" - {allowance:g}"
+        reasons.append(f"E1: AgentWorld mean {arm.aw_mean:g} < {bar}")
     return reasons + e2_reasons(arm, ctx_floor)
 
 
@@ -298,15 +379,6 @@ def _pass_reason(arm: ArmMetrics) -> list[str]:
     if arm.passed:
         return []
     return [f"PASS: failed (min {arm.min_score}, {arm.levels_passed}/{arm.levels_total} levels)"]
-
-
-def _speed_reasons(arm: ArmMetrics, incumbent: ArmMetrics) -> list[str]:
-    reasons: list[str] = []
-    if not arm.tc < TC_FACTOR * incumbent.tc:
-        reasons.append(f"case 1: Tc {arm.tc:.3f} not < {TC_FACTOR} x {incumbent.tc:.3f}")
-    if not arm.ta <= TA_FACTOR * incumbent.ta:
-        reasons.append(f"case 1: Ta {arm.ta:.3f} not <= {TA_FACTOR} x {incumbent.ta:.3f}")
-    return reasons
 
 
 def _arm_verdict(arm: ArmMetrics, eligible: bool, reasons: list[str]) -> ArmVerdict:
@@ -332,17 +404,24 @@ def decide(
     *,
     ctx_floor: int = CTX_FLOOR,
     incumbent_rerun: ArmMetrics | None = None,
+    rule: str = RULE,
+    knowledge_arms: Sequence[str] = (),
 ) -> Verdict:
-    """Apply the pre-registered rule (module docstring) to already-loaded metrics."""
+    """Apply the pre-registered rule ``rule`` (see ``RULES``) to already-loaded metrics."""
     if incumbent_rerun is not None and incumbent.passed:
         msg = "an incumbent re-run only applies after the incumbent failed PASS (BLOCKED)"
         raise ValueError(msg)
     # E1 always compares with the original incumbent's AgentWorld mean, so the
     # adoptable set that made the verdict BLOCKED is the set the re-run resolves;
     # the re-run only decides PASS, Tc and Ta.
-    elig = {c.id: _eligibility_reasons(c, incumbent, ctx_floor) for c in challengers}
+    known = set(knowledge_arms)
+    elig = {
+        c.id: _eligibility_reasons(c, incumbent, ctx_floor, rule)
+        + ([KNOWLEDGE_REASON] if c.id in known else [])
+        for c in challengers
+    }
     reasons: dict[str, list[str]] = {c.id: _pass_reason(c) + elig[c.id] for c in challengers}
-    adoptable = [c for c in challengers if c.passed and not elig[c.id]]
+    adoptable = [c for c in challengers if c.id not in known and c.passed and not elig[c.id]]
     if incumbent_rerun is not None and not adoptable:
         msg = "an incumbent re-run only resolves a BLOCKED verdict (no adoptable challenger)"
         raise ValueError(msg)
@@ -353,7 +432,7 @@ def decide(
     winner: str | None
     if ref.passed:
         for c in adoptable:
-            reasons[c.id] += _speed_reasons(c, ref)
+            reasons[c.id] += _speed_reasons(c, ref, rule)
         qualifying = [c for c in adoptable if not reasons[c.id]]
         if qualifying:
             verdict, winner = "ADOPT", max(qualifying, key=rank_key).id
@@ -489,6 +568,20 @@ def _parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--ctx-floor", type=int, default=None, help=f"default {CTX_FLOOR}")
     p.add_argument(
+        "--rule",
+        choices=RULE_CHOICES,
+        default=None,
+        help=f"pre-registered rule preset (default {RULE}; --from-verdict restores it)",
+    )
+    p.add_argument(
+        "--knowledge-arm",
+        action="append",
+        default=None,
+        dest="knowledge_arms",
+        metavar="ID",
+        help="challenger id pre-registered as a knowledge arm: measured, never adoptable",
+    )
+    p.add_argument(
         "--allow-mixed-protocol",
         default=None,
         metavar="REASON",
@@ -554,6 +647,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.ctx_floor is not None
             else (prior.ctx_floor if prior else CTX_FLOOR)
         )
+        rule = args.rule or (prior.rule if prior else RULE)
+        knowledge = args.knowledge_arms or []
         probes_path = args.probes or (
             Path(prior.probes) if prior else args.results_dir / "smoke" / "probes.jsonl"
         )
@@ -571,7 +666,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             else None
         )
         chs = [load_arm(args.results_dir, c, probes) for c in challengers]
-        result = decide(inc, chs, ctx_floor=ctx_floor, incumbent_rerun=rerun)
+        result = decide(
+            inc,
+            chs,
+            ctx_floor=ctx_floor,
+            incumbent_rerun=rerun,
+            rule=rule,
+            knowledge_arms=knowledge,
+        )
         # gpumod-n40t.1: every loaded result file must carry the same protocol
         # stamp (legacy = no stamp). Mixed stamps raise unless a reason was given.
         coding_paths = [args.results_dir / f"result_{incumbent}.json"]
@@ -584,7 +686,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         pc = check_uniform(
             _collect_stamps(coding_paths, aw_paths), allow_mixed=args.allow_mixed_protocol
         )
-        recomputed = result.to_file(probes_str, rerun_str, protocol=pc).to_json()
+        recomputed = result.to_file(probes_str, rerun_str, protocol=pc, rule=rule).to_json()
 
         if args.check:
             on_disk = VerdictFile.model_validate_json(args.check.read_text()).to_json()
