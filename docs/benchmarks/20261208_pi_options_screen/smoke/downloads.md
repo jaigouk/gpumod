@@ -43,10 +43,10 @@ the arms load in `hashes.md` next to this file, then verify before the first run
 hf download ... # prints the revision; or:
 curl -s https://huggingface.co/api/models/unsloth/Qwen3.8-27B-GGUF/revision/main | head
 
-# sha256 the local copies
+# sha256 the local copies and compare against the table in hashes.md
 sha256sum ~/bin/models/Qwen3.8-27B/Qwen3.8-27B-UD-Q5_K_XL.gguf \
           ~/bin/models/Qwen3.8-27B/Qwen3.8-27B-UD-Q6_K_XL.gguf \
           ~/bin/models/Qwen3.8-27B/Qwen3.8-27B-UD-Q4_K_XL.gguf \
           ~/bin/models/Qwen3.8-27B/mtp-Qwen3.8-27B-Q4_0.gguf \
-          ~/bin/models/Qwen3.8-27B-pi/Qwen3.8-27B-pi-lora-F16.gguf > hashes.sha256
+          ~/bin/models/Qwen3.8-27B-pi/Qwen3.8-27B-pi-lora-F16.gguf
 ```
