@@ -22,6 +22,7 @@ from gpumod.benchmarks.coding.sampler_config import (
     LAGUNA_CODING,
     NON_THINKING,
     ORNITH_CODING,
+    PI_TRAINING,
     QWEN4_THINKING,
     THINKING_CODING,
     VIBETHINKER_CODING,
@@ -630,5 +631,61 @@ REGISTRY: dict[str, ModelSpec] = {
         port=7136,
         service_id="qwen4-35b-gsq-iq3xxs-xhigh",
         sampler=QWEN4_THINKING,
+    ),
+    # gpumod-ru5q pi-adapted options arms — the incumbent pi stack (qwen38-27b-pi-
+    # q4xl-mtp-nb, NON_THINKING, thinking off, Q4_K_XL base) unchanged; every arm
+    # differs from it in exactly ONE thing:
+    # - sampler08: the adapter card's training sampling (PI_TRAINING), thinking off.
+    # - xhigh: thinking ON at effort xhigh via the preset's --chat-template-kwargs
+    #   (pre-registered KNOWLEDGE arm: it cannot be adopted — its Tc will exceed
+    #   the 2x speed cap; measured to answer "does xhigh help the pi stack at all?").
+    # - q5xl / q6xl: base quant higher (UD-Q5_K_XL / UD-Q6_K_XL), the card's
+    #   "closer to the BF16 it trained on" claim; LoRA + MTP n2 unchanged.
+    "qwen38-27b-pi-q4xl-mtp-sampler08": ModelSpec(
+        id="qwen38-27b-pi-q4xl-mtp-sampler08",
+        name="Qwen3.8-27B + pi LoRA UD-Q4_K_XL MTP (training sampling)",
+        architecture="dense-27B+mtp+lora",
+        repo="unsloth/Qwen3.8-27B-GGUF",
+        quant="UD-Q4_K_XL",
+        file="Qwen3.8-27B-UD-Q4_K_XL.gguf",
+        port=7137,
+        service_id="qwen38-27b-pi-q4xl-mtp-sampler08",
+        sampler=PI_TRAINING,
+    ),
+    "qwen38-27b-pi-q4xl-mtp-xhigh": ModelSpec(
+        id="qwen38-27b-pi-q4xl-mtp-xhigh",
+        name="Qwen3.8-27B + pi LoRA UD-Q4_K_XL MTP (thinking, effort xhigh)",
+        architecture="dense-27B+mtp+lora",
+        repo="unsloth/Qwen3.8-27B-GGUF",
+        quant="UD-Q4_K_XL",
+        file="Qwen3.8-27B-UD-Q4_K_XL.gguf",
+        port=7138,
+        service_id="qwen38-27b-pi-q4xl-mtp-xhigh",
+        sampler=NON_THINKING,
+    ),
+    "qwen38-27b-pi-q4xl-mtp-q5xl": ModelSpec(
+        id="qwen38-27b-pi-q4xl-mtp-q5xl",
+        name="Qwen3.8-27B + pi LoRA UD-Q5_K_XL MTP",
+        architecture="dense-27B+mtp+lora",
+        repo="unsloth/Qwen3.8-27B-GGUF",
+        quant="UD-Q5_K_XL",
+        file="Qwen3.8-27B-UD-Q5_K_XL.gguf",
+        port=7139,
+        service_id="qwen38-27b-pi-q4xl-mtp-q5xl",
+        sampler=NON_THINKING,
+    ),
+    # Pre-registered OPTIONAL; the smoke rung is expected to REJECT it: the
+    # UD-Q6_K_XL weights alone (23.56 GiB) leave ~1.0 GiB of the 24564 MiB card
+    # before the 0.3 GiB LoRA, KV and compute buffers.
+    "qwen38-27b-pi-q4xl-mtp-q6xl": ModelSpec(
+        id="qwen38-27b-pi-q4xl-mtp-q6xl",
+        name="Qwen3.8-27B + pi LoRA UD-Q6_K_XL MTP",
+        architecture="dense-27B+mtp+lora",
+        repo="unsloth/Qwen3.8-27B-GGUF",
+        quant="UD-Q6_K_XL",
+        file="Qwen3.8-27B-UD-Q6_K_XL.gguf",
+        port=7140,
+        service_id="qwen38-27b-pi-q4xl-mtp-q6xl",
+        sampler=NON_THINKING,
     ),
 }
