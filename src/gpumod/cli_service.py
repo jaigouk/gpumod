@@ -171,6 +171,28 @@ def start_service(
     run_async(_cmd())
 
 
+@service_app.command("restart")
+def restart_service(
+    service_id: str = typer.Argument(help="Service ID to restart."),
+) -> None:
+    """Restart a GPU service (stop, then start through the same preflight path)."""
+    from gpumod.cli import cli_context, error_handler, run_async
+
+    async def _cmd() -> None:
+        async with cli_context() as ctx:
+            with error_handler(console=_console):
+                with _console.status(
+                    f"[bold cyan]Restarting {service_id}...[/bold cyan]",
+                    spinner="dots",
+                ):
+                    await ctx.lifecycle.restart(service_id)
+                _console.print(
+                    f"[green]Restarted service [bold]{service_id}[/bold] successfully.[/green]"
+                )
+
+    run_async(_cmd())
+
+
 @service_app.command("stop")
 def stop_service(
     service_id: str = typer.Argument(help="Service ID to stop."),
