@@ -58,6 +58,7 @@ def _make_mock_context(
     ctx.registry.get = AsyncMock()
     ctx.lifecycle.start = AsyncMock()
     ctx.lifecycle.stop = AsyncMock()
+    ctx.lifecycle.restart = AsyncMock()
     ctx.db.close = AsyncMock()
 
     # Mock get_driver to return a driver mock with an async status method
@@ -249,6 +250,38 @@ class TestServiceStop:
 
         with patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)):
             result = runner.invoke(app, ["service", "stop", "missing"])
+
+        assert result.exit_code != 0  # gpumod-p2gj: error_handler propagates exit code 1
+        assert "error" in result.output.lower() or "not found" in result.output.lower()
+
+
+# ---------------------------------------------------------------------------
+# service restart tests (gpumod-xlzu)
+# ---------------------------------------------------------------------------
+
+
+class TestServiceRestart:
+    """Tests for `gpumod service restart <service_id>` command."""
+
+    def test_service_restart_calls_lifecycle_restart(self) -> None:
+        mock_ctx = _make_mock_context()
+
+        with patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)):
+            result = runner.invoke(app, ["service", "restart", "svc-1"])
+
+        assert result.exit_code == 0
+        mock_ctx.lifecycle.restart.assert_awaited_once_with("svc-1")
+        assert "svc-1" in result.output
+        assert "restart" in result.output.lower()
+
+    def test_service_restart_not_found_shows_error(self) -> None:
+        mock_ctx = _make_mock_context()
+        mock_ctx.lifecycle.restart = AsyncMock(
+            side_effect=KeyError("Service not found: 'missing'")
+        )
+
+        with patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)):
+            result = runner.invoke(app, ["service", "restart", "missing"])
 
         assert result.exit_code != 0  # gpumod-p2gj: error_handler propagates exit code 1
         assert "error" in result.output.lower() or "not found" in result.output.lower()
