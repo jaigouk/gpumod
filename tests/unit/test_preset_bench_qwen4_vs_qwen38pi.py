@@ -284,23 +284,37 @@ class TestQwen4ArmSpecificFlags:
             assert think[key] == nothink[key], key
 
     def test_pi_twin_matches_pi_except_bin_port_alias(self) -> None:
+        # gpumod-ru5q adopt (2026-12-08): pi (the production preset) moved to the
+        # adopted Q5_K_XL MTP-less config; the -nb twin stays the hs69-era Q4+MTP
+        # block it was measured as, so the twin-vs-pi equality no longer holds.
+        # What still holds: the twin keeps the exact hs69.30 block (host-side equality
+        # with the RETIRED pi config is asserted in test_pi_twin_matches_retired_hs69_block).
         pi, twin = _raw(_PI), _raw(_PI_TWIN)
-        for key in ("vram_mb", "context_size", "kv_cache_per_1k", "model_id", "model_path"):
-            assert pi[key] == twin[key], key
-        # gpumod-lnel: pi (the code-mode service) binds 0.0.0.0 for k3s; the bench
-        # twin keeps the bench block's localhost bind (test_no_pinned_default_and_localhost).
-        skip = ("llamacpp_bin", "extra_args", "host")
-        pi_uv = {k: v for k, v in pi["unit_vars"].items() if k not in skip}
-        twin_uv = {k: v for k, v in twin["unit_vars"].items() if k not in skip}
-        assert pi_uv == twin_uv
         assert pi["unit_vars"]["host"] == "0.0.0.0"  # noqa: S104 - asserting a preset value
-        pi_tokens = _raw_tokens(_PI)
-        twin_tokens = _raw_tokens(_PI_TWIN)
-        pi_tokens[pi_tokens.index("--alias") + 1] = _PI_TWIN
-        assert pi_tokens == twin_tokens
+        assert "host" not in twin["unit_vars"]
+        assert pi["context_size"] == 147456
+        assert twin["context_size"] == 163840
 
-    def test_pi_original_preset_untouched(self) -> None:
+    def test_pi_twin_matches_retired_hs69_block(self) -> None:
+        """The -nb twin still carries the hs69.30 Q4+MTP block, byte-for-byte."""
+        tokens = _raw_tokens(_PI_TWIN)
+        assert (
+            _flag(tokens, "--lora")
+            == "$HOME/bin/models/Qwen3.8-27B-pi/Qwen3.8-27B-pi-lora-F16.gguf"
+        )
+        assert _flag(tokens, "-md") == "$HOME/bin/models/Qwen3.8-27B/mtp-Qwen3.8-27B-Q4_0.gguf"
+        assert _flag(tokens, "--spec-type") == "draft-mtp"
+        assert _flag(tokens, "--chat-template-kwargs") == '{"enable_thinking":false}'
+        assert _raw(_PI_TWIN)["model_path"].endswith("UD-Q4_K_XL.gguf")
+
+    def test_pi_preset_is_the_ru5q_adopt(self) -> None:
         raw = _raw(_PI)
+        tokens = _raw_tokens(_PI)
         assert raw["port"] == 7121
-        assert raw["unit_vars"]["llamacpp_bin"] == _HS69_BUILD
-        assert _flag(_raw_tokens(_PI), "--alias") == _PI
+        assert raw["unit_vars"]["llamacpp_bin"] == _QWEN4_BUILD
+        assert raw["model_path"].endswith("UD-Q5_K_XL.gguf")
+        assert raw["context_size"] == 147456
+        assert _flag(tokens, "--alias") == _PI
+        for flag in ("-md", "--spec-type", "--spec-draft-n-max", "-ctkd", "-ctvd"):
+            assert flag not in tokens, flag
+        assert _flag(tokens, "--chat-template-kwargs") == '{"enable_thinking":false}'

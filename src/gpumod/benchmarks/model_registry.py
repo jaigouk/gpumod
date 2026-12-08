@@ -388,17 +388,18 @@ REGISTRY: dict[str, ModelSpec] = {
         port=7125,
         service_id="qwen36-27b-mtp-q4-b96k",
     ),
-    # Qwen3.8-27B + pi LoRA (harness-hub/Qwen3.8-27B-pi-adapted-GGUF) on the
-    # Unsloth UD-Q4_K_XL base, thinking OFF as in the adapter's training. Sampler:
-    # the existing NON_THINKING (0.7/0.8/20/pp1.5); the adapter card's 0.8 eval
-    # temperature was NOT adopted, so no new variant (recorded in gpumod-hs69.7).
+    # Qwen3.8-27B + pi LoRA (harness-hub/Qwen3.8-27B-pi-adapted-GGUF), thinking OFF
+    # as in the adapter's training. Sampler: the existing NON_THINKING (0.7/0.8/20/
+    # pp1.5); the adapter card's 0.8 eval temperature was NOT adopted (gpumod-hs69.7).
+    # gpumod-ru5q adopt (2026-12-08): base raised to UD-Q5_K_XL, MTP dropped (did not
+    # fit the Q5 base), ctx 147456 — the screen's winning arm.
     "qwen38-27b-pi-q4xl-mtp": ModelSpec(
         id="qwen38-27b-pi-q4xl-mtp",
-        name="Qwen3.8-27B + pi LoRA UD-Q4_K_XL MTP",
-        architecture="dense-27B+mtp+lora",
+        name="Qwen3.8-27B + pi LoRA UD-Q5_K_XL (no MTP)",
+        architecture="dense-27B+lora",
         repo="unsloth/Qwen3.8-27B-GGUF",
-        quant="UD-Q4_K_XL",
-        file="Qwen3.8-27B-UD-Q4_K_XL.gguf",
+        quant="UD-Q5_K_XL",
+        file="Qwen3.8-27B-UD-Q5_K_XL.gguf",
         port=7121,
         service_id="qwen38-27b-pi-q4xl-mtp",
         sampler=NON_THINKING,
