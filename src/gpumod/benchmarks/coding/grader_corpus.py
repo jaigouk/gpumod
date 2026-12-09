@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -111,6 +112,16 @@ class _Ctx:
 # ---------------------------------------------------------------------------
 
 
+def git_env() -> dict[str, str]:
+    """Environment without GIT_* overrides.
+
+    Git runs hook processes with ``GIT_INDEX_FILE`` pointing at the commit's
+    lock index; subprocesses spawned there (e.g. tests) must not read or write
+    that index.
+    """
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def repo_root(start: Path | None = None) -> Path:
     """The enclosing git worktree root (``git rev-parse --show-toplevel``)."""
     out = subprocess.run(
@@ -119,6 +130,7 @@ def repo_root(start: Path | None = None) -> Path:
         capture_output=True,
         text=True,
         check=True,
+        env=git_env(),
     )
     return Path(out.stdout.strip())
 
@@ -131,6 +143,7 @@ def tracked_artifacts(root: Path) -> list[str]:
         capture_output=True,
         text=True,
         check=True,
+        env=git_env(),
     )
     names = [line for line in out.stdout.splitlines() if line.endswith("_response.txt")]
     return sorted(set(names))
@@ -381,6 +394,15 @@ def save_manifest(path: Path, rows: Sequence[CorpusRow]) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _validator_for(
+    validate: bool, validate_fn: Callable[[str, str], ValidationResult] | None
+) -> Callable[[str, str], ValidationResult]:
+    """Fast mode never reads the validation result, so never run pytest there."""
+    if not validate:
+        return _NullValidator().validate
+    return validate_fn if validate_fn is not None else PytestValidator().validate
+
+
 def check_manifest(
     root: Path,
     rows: Sequence[CorpusRow],
@@ -398,8 +420,7 @@ def check_manifest(
     ``grader_version`` differs from the checked version is exactly where flips
     show up; its ``ack`` suppresses the violation.
     """
-    if validate_fn is None:
-        validate_fn = PytestValidator().validate
+    validate_fn = _validator_for(validate, validate_fn)
 
     def _one(row: CorpusRow) -> str | None:
         ctx = _ctx_of(row.artifact)

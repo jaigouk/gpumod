@@ -14,6 +14,7 @@ from gpumod.benchmarks.coding.grader_corpus import (
     UpdateRequest,
     build_manifest,
     check_manifest,
+    git_env,
     load_manifest,
     repo_root,
     save_manifest,
@@ -27,7 +28,11 @@ _FAIL = ValidationResult(passed=False, pass_rate=0.0, tests_passed=0, tests_tota
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True)  # noqa: S603
+    # git_env() drops GIT_INDEX_FILE etc: under a git pre-commit hook the test's
+    # subprocesses would otherwise read/write the real commit's lock index.
+    subprocess.run(  # noqa: S603
+        ["git", *args], cwd=cwd, capture_output=True, text=True, check=True, env=git_env()
+    )
 
 
 @pytest.fixture
