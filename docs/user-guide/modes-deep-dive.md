@@ -175,6 +175,8 @@ Mode sync: 0 inserted, 1 updated, 10 unchanged, 0 deleted.
 A heavy service was stopped seconds ago; the driver is still reclaiming
 VRAM. Wait the indicated seconds (or pass `--no-quiesce` if you know the
 GPU is clean).
+`gpumod mode switch` waits out the rest of the period on its own, so
+you only see this from `gpumod service start` right after a stop.
 
 **"Preflight failed: not enough RAM."**
 The incoming model needs more `MemAvailable` than the host currently has —

@@ -499,6 +499,95 @@ class TestIgpuSidecarsOnSwitch:
         assert started == {"a-embed-igpu", "b-rerank-igpu"}
 
 
+class TestQuiesceWaitOnSwitch:
+    """A switch right after another one waits out the quiesce period (gpumod-6d97).
+
+    The guard stays in lifecycle.start; switch_mode only waits the seconds left
+    before its first heavy start instead of failing on them.
+    """
+
+    @staticmethod
+    def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
+        from gpumod.config import _clear_settings_cache
+
+        monkeypatch.setenv("GPUMOD_QUIESCE_SECONDS", "10")
+        _clear_settings_cache()
+
+    @pytest.fixture(autouse=True)
+    def _reset_settings(self) -> object:
+        from gpumod.config import _clear_settings_cache
+
+        yield
+        _clear_settings_cache()
+
+    async def test_switch_waits_out_remaining_quiesce_before_first_start(
+        self,
+        mock_lifecycle: AsyncMock,
+        mock_sleep: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import time
+
+        self._settings(monkeypatch)
+        mgr, _ = TestIgpuSidecarsOnSwitch._build(set(), mock_lifecycle, mock_sleep)
+        mgr._db.get_setting = AsyncMock(return_value=str(time.time() - 4.0))
+        events: list[object] = []
+
+        async def _fake_sleep(seconds: float) -> None:
+            events.append(("sleep", seconds))
+
+        async def _start(service_id: str, **_: object) -> None:
+            events.append(("start", service_id))
+
+        monkeypatch.setattr("gpumod.services.manager.asyncio.sleep", _fake_sleep)
+        mock_lifecycle.start = AsyncMock(side_effect=_start)
+
+        result = await mgr.switch_mode("code")
+
+        assert result.success is True, result.errors
+        first = events[0]
+        assert isinstance(first, tuple)
+        assert first[0] == "sleep"
+        assert 5.0 <= float(first[1]) <= 10.0  # ~6 s left of 10, plus a small pad
+        assert ("start", "z-llm") in events[1:]
+
+    async def test_switch_does_not_wait_when_quiesce_elapsed(
+        self,
+        mock_lifecycle: AsyncMock,
+        mock_sleep: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import time
+
+        self._settings(monkeypatch)
+        mgr, _ = TestIgpuSidecarsOnSwitch._build(set(), mock_lifecycle, mock_sleep)
+        mgr._db.get_setting = AsyncMock(return_value=str(time.time() - 60.0))
+        fake_sleep = AsyncMock()
+        monkeypatch.setattr("gpumod.services.manager.asyncio.sleep", fake_sleep)
+
+        result = await mgr.switch_mode("code")
+
+        assert result.success is True, result.errors
+        fake_sleep.assert_not_awaited()
+
+    async def test_no_quiesce_lookup_when_nothing_starts(
+        self,
+        mock_lifecycle: AsyncMock,
+        mock_sleep: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        self._settings(monkeypatch)
+        running = {"a-embed-igpu", "b-rerank-igpu", "z-llm"}
+        mgr, _ = TestIgpuSidecarsOnSwitch._build(running, mock_lifecycle, mock_sleep)
+        mgr._db.get_setting = AsyncMock(return_value=None)
+
+        result = await mgr.switch_mode("code")
+
+        assert result.success is True, result.errors
+        mgr._db.get_setting.assert_not_awaited()
+        mock_lifecycle.start.assert_not_awaited()
+
+
 class TestSwitchFromNone:
     """Test switch from None (no current mode) starts all target services."""
 
