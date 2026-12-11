@@ -543,7 +543,7 @@ User: gpumod mode switch rag
 │     (LifecycleManager.start)       │
 │         │                          │
 │         └──► wake() ───────────────│◄── Layer 3: Driver VRAM preflight
-│             (LlamaCppDriver)       │     Checks: free_mb >= vram_mb + 512MB margin
+│             (LlamaCppDriver)       │     Checks: free_mb >= vram_mb + safety margin
 │                                    │     Raises: InsufficientVRAMError if insufficient
 └────────────────────────────────────┘
 ```
@@ -559,8 +559,16 @@ a subsequent model load can see "30GB needed vs 714MB free" and crash the system
 | Layer | Component | Check | Failure Mode |
 | ----- | --------- | ----- | ------------ |
 | **1** | ServiceManager pre-flight | Target mode total < GPU capacity | `ModeResult(success=False)` |
-| **2** | VRAM wait timeout | free_mb >= required_mb within 120s | `ModeResult(success=False)` |
-| **3** | Driver preflight (llama.cpp) | free_mb >= service.vram_mb + 512MB | `InsufficientVRAMError` |
+| **2** | VRAM wait timeout | free_mb >= largest incoming discrete-GPU vram_mb + safety margin within 120s | `ModeResult(success=False)` |
+| **3** | Driver preflight (llama.cpp) | free_mb >= service.vram_mb + safety margin | `InsufficientVRAMError` |
+
+**Safety margin and iGPU sidecars (gpumod-k3mu, gpumod-bf7g):** layers 2 and 3 use one
+margin, `GPUMOD_VRAM_SAFETY_MARGIN_MB` (default 512), so a service that preflight admits
+can also be reached by `gpumod mode switch`. iGPU/Vulkan sidecars (`unit_vars.backend:
+vulkan`, `Service.uses_discrete_gpu` false) use GTT from system RAM, so none of the three
+layers charges them against discrete VRAM; RAMCheck budgets them instead. Incoming
+services start discrete-GPU first, then sidecars (ties by id): a Vulkan sidecar takes a few
+MiB of the discrete card when it starts, which can tip a near-full LLM's preflight.
 
 **MTP accounting (systemd `ExecStartPre` VRAMCheck):** `gpumod preflight all`
 adds a 1500 MB MTP overhead only for `--spec-type draft-mtp` services whose
