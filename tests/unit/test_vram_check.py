@@ -1075,3 +1075,29 @@ class TestVRAMCheckMTPOverheadPerService:
 
         assert result.passed is True
         assert "mtp" not in result.message.lower()
+
+
+class TestVramCheckSkipsIgpuServices:
+    """iGPU/Vulkan sidecars are not charged against discrete VRAM (gpumod-bf7g)."""
+
+    async def test_vulkan_backend_service_skips_discrete_vram(self) -> None:
+        from gpumod.models import DriverType, Service
+
+        service = Service(
+            id="bge-reranker-igpu",
+            name="rerank sidecar",
+            driver=DriverType.LLAMACPP,
+            port=8211,
+            vram_mb=1400,
+            extra_config={"unit_vars": {"backend": "vulkan"}},
+        )
+        tracker = MagicMock()
+        tracker.get_usage = AsyncMock(
+            return_value=MagicMock(free_mb=100, total_mb=24564, used_mb=24464)
+        )
+
+        result = await VRAMCheck(vram_tracker=tracker).check(service)
+
+        assert result.passed is True
+        assert "iGPU" in result.message
+        tracker.get_usage.assert_not_awaited()
