@@ -25,7 +25,8 @@ OUT = Path(__file__).resolve().parent
 # not re-run). The erxi.1 smoke adopted no -ub rung, so there is exactly one fresh arm.
 ARMS = [
     ("BASELINE 20261211", OUT.parent / "20261211_nvdriver_vs_stock"),
-    ("OFFSETS (erxi.2)", OUT),
+    # this run's harness wrote the result JSONs under artifacts/
+    ("OFFSETS (erxi.2)", OUT / "artifacts"),
 ]
 
 plt.rcParams.update({"font.size": 10})

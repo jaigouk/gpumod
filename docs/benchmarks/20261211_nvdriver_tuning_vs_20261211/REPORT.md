@@ -69,11 +69,45 @@ prefill" and "COMBINED" clauses have no work to do this run; they stay quoted ve
 | Arm | Config delta | Prefill t/s | Coding | σ | TPS | AgentWorld | Verdict |
 |---|---|---:|---:|---:|---:|---:|---|
 | BASELINE (20261211, committed) | nvdriver, no offsets | 76.1 | 100.0 | 0.00 | 75.70 | 53.6 | baseline |
-| OFFSETS (this run) | + gpc=180/mem=1500 | — | — | — | — | — | — |
+| OFFSETS (this run) | + gpc=180/mem=1500 | 57.8 | 100.0 | 0.00 | 80.09 | 49.3 | **KEEP baseline** (ADOPT fails on prefill) |
+
+Measured (n=15, same harness/preset/port/twin; from `artifacts/` + `isolation.log`):
+
+gate | bar | OFFSETS | pass
+---|---|---:|---
+mean coding prefill t/s | > 79.9 | 57.8 | ✗ FAIL
+mean decode TPS | ≥ 71.9 | 80.09 | ✓
+coding score | ≥ 99.0 | 100.0 | ✓
+AgentWorld mean | ≥ 48.2 | 49.29 | ✓
+
+Contamination: 0 lines (`isolation.log`). Integrity `32 10` PASS 0 bad bytes pre-run;
+registry verified 180/1500 pre-run, conf applied via temp modprobe conf + initramfs + reboot.
 
 ## Verdict
 
-(pending the arm — the rule fires mechanically; no threshold changes post-first-arm)
+Applied mechanically (no threshold changes): the ADOPT conjunction fails on the prefill
+gate (57.8 < 79.9). Per the registered fallback rule, |delta| = −24% is "or worse on
+prefill" → **KEEP baseline config: the offsets are NOT adopted on this benchmark's
+evidence** (erxi.1's separate stability-evidence adoption is not affected by this
+verdict; erxi.3 does not fire).
+
+## Metric defect found post-hoc (does not change the verdict, changes the follow-up)
+
+The prefill metric is `Σprompt_tokens / Σprompt_ms` over 75 level-samples. Across the
+two runs `Σprompt_ms` is essentially constant (34 600 ms vs 34 802 ms, +0.6%), while
+`Σprompt_tokens` is NOT: the L4 "Concurrency Bug Fix" fixture hits the server prompt
+cache a nondeterministic number of times per run (cached iterations contribute ~4 new
+tokens each, uncached ~212), and the baseline happened to get 7 uncached L4 iterations
+vs this run's 4. Σprompt_tokens: 2634 (base) vs 2010 (this run). So the registered
+metric tracks **L4 cache-miss count, not prefill throughput** — the −24% "drop" is
+fixture randomness, measured identically for the baseline (76.1 was computed the same
+way, which is why the registered bar inherited the defect).
+
+Like-for-like speed signals, all improved with offsets: decode TPS 75.70 → 80.09
+(+5.8%), AW decode 64.5 → 70.7 (+9.6%), AW prefill 1460.2 → 1505.2 (+3.1%), draft
+accept 0.88 → 0.89, per-uncached-L4-prompt prefill latency 371 → 368 ms. A corrected
+metric (deterministic L4 fixture, or uncached-prefill t/s from server timings only)
+needs a NEW pre-registration and a re-run — follow-up tracked in beads.
 
 ## Charts
 
