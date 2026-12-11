@@ -127,7 +127,12 @@ def _draft_acceptance(rows: list[dict]) -> float | None:
 def _coding_perf(levels: list[dict]) -> dict[str, float | None]:
     """Aggregate per-level perf fields (gpumod-hs69.6); legacy levels give None.
 
-    - prefill_tps = Σprompt_tokens / Σprompt_ms * 1000
+    - prefill_tps = COLD prefill: Σprompt_tokens / Σprompt_ms * 1000 over
+      samples with cached_tokens == 0 only (gpumod-72a9: cache-hit samples
+      carry ~0 evaluated tokens but ~cache-lookup prompt_ms, so the old
+      all-samples ratio tracked cache-miss count, not prefill speed).
+      Levels from builds without cache_n (cached_tokens is None) keep the
+      legacy all-samples semantics explicitly.
     - draft_acceptance = Σdraft_n_accepted / Σdraft_n (None without drafts)
     - median_answer_s = median over levels of (prompt_ms + generation_ms) / 1000,
       only levels with a measured time > 0 (usage-only/vLLM levels carry 0.0)
@@ -135,7 +140,15 @@ def _coding_perf(levels: list[dict]) -> dict[str, float | None]:
       a missing cached_tokens (build without cache_n) counts as 0
     - median_reasoning_tokens = median of non-null reasoning_tokens
     """
-    prefill = [lv for lv in levels if lv.get("prompt_tokens") is not None and lv.get("prompt_ms")]
+    prefill = [
+        lv
+        for lv in levels
+        if lv.get("prompt_tokens") is not None
+        and lv.get("prompt_ms")
+        # gpumod-72a9 cold-prefill filter: cached_tokens None (no cache_n in
+        # that build) stays included — legacy semantics, named not silent.
+        and (lv.get("cached_tokens") or 0) == 0
+    ]
     # Review fix: usage-only (vLLM) levels have prompt_ms = generation_ms = 0.0,
     # which means "not measured", not "answered instantly".
     timed = [

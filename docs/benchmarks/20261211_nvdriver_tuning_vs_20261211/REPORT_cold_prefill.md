@@ -60,5 +60,35 @@ no kernel/config changes.
 
 ## Verdict
 
-(applied mechanically after the corrected metric is implemented and committed —
-section filled in a later commit; no threshold changes after that point either)
+Applied mechanically (corrected metric implemented in `scripts/run_benchmarks.py`
+`_coding_perf` and `make_comparison_chart.py` `coding_metrics`, unit-tested, mutation-
+checked; both arms recomputed from the committed JSONs through the implemented
+function — no GPU work):
+
+gate | bar | OFFSETS | pass
+---|---|---:|---
+cold coding prefill t/s | > 583.30 | 561.47 | ✗ FAIL (+1.07% vs baseline)
+mean decode TPS | ≥ 71.91 | 80.09 | ✓ (+5.8%)
+coding score | ≥ 99.0 | 100.0 | ✓
+AgentWorld mean | ≥ 48.21 | 49.29 | ✓
+
+Baseline recomputed identically: cold prefill **555.52** t/s (n=11 cold samples,
+Σ2378 tok / Σ4280.7 ms), decode 75.70, coding 100.0, AgentWorld 53.57.
+OFFSETS: cold prefill **561.47** t/s (n=8 cold samples, Σ1742 tok / Σ3102.6 ms).
+
+**Verdict: KEEP baseline config** — the ADOPT conjunction fails on the cold-prefill
+gate (+1.07% < the +5% bar), and |delta| ≤ 5% falls in the pre-registered tie band →
+simpler config (driver defaults, no clock offsets). The apparent −24% prefill
+"regression" of the erxi.2 verdict is gone: under the honest metric the offsets are a
+small positive on prefill, a real +5.8% on decode, and +3.1%/+9.6% on AgentWorld
+prefill/decode — but below the pre-registered adoption bar, so they are NOT adopted
+on benchmark evidence. erxi.3 does not fire. erxi.1's stability-evidence adoption is
+a separate decision that predates this rule and is not changed here (see the
+disposition note on gpumod-erxi.3).
+
+## Chart note
+
+`charts/baseline_vs_offsets.png` regenerated with the corrected metric (its Prefill
+bar is now COLD prefill: 555.5 → 561.5 t/s, 1.011×; decode 1.058×; AW decode 1.097×).
+The erxi.2 REPORT.md and its original chart stay as committed evidence of what the
+defective metric produced.
