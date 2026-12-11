@@ -494,3 +494,70 @@ def test_protocol_filter_merges_only_deciding_hash(
     assert "skipped" in captured.out
     assert "result_m2.json" in captured.out
     assert "Models: ['m1']" in captured.out
+
+
+# gpumod-72a9: the coding prefill metric must measure COLD prefill only.
+# Synthetic case where cache-hit samples dominate the token sum: under the old
+# all-samples ratio the "warm" arm looks 24% SLOWER on prefill despite doing
+# identical cold work; the corrected metric must score them equal.
+class _ColdPrefillBase:
+    def _levels(self) -> list[dict[str, Any]]:
+        # 5 cold samples: 212 tokens each at ~371-380 ms -> ~570 t/s.
+        cold = [
+            {"prompt_tokens": 212, "cached_tokens": 0, "prompt_ms": ms, "generation_ms": 100.0}
+            for ms in (371.0, 372.0, 373.0, 374.0, 375.0)
+        ]
+        # 7 cache-hit samples: 4 evaluated tokens at ~473 ms lookup overhead.
+        warm = [
+            {"prompt_tokens": 4, "cached_tokens": 208, "prompt_ms": 473.0, "generation_ms": 100.0}
+        ] * 7
+        return cold + warm
+
+    def test_cold_only_prefill(self) -> None:
+        perf = rb._coding_perf(self._levels())
+        assert perf["prefill_tps"] is not None
+        # 1060 cold tokens over ~1865 ms = ~568.4 t/s; the 7 warm samples
+        # (4 tok / 473 ms = ~8.4 t/s each) must not dilute it.
+        assert perf["prefill_tps"] > 500.0
+
+    def test_legacy_build_without_cache_n_keeps_all_samples(self) -> None:
+        levels = [
+            {
+                "prompt_tokens": 212,
+                "cached_tokens": None,
+                "prompt_ms": 400.0,
+                "generation_ms": 100.0,
+            },
+            {
+                "prompt_tokens": 100,
+                "cached_tokens": None,
+                "prompt_ms": 200.0,
+                "generation_ms": 100.0,
+            },
+        ]
+        perf = rb._coding_perf(levels)
+        assert perf["prefill_tps"] == 312 / 600 * 1000
+
+    def test_metric_defect_fixed(self) -> None:
+        """Under the OLD all-samples metric the warm-heavy run scores ~0.76x the
+        cold-heavy run; the corrected metric must not reproduce that artifact."""
+        warm_heavy = self._levels()
+        cold_heavy = [lv for lv in warm_heavy if (lv.get("cached_tokens") or 0) == 0] + warm_heavy[
+            :2
+        ]
+        old_warm = sum(lv["prompt_tokens"] for lv in warm_heavy) / sum(
+            lv["prompt_ms"] for lv in warm_heavy
+        )
+        old_cold = sum(lv["prompt_tokens"] for lv in cold_heavy) / sum(
+            lv["prompt_ms"] for lv in cold_heavy
+        )
+        assert old_cold / old_warm > 1.5  # old metric invents a gap
+        new_warm = rb._coding_perf(warm_heavy)["prefill_tps"]
+        new_cold = rb._coding_perf(cold_heavy)["prefill_tps"]
+        assert new_warm is not None
+        assert new_cold is not None
+        assert abs(new_cold / new_warm - 1.0) < 0.05  # corrected metric: no gap
+
+
+class TestColdPrefill(_ColdPrefillBase):
+    pass

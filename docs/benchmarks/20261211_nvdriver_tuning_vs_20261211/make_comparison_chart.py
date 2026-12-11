@@ -38,8 +38,15 @@ def coding_metrics(result_path):
     d = json.load(open(result_path))
     its = d["iterations"]
     tps = d["summary"]["tps"]["mean"]                      # per-iteration mean decode
-    prefill = (sum(l["prompt_tokens"] for i in its for l in i["levels"])
-               / (sum(l["prompt_ms"] for i in its for l in i["levels"]) / 1000))
+    # gpumod-72a9: COLD prefill — cached_tokens==0 samples only (cache-hit
+    # samples carry ~0 evaluated tokens but cache-lookup prompt_ms; the old
+    # all-samples ratio tracked cache-miss count, not prefill speed). None
+    # cached_tokens (no cache_n in that build) keeps legacy semantics.
+    cold = [l for i in its for l in i["levels"]
+            if (l.get("cached_tokens") or 0) == 0 and l.get("prompt_tokens") is not None
+            and l.get("prompt_ms")]
+    prefill = (sum(l["prompt_tokens"] for l in cold)
+               / (sum(l["prompt_ms"] for l in cold) / 1000))
     tc = statistics.mean(l["duration_seconds"] for i in its for l in i["levels"])
     score = statistics.mean(i["total_score"] for i in its)
     return tps, prefill, tc, score
