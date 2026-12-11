@@ -45,6 +45,12 @@ def coding_metrics(result_path):
     cold = [l for i in its for l in i["levels"]
             if (l.get("cached_tokens") or 0) == 0 and l.get("prompt_tokens") is not None
             and l.get("prompt_ms")]
+    # gpumod-72a9 review P2: an arm with zero cold samples (legacy-only build
+    # without cache_n) has no cold prefill to chart — fall back to the legacy
+    # all-samples ratio, same semantics the metric itself keeps for None.
+    if not cold:
+        cold = [l for i in its for l in i["levels"]
+                if l.get("prompt_tokens") is not None and l.get("prompt_ms")]
     prefill = (sum(l["prompt_tokens"] for l in cold)
                / (sum(l["prompt_ms"] for l in cold) / 1000))
     tc = statistics.mean(l["duration_seconds"] for i in its for l in i["levels"])
