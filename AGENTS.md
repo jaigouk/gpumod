@@ -36,6 +36,33 @@ cp -rf source dest          # NOT: cp -r source dest
 - `apt-get` - use `-y` flag
 - `brew` - use `HOMEBREW_NO_AUTO_UPDATE=1` env var
 
+## GPU Work & Benchmarks (eGPU host)
+
+The host runs one discrete GPU behind an external link that is **pinned to PCIe Gen1** —
+read `docs/x1/egpu.md` before any GPU work. The rules that have already been paid for:
+
+- **One owner at a time.** Never start a llama-server, benchmark arm or other GPU client
+  while another holds the card. Benchmark harnesses take exclusivity themselves (mode
+  blank + prod-service block + contamination watchdog + restore of the pre-run state) —
+  reuse that pattern, do not improvise one.
+- **Integrity before load.** Run the link integrity byte-compare
+  (`/usr/local/sbin/egpu-link-integrity.sh 32 10`; PASS = 0 bad bytes) before any GPU
+  work in a session. If `/run/egpu-link-unsafe` exists, STOP and escalate — never delete
+  or bypass the marker (known boot-race case: beads `gpumod-phxs`).
+- **Verdicts are pre-registered.** A benchmark report's ADOPT/KEEP rule + thresholds go
+  into the report dir and get committed BEFORE the first artifact (commit order
+  provable). The rule is then applied mechanically — no threshold changes after numbers
+  are seen. Every benchmark report carries comparison charts generated from the
+  committed result JSONs (all arms side by side, baseline included).
+- **Kernel module state:** the adopted kernel module is `nvidia_rs` (nvdriver), with
+  stock `nvidia.ko` blacklisted and stubbed. Rollback/flip procedures:
+  `docs/research/20261211_nvdriver_x1_recovery_runbook.md`. Bench baselines live under
+  `docs/benchmarks/<date>_<slug>/` — committed result dirs are read-only evidence, never
+  edited.
+- **Machine-specific operational detail** (sudo steps, service ports, window prep,
+  snapshot paths) lives in machine-local `.notes/<date>/*.md` files — keep it out of
+  committed files; this repo and the tracker are PUBLIC (PII gate enforces).
+
 ## How Work Gets Done (gated workflow)
 
 Work moves through four stages, each backed by a beads ticket:
