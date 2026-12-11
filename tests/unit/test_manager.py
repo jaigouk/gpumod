@@ -419,6 +419,86 @@ class TestSwitchVramDeviceAware:
         assert started == {"svc-llm", "svc-embed-igpu", "svc-rerank-igpu"}
 
 
+class TestIgpuSidecarsOnSwitch:
+    """Mode switch vs iGPU/Vulkan sidecars (gpumod-bf7g)."""
+
+    @staticmethod
+    def _build(
+        running: set[str], lifecycle: AsyncMock, sleep: AsyncMock
+    ) -> tuple[ServiceManager, AsyncMock]:
+        vulkan = {"unit_vars": {"backend": "vulkan"}}
+        mode_services = [
+            _make_service(id="a-embed-igpu", vram_mb=1400, extra_config=vulkan),
+            _make_service(id="b-rerank-igpu", vram_mb=700, extra_config=vulkan),
+            _make_service(id="z-llm", vram_mb=23400),
+        ]
+        mode = Mode(id="code", name="Code", services=[s.id for s in mode_services])
+        db = AsyncMock()
+        db.get_mode = AsyncMock(return_value=mode)
+        db.get_mode_services = AsyncMock(return_value=mode_services)
+        db.get_current_mode = AsyncMock(return_value=None)
+        db.set_current_mode = AsyncMock()
+        db.list_services = AsyncMock(return_value=mode_services)
+
+        svc_map = {s.id: s for s in mode_services}
+        registry = AsyncMock()
+
+        async def _get(service_id: str) -> Service:
+            return svc_map[service_id]
+
+        registry.get = AsyncMock(side_effect=_get)
+        registry.list_all = AsyncMock(return_value=mode_services)
+        registry.list_running = AsyncMock(
+            return_value=[s for s in mode_services if s.id in running]
+        )
+        driver = AsyncMock()
+
+        async def _status(service: Service) -> ServiceStatus:
+            state = ServiceState.RUNNING if service.id in running else ServiceState.STOPPED
+            return ServiceStatus(state=state)
+
+        driver.status = AsyncMock(side_effect=_status)
+        registry.get_driver = lambda dtype: driver
+
+        vram = _build_mock_vram(
+            gpu_info=GPUInfo(name="RTX 4090", vram_total_mb=24564, driver="580.0")
+        )
+        vram.wait_for_vram_release = AsyncMock(return_value=True)
+        mgr = ServiceManager(
+            db=db,
+            registry=registry,
+            lifecycle=lifecycle,
+            vram=vram,
+            sleep=sleep,
+            ram=_build_mock_ram(),
+            vram_safety_margin_mb=256,
+        )
+        return mgr, vram
+
+    async def test_discrete_gpu_services_start_before_igpu_sidecars(
+        self, mock_lifecycle: AsyncMock, mock_sleep: AsyncMock
+    ) -> None:
+        mgr, _ = self._build(set(), mock_lifecycle, mock_sleep)
+
+        result = await mgr.switch_mode("code")
+
+        assert result.success is True, result.errors
+        order = [c.args[0] for c in mock_lifecycle.start.call_args_list]
+        assert order == ["z-llm", "a-embed-igpu", "b-rerank-igpu"]
+
+    async def test_vram_wait_skipped_when_only_igpu_services_incoming(
+        self, mock_lifecycle: AsyncMock, mock_sleep: AsyncMock
+    ) -> None:
+        mgr, vram = self._build({"z-llm"}, mock_lifecycle, mock_sleep)
+
+        result = await mgr.switch_mode("code")
+
+        assert result.success is True, result.errors
+        vram.wait_for_vram_release.assert_not_awaited()
+        started = {c.args[0] for c in mock_lifecycle.start.call_args_list}
+        assert started == {"a-embed-igpu", "b-rerank-igpu"}
+
+
 class TestSwitchFromNone:
     """Test switch from None (no current mode) starts all target services."""
 

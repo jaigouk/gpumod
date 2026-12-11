@@ -286,7 +286,11 @@ class ServiceManager:
                 total_incoming_vram = 0
                 for svc_id in to_start:
                     svc = await self._registry.get(svc_id)
-                    max_incoming_vram = max(max_incoming_vram, svc.vram_mb)
+                    # gpumod-bf7g: only discrete-GPU services wait on discrete
+                    # VRAM (iGPU sidecars use GTT, as in step 4 / gpumod-aj38);
+                    # all of them still count toward the RAM safeguard below.
+                    if svc.uses_discrete_gpu:
+                        max_incoming_vram = max(max_incoming_vram, svc.vram_mb)
                     total_incoming_vram += svc.vram_mb
 
                 if max_incoming_vram > 0:
@@ -466,8 +470,13 @@ class ServiceManager:
         started_ids:
             Mutable list populated with IDs of services successfully started.
         """
-        for service_id in sorted(service_ids):
-            service = await self._registry.get(service_id)
+        # gpumod-bf7g: discrete-GPU services start first. A Vulkan sidecar
+        # touches the discrete card on start (~7 MiB each, measured), which can
+        # tip a near-full LLM's preflight; id order breaks ties.
+        services = [await self._registry.get(service_id) for service_id in service_ids]
+        services.sort(key=lambda svc: (not svc.uses_discrete_gpu, svc.id))
+        for service in services:
+            service_id = service.id
             driver = self._registry.get_driver(service.driver)
             status = await driver.status(service)
 

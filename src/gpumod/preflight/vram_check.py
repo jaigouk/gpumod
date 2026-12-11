@@ -312,6 +312,16 @@ class VRAMCheck:
                 message="VRAM check skipped (no VRAM requirement configured)",
             )
 
+        # gpumod-bf7g: iGPU/Vulkan sidecars carve GTT out of system RAM
+        # (RAMCheck budgets that); charging them against the discrete GPU's
+        # free VRAM blocks a sidecar restart whenever the LLM fills the card.
+        if not service.uses_discrete_gpu:
+            return CheckResult(
+                passed=True,
+                severity="info",
+                message="VRAM check skipped (iGPU/Vulkan service uses GTT, not discrete VRAM)",
+            )
+
         # Get current VRAM usage
         try:
             tracker = self._get_tracker()
