@@ -33,8 +33,14 @@ def num(x: object) -> bool:
 def main() -> int:
     mode, d = sys.argv[1], Path(sys.argv[2])
     if mode == "ac2":
-        coding = d / f"result_{MODEL}.json"
-        aw = d / f"result_agentworld_{MODEL}.json"
+        # the run harness writes result JSONs under artifacts/ (baseline dir has them
+        # top-level); accept either location
+        coding = next((p for p in (d / f"result_{MODEL}.json",
+                                   d / "artifacts" / f"result_{MODEL}.json") if p.exists()), None)
+        aw = next((p for p in (d / f"result_agentworld_{MODEL}.json",
+                               d / "artifacts" / f"result_agentworld_{MODEL}.json") if p.exists()), None)
+        need(coding is not None, f"missing result_{MODEL}.json (top-level or artifacts/)")
+        need(aw is not None, f"missing result_agentworld_{MODEL}.json (top-level or artifacts/)")
         need(coding.exists(), f"missing {coding}")
         need(aw.exists(), f"missing {aw}")
         c = json.load(open(coding))
@@ -46,7 +52,8 @@ def main() -> int:
         report = (d / "REPORT.md").read_text()
         need(BASELINE_DIR in report,
              "REPORT.md does not reference the committed baseline dir")
-        need("not re-run" in report, "REPORT.md does not state the baseline is not re-run")
+        need("not re-run" in report or "never re-run" in report,
+             "REPORT.md does not state the baseline is not re-run")
         print(f"ac2 ok: coding iters={len(c['iterations'])} aw records={len(a['records'])} "
               f"baseline referenced: {BASELINE_DIR}")
     elif mode == "ac4":
