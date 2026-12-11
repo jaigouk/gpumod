@@ -312,8 +312,10 @@ demand-paged and reclaimable, so the 0.9 full-residency premise does not hold:
 ### Preflight VRAMCheck and MTP accounting
 
 The same `gpumod preflight all` also runs a VRAM check. It compares
-`vram_mb + MTP overhead + 512 MB margin` against **free** VRAM (not the card
-total). The MTP overhead (default 1500 MB, for the draft head and draft KV
+`vram_mb + MTP overhead + safety margin` (`GPUMOD_VRAM_SAFETY_MARGIN_MB`, default
+512 MB; the mode-switch VRAM wait uses the same value) against **free** VRAM (not the
+card total). iGPU/Vulkan presets (`unit_vars.backend: vulkan`) skip it, because they use
+GTT, not discrete VRAM. The MTP overhead (default 1500 MB, for the draft head and draft KV
 cache) is charged only when a preset uses MTP and its `vram_mb` cannot already
 include the drafter.
 

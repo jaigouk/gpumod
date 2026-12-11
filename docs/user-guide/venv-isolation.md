@@ -32,7 +32,7 @@ You **do** need venv isolation if any of these are true:
        'huggingface-hub<1.0'
    ```
 
-2. **Point the service preset at the venv's binary** via `unit_vars.vllm_bin`. Edit your service preset YAML (e.g. `presets/llm/vllm-embedding-code.yaml`):
+2. **Point the service preset at the venv's binary** via `unit_vars.vllm_bin`. Edit your service preset YAML (e.g. `presets/embedding/vllm-embedding-code.yaml`):
 
    ```yaml
    id: vllm-embedding-code
