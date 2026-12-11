@@ -1,10 +1,11 @@
-# nvdriver (nvidia_rs.ko) arm — qwen38-27b-pi-q4xl-mtp, vs stock baseline 20261204 (RTX 4090 eGPU, Gen1)
+# nvdriver (nvidia_rs.ko) vs stock — qwen38-27b-pi-q4xl-mtp, same model same harness (RTX 4090 eGPU, Gen1)
 
 ## TL;DR
 
 | Model | Coding | σ | Min/Max | 95% CI | TPS | AgentWorld | VRAM idle | GGUF | Verdict |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| qwen38-27b-pi-q4xl-mtp-nb | 100.0 | 0.00 | 100/100 | [100.0, 100.0] | 75.7 | 53.6 | 22952 MB | 16.4 GB | — |
+| qwen38pi-nb [STOCK 20261204] | 99.0 | 3.87 | 85/100 | [96.9, 101.1] | 70.0 | 57.5 | 22960 MB | 16.4 GB | — |
+| qwen38pi-nb [NVDRIVER 20261211] | 100.0 | 0.00 | 100/100 | [100.0, 100.0] | 75.7 | 53.6 | 22952 MB | 16.4 GB | — |
 
 ## Charts
 
@@ -41,7 +42,8 @@
 
 | Model | Source | Architecture | Quant | GGUF | Sampler | Port |
 |---|---|---|---|---:|---|---:|
-| `qwen38-27b-pi-q4xl-mtp-nb` | `unsloth/Qwen3.8-27B-GGUF` | dense-27B+mtp+lora | UD-Q4_K_XL | 16.4 GB | NON_THINKING | 7128 |
+| `qwen38pi-nb [STOCK 20261204]` | `unsloth/Qwen3.8-27B-GGUF` | dense-27B+mtp+lora | UD-Q4_K_XL | 16.4 GB | temp=0.7/top_k=20 | 7128 |
+| `qwen38pi-nb [NVDRIVER 20261211]` | `unsloth/Qwen3.8-27B-GGUF` | dense-27B+mtp+lora | UD-Q4_K_XL | 16.4 GB | temp=0.7/top_k=20 | 7128 |
 
 ## Performance
 
@@ -49,7 +51,8 @@ Prefill = Σprompt tokens / Σprefill time; draft accept = Σaccepted / Σdrafte
 
 | Model | Prefill t/s | Draft accept | Median answer (s) | Max ctx | Median reasoning tok | AW prefill t/s | AW decode t/s | AW draft accept | AW median reasoning tok |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| qwen38-27b-pi-q4xl-mtp-nb | 76.1 | 85.7% | 4.9 | 1323 | — | 1460.2 | 64.5 | 99.0% | — |
+| qwen38pi-nb [STOCK 20261204] | 31.0 | 88.8% | 5.2 | 978 | — | 1322.7 | 61.4 | 97.7% | — |
+| qwen38pi-nb [NVDRIVER 20261211] | 76.1 | 85.7% | 4.9 | 1323 | — | 1460.2 | 64.5 | 99.0% | — |
 
 ## Coding suite (L1-L5)
 
@@ -57,7 +60,8 @@ Per-level pass counts (of N iterations) and mean score.
 
 | Model | L1 | L2 | L3 | L4 | L5 | Score |
 |---|---:|---:|---:|---:|---:|---:|
-| qwen38-27b-pi-q4xl-mtp-nb | 15/15 | 15/15 | 15/15 | 15/15 | 15/15 | 100.0 |
+| qwen38pi-nb [STOCK 20261204] | 15/15 | 15/15 | 15/15 | 14/15 | 15/15 | 99.0 |
+| qwen38pi-nb [NVDRIVER 20261211] | 15/15 | 15/15 | 15/15 | 15/15 | 15/15 | 100.0 |
 
 ## AgentWorldBench (world-modeling)
 
@@ -65,18 +69,19 @@ Five-dimensional reference-grounded judge, 0-100 per domain.
 
 | Model | MCP | SEARCH | TERMINAL | SWE | ANDROID | WEB | OS | Overall | Coverage |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| qwen38-27b-pi-q4xl-mtp-nb | 30.0 | 12.5 | 45.0 | 95.0 | 82.5 | 27.5 | 82.5 | 53.6 | 14/14 |
+| qwen38pi-nb [STOCK 20261204] | 50.0 | 32.5 | 47.5 | 62.5 | 87.5 | 27.5 | 95.0 | 57.5 | 14/14 |
+| qwen38pi-nb [NVDRIVER 20261211] | 30.0 | 12.5 | 45.0 | 95.0 | 82.5 | 27.5 | 82.5 | 53.6 | 14/14 |
 
 ### Judge dimensions (mean 1-5)
 
 | Model | Format | Factuality | Consistency | Realism | Quality | Judge |
 |---|---:|---:|---:|---:|---:|---|
-| qwen38-27b-pi-q4xl-mtp-nb | 3.79 | 2.50 | 3.21 | 3.36 | 2.86 | opus |
+| qwen38pi-nb [STOCK 20261204] | 4.00 | 2.57 | 3.29 | 3.57 | 3.07 | opus |
+| qwen38pi-nb [NVDRIVER 20261211] | 3.79 | 2.50 | 3.21 | 3.36 | 2.86 | opus |
 
 ## Methodology caveats
 
-- Arm NVDRIVER (gpumod-etq5.4): kernel module nvidia_rs.ko 0.2.0 (nvdriver, https://github.com/nvdriver/nvdriver) + 580.196.07 GSP, option disable_cuda_p2=1, no clock offsets; live state left by gpumod-etq5.3.
-- The STOCK baseline ('before') is the committed 20261204 run (docs/benchmarks/20261204_qwen4_35b_a3b_vs_qwen38pi/, 15 iters, mean TPS 70.04): same harness, preset, port 7128, llama.cpp v1.1.1, stock nvidia.ko 580.159.03. Operator-approved single-fresh-arm design; the userspace version differs between arms (580.159.03 vs 580.196.07) — recorded confound in REPORT.md.
-- The pi arm is qwen38-27b-pi-q4xl-mtp-nb, a twin of the production pick qwen38-27b-pi-q4xl-mtp (:7121) that differs only in build/port/alias; the 20261204 smoke measured no build delta. Thinking OFF; 163840 q4_0 K/V + MTP n2, FA on.
-- One untimed warm-up request runs before iteration 1; major faults are logged per arm in isolation.log.
-- AgentWorld --gen-temp 0.6 --gen-max-tokens 32768, judge opus — identical to the 20261204 stock arm, so the AW guardrail comparison is apples-to-apples.
+- Two arms of ONE model: qwen38-27b-pi-q4xl-mtp-nb. STOCK = committed 20261204 run (nvidia.ko 580.159.03); NVDRIVER = 20261211 run (nvidia_rs.ko 0.2.0 + 580.196.07 GSP, disable_cuda_p2=1). Arm labels patched into JSON copies for chart separation; numbers are the committed artifacts unmodified.
+- Decision metric (pre-registered, gpumod-etq5.4): coding decode TPS. ADOPT iff mean_TPS(nvdriver) > 1.05 x mean_TPS(stock): 75.70 > 73.55 = 1.05 x 70.04 -> ADOPT.
+- Headline improvement is coding prefill: 31.0 -> 76.1 t/s (x2.45); AgentWorld prefill 1322.7 -> 1460.2 (+10.4%).
+- Setup table reflects the host at the NVDRIVER run; the STOCK arm's setup is in docs/benchmarks/20261204_qwen4_35b_a3b_vs_qwen38pi/REPORT.md.
