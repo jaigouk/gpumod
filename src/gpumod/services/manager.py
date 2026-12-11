@@ -69,9 +69,13 @@ class ServiceManager:
     health:
         Optional HealthMonitor for continuous health checking.
         If None, a default instance is created.
+    vram_safety_margin_mb:
+        Free-VRAM margin the mode-switch wait requires above the largest
+        incoming service. None reads ``vram_safety_margin_mb`` from settings,
+        the same value preflight's VRAMCheck uses (gpumod-k3mu).
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - collaborators are injected (DI), margin is keyword-only
         self,
         db: Database,
         registry: ServiceRegistry,
@@ -80,6 +84,8 @@ class ServiceManager:
         sleep: SleepController,
         health: HealthMonitor | None = None,
         ram: RAMTracker | None = None,
+        *,
+        vram_safety_margin_mb: int | None = None,
     ) -> None:
         self._db = db
         self._registry = registry
@@ -87,6 +93,12 @@ class ServiceManager:
         self._vram = vram
         self._sleep = sleep
         self._ram = ram or RAMTracker()
+        # gpumod-k3mu: one margin for preflight and the mode-switch VRAM wait.
+        if vram_safety_margin_mb is None:
+            from gpumod.config import get_settings
+
+            vram_safety_margin_mb = get_settings().vram_safety_margin_mb
+        self._vram_safety_margin_mb = vram_safety_margin_mb
         self._health = health or HealthMonitor(
             registry=registry,
             on_state_change=self._on_health_change,
@@ -286,7 +298,7 @@ class ServiceManager:
                         required_mb=max_incoming_vram,
                         timeout_s=120.0,
                         poll_interval_s=0.5,
-                        safety_margin_mb=512,
+                        safety_margin_mb=self._vram_safety_margin_mb,
                     )
                     if not vram_released:
                         logger.error(

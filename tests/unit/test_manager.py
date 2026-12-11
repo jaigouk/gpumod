@@ -1152,6 +1152,62 @@ class TestVramWaitOnSwitch:
         assert required == 5000
 
 
+class TestModeSwitchVramMargin:
+    """The mode-switch VRAM wait honours the configured margin (gpumod-k3mu).
+
+    Preflight's VRAMCheck already reads ``vram_safety_margin_mb``; the switch
+    used a literal 512, so a service that preflight admits could never be
+    reached through ``gpumod mode switch``.
+    """
+
+    @staticmethod
+    def _build_manager(**kwargs: int) -> tuple[ServiceManager, AsyncMock]:
+        db = _build_sleepable_mock_db(current_mode="code")
+        registry = _build_sleepable_mock_registry(
+            service_states={
+                "svc-devstral": ServiceState.RUNNING,
+                "svc-rag-llm": ServiceState.STOPPED,
+            }
+        )
+        vram = _build_mock_vram()
+        vram.wait_for_vram_release = AsyncMock(return_value=True)
+        manager = ServiceManager(
+            db=db,
+            registry=registry,
+            lifecycle=_build_sleepable_mock_lifecycle(),
+            vram=vram,
+            sleep=_build_mock_sleep(),
+            ram=_build_mock_ram(),
+            **kwargs,
+        )
+        return manager, vram
+
+    async def test_switch_mode_vram_wait_uses_injected_margin(self) -> None:
+        manager, vram = self._build_manager(vram_safety_margin_mb=256)
+
+        result = await manager.switch_mode("rag")
+
+        assert result.success is True
+        vram.wait_for_vram_release.assert_awaited_once()
+        assert vram.wait_for_vram_release.await_args.kwargs["safety_margin_mb"] == 256
+
+    async def test_switch_mode_vram_wait_defaults_to_settings_margin(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from gpumod.config import _clear_settings_cache
+
+        monkeypatch.setenv("GPUMOD_VRAM_SAFETY_MARGIN_MB", "300")
+        _clear_settings_cache()
+        try:
+            manager, vram = self._build_manager()
+            result = await manager.switch_mode("rag")
+        finally:
+            _clear_settings_cache()
+
+        assert result.success is True
+        assert vram.wait_for_vram_release.await_args.kwargs["safety_margin_mb"] == 300
+
+
 class TestVramTimeoutAborts:
     """Test that VRAM timeout aborts mode switch instead of proceeding (gpumod-277)."""
 
