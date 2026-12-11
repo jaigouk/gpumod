@@ -341,6 +341,12 @@ class ServiceManager:
                         errors=[error_msg],
                     )
 
+            # 5.8 Quiesce wait (gpumod-6d97): a switch issued right after another
+            # one waits out the seconds left instead of failing lifecycle.start's
+            # guard. The guard itself stays; inside one switch the settle period
+            # above already covers it, so this only fires back-to-back.
+            await self._wait_out_quiesce(to_start)
+
             # 6. Handle incoming services (with rollback on failure)
             woken_ids: list[str] = []
             started_ids: list[str] = []
@@ -448,6 +454,32 @@ class ServiceManager:
             # STOPPED services don't need any action
 
         return slept_ids, stopped_ids
+
+    async def _wait_out_quiesce(self, service_ids: set[str]) -> None:
+        """Sleep through the rest of the quiesce period before a heavy start.
+
+        Bounded by the configured ``quiesce_seconds`` (at most 300 s by config
+        validation) plus a 0.5 s pad so lifecycle.start's own check then passes.
+        No-op when nothing heavy is about to start or the period has elapsed.
+        """
+        if not service_ids:
+            return
+        from gpumod.config import get_settings
+        from gpumod.services.heavy import check_quiesce, is_heavy
+
+        services = [await self._registry.get(service_id) for service_id in service_ids]
+        if not any(is_heavy(svc) for svc in services):
+            return
+        quiesce_seconds = get_settings().quiesce_seconds
+        verdict = await check_quiesce(self._db, quiesce_seconds)
+        if verdict.allowed:
+            return
+        wait_s = min(verdict.remaining_seconds, quiesce_seconds) + 0.5
+        logger.info(
+            "Quiesce period: waiting %.1fs after the last heavy stop before starting services",
+            wait_s,
+        )
+        await asyncio.sleep(wait_s)
 
     async def _handle_incoming_services(
         self,

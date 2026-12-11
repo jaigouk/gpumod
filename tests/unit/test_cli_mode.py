@@ -229,9 +229,24 @@ class TestModeSwitch:
         with patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)):
             result = runner.invoke(app, ["mode", "switch", "mode-1"])
 
-        assert result.exit_code == 0
+        # gpumod-99qy: a failed switch must exit non-zero so scripts can detect it.
+        assert result.exit_code == 1
+        assert "Failed to switch to mode" in result.output
         assert "Failed to start svc-1" in result.output
         assert "VRAM exceeded" in result.output
+
+    def test_mode_switch_failure_json_exits_nonzero(self) -> None:
+        mode_result = _make_mode_result(success=False, mode_id="mode-1", errors=["VRAM exceeded"])
+        mock_ctx = _make_mock_context()
+        mock_ctx.manager.switch_mode = AsyncMock(return_value=mode_result)
+
+        with patch("gpumod.cli.create_context", new=AsyncMock(return_value=mock_ctx)):
+            result = runner.invoke(app, ["mode", "switch", "mode-1", "--json"])
+
+        assert result.exit_code == 1
+        parsed = json.loads(result.output)
+        assert parsed["success"] is False
+        assert parsed["errors"] == ["VRAM exceeded"]
 
     def test_mode_switch_json_flag(self) -> None:
         mode_result = _make_mode_result(

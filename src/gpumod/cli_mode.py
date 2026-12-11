@@ -201,10 +201,13 @@ def switch_mode(
                 result: ModeResult = await ctx.manager.switch_mode(mode_id)
 
                 data = _mode_result_to_dict(result)
-                if json_output(data, as_json=as_json) is None:
-                    return
+                if json_output(data, as_json=as_json) is not None:
+                    _print_switch_result(result)
 
-                _print_switch_result(result)
+                # gpumod-99qy: a failed switch exits non-zero (JSON and rich output alike)
+                # so scripts, preflight wrappers and gate CHECKs can detect it.
+                if not result.success:
+                    raise typer.Exit(code=1)
 
     run_async(_cmd())
 

@@ -208,6 +208,14 @@ actual `running` set and re-issues `systemctl start` for any target
 service that's not actively running. The `Started:` block in the output
 will list each service that was launched.
 
+**Exit code:** `0` when the switch succeeded, `1` when it failed (the output,
+or the `--json` payload with `"success": false`, lists the errors), so
+scripts can check `$?` or run under `set -e`.
+
+**Back-to-back switches:** a switch issued within the quiesce period of the
+previous one (`GPUMOD_QUIESCE_SECONDS`, default 10 s) waits out the seconds
+left before its first start instead of failing.
+
 ### mode sync
 
 Sync YAML mode files into the database. Compares each `modes/*.yaml`
