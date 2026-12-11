@@ -105,7 +105,8 @@ way, which is why the registered bar inherited the defect).
 
 Like-for-like speed signals, all improved with offsets: decode TPS 75.70 → 80.09
 (+5.8%), AW decode 64.5 → 70.7 (+9.6%), AW prefill 1460.2 → 1505.2 (+3.1%), draft
-accept 0.88 → 0.89, per-uncached-L4-prompt prefill latency 371 → 368 ms. A corrected
+accept 0.88 → 0.89, per-uncached-L4-prompt prefill latency 376.1 → 367.2 ms (mean
+prompt_ms over the 7 vs 4 uncached L4 iterations). A corrected
 metric (deterministic L4 fixture, or uncached-prefill t/s from server timings only)
 needs a NEW pre-registration and a re-run — follow-up tracked in beads.
 
