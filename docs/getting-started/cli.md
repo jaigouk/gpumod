@@ -446,6 +446,78 @@ Options: `--interval N` (seconds, min 15), `--unit-dir PATH`, `--no-reload`,
 wrote; old files backed up to `*.gpumod-bak`). `gpumod doctor units` treats the
 installed service file as gpumod's own, not orphaned.
 
+## gpumod llama-swap
+
+One LAN port that routes by the request's `model` name. A pinned
+[llama-swap](https://github.com/mostlygeek/llama-swap) (v282) runs as the
+infrastructure unit `gpumod-llama-swap.service` in front of the existing gpumod
+units. llama-swap never starts a model process itself: each member's `cmd` is
+`systemctl --user start --wait <unit>` and its `cmdStop` is
+`systemctl --user stop <unit>`, so every load still runs the member unit's
+preflight. Why llama-swap and not llama.cpp router mode:
+[Architecture, llama-swap router](../architecture/index.md#llama-swap-router).
+
+The config is rendered from a routing file and the preset YAML files (the DB is
+not read). The routing file defaults to `routing/llama-swap.yaml` beside the
+`presets/` dir (env `GPUMOD_LLAMA_SWAP_ROUTING`); it lives outside `presets/`
+so the preset loader never reads it:
+
+```yaml
+listen: 0.0.0.0:7140          # host:port llama-swap listens on (default)
+members:                      # model name = preset id; aliases = extra names
+  - preset: swift-qwen4-35b-gsq-iq3xxs-xhigh-code
+  - preset: qwen38-27b-pi-q4xl-mtp
+    aliases: [pi]
+preload: swift-qwen4-35b-gsq-iq3xxs-xhigh-code   # must be a member
+swap_group: true              # at most one member resident (only true for now)
+# api_keys_env: GPUMOD_LLAMA_SWAP_KEY   # optional: NAME of an env var, never a key
+```
+
+Unknown keys are rejected. The render refuses a member that is not bound to
+loopback (`unit_vars.host` must be `127.0.0.1`, `localhost` or `::1`; vllm and
+fastapi templates always bind `0.0.0.0`), a member on the listen port, an
+unknown preset id, and a duplicate model name or alias. With `api_keys_env`
+set, the config holds `apiKeys: ["${env.NAME}"]`; llama-swap refuses to start
+if `NAME` is not set in its environment.
+
+### llama-swap render
+
+```bash
+gpumod llama-swap render                          # print the config (stdout)
+gpumod llama-swap render --routing ./other.yaml
+```
+
+### llama-swap install
+
+Write the rendered config to `~/.config/gpumod/llama-swap.yaml` (env
+`GPUMOD_LLAMA_SWAP_CONFIG`, must be under `$HOME` or `/tmp`) and
+`gpumod-llama-swap.service` to `~/.config/systemd/user/`, run `daemon-reload`,
+then `enable --now` the unit. The unit runs
+`<llama-swap bin> --config <config> --listen <listen>`; the binary defaults to
+`~/bin/llama-swap/llama-swap` (env `GPUMOD_LLAMA_SWAP_BIN`).
+
+```bash
+gpumod llama-swap install                 # asks first
+gpumod llama-swap install --yes --routing ./routing.yaml
+```
+
+Options: `--routing PATH`, `--yes`, `--unit-dir PATH`, `--adopt` (take over an
+existing unit file gpumod cannot prove it wrote; the old file is backed up to
+`*.gpumod-bak`). `gpumod doctor units` treats the unit as gpumod's own.
+
+### llama-swap uninstall
+
+`disable --now` the unit, then remove the unit file and the rendered config
+(only files carrying gpumod's `llama-swap` marker). Member units are not
+stopped.
+
+```bash
+gpumod llama-swap uninstall --yes
+```
+
+Exit codes: 0 ok; 1 a bad routing file, an unsafe member, a refused unit write,
+a declined prompt, or a failed `systemctl` call.
+
 ## gpumod model
 
 Manage the ML model registry for VRAM estimation.

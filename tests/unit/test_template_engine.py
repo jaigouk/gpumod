@@ -1319,7 +1319,8 @@ class TestOwnershipMarker:
 
         tpl_dir = Path(__file__).resolve().parents[2] / "src" / "gpumod" / "templates" / "systemd"
         templates = sorted(tpl_dir.glob("*.j2"))
-        assert len(templates) == 7  # + slot-watchdog.{service,timer}.j2 (gpumod-4vcz)
+        # + slot-watchdog.{service,timer}.j2 (gpumod-4vcz), llama-swap.service.j2 (gpumod-no7z.1)
+        assert len(templates) == 8
         for tpl in templates:
             assert tpl.read_text().startswith(MARKER_PREFIX), tpl.name
 
