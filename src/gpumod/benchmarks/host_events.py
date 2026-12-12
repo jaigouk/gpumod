@@ -29,14 +29,22 @@ import argparse
 import json
 import math
 import re
-import subprocess
 import sys
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
+
+# gpumod-ht3l: the kernel-log reader is a host concern and lives in
+# gpumod.services.kernel_log; re-exported here (explicit "X as X": mypy --strict
+# has implicit_reexport off) for the bench CLI, decision.py and older callers.
+from gpumod.services.kernel_log import FileKernelLog as FileKernelLog
+from gpumod.services.kernel_log import JournalctlKernelLog as JournalctlKernelLog
+from gpumod.services.kernel_log import KernelEvents as KernelEvents
+from gpumod.services.kernel_log import KernelLogError as KernelLogError
+from gpumod.services.kernel_log import KernelLogSource as KernelLogSource
+from gpumod.services.kernel_log import scan_kernel_log as scan_kernel_log
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -44,35 +52,6 @@ if TYPE_CHECKING:
 Engine = Literal["llamacpp", "strata", "vllm"]
 PinnedSource = Literal["engine_log", "GGML_CUDA_NO_PINNED", "unknown"]
 CONTRACT_KEYS = ("xid_events", "oom_events", "hung_task_events", "pinned_host_mib")
-
-
-@dataclass(frozen=True)
-class KernelEvents:
-    xid_events: int
-    oom_events: int
-    hung_task_events: int
-
-
-def scan_kernel_log(text: str) -> KernelEvents:
-    """Count the kernel signals in ``text`` (one line counts at most once each).
-
-    An Xid is a line in either NVIDIA driver format: the proprietary/open module's
-    ``NVRM: Xid`` or the ``nvidia_rs`` module's ``GSP-RM error log: Xid``
-    (gpumod-64zl). A bare ``Xid`` token is not enough: NIC drivers log ``XID``.
-    The count is Xid *lines*, not faults (one fault can log several lines); the
-    only deciding consumer (``decision.py``) tests ``!= 0``, so that is safe.
-    """
-    xid_events = 0
-    oom_events = 0
-    hung_task_events = 0
-    for line in text.splitlines():
-        if "NVRM: Xid" in line or "GSP-RM error log: Xid" in line:
-            xid_events += 1
-        if "Out of memory: Killed process" in line or "oom-kill:" in line:
-            oom_events += 1
-        if "blocked for more than" in line and "seconds" in line:
-            hung_task_events += 1
-    return KernelEvents(xid_events, oom_events, hung_task_events)
 
 
 _PINNED_RE = re.compile(r"experts:.*in pinned host memory \(([0-9]+(?:\.[0-9]+)?) GiB\)")
@@ -84,43 +63,6 @@ def parse_pinned_host_mib(engine_log: str) -> int | None:
     if not matches:
         return None
     return math.ceil(float(matches[-1]) * 1024)
-
-
-class KernelLogError(RuntimeError):
-    """The kernel log could not be read (never reported as zero events)."""
-
-
-class KernelLogSource(Protocol):
-    def since(self, iso_ts: str) -> str:
-        """The kernel log text for events since ``iso_ts``."""
-        ...
-
-
-class JournalctlKernelLog:
-    """``journalctl -k --since <ts> -o short-iso --no-pager`` (list argv, no shell)."""
-
-    def since(self, iso_ts: str) -> str:
-        result = subprocess.run(  # noqa: S603 - fixed argv, controlled input
-            ["journalctl", "-k", "--since", iso_ts, "-o", "short-iso", "--no-pager"],  # noqa: S607 - resolved via PATH
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if result.returncode != 0:
-            raise KernelLogError(
-                f"journalctl failed (rc={result.returncode}): {result.stderr.strip()}"
-            )
-        return result.stdout
-
-
-class FileKernelLog:
-    """A kernel-log file (tests, offline re-analysis); ``--since`` is recorded, not applied."""
-
-    def __init__(self, path: Path) -> None:
-        self._path = path
-
-    def since(self, iso_ts: str) -> str:
-        return self._path.read_text()
 
 
 class HostEventsRow(BaseModel):

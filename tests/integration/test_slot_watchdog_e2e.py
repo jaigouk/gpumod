@@ -17,9 +17,9 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from gpumod.benchmarks.host_events import FileKernelLog
 from gpumod.models import DriverType, Service
 from gpumod.services.drivers.llamacpp import LlamaCppDriver
+from gpumod.services.kernel_log import FileKernelLog
 from gpumod.services.slot_progress import PlannedAction, ProbeOutcome
 from gpumod.services.slot_watchdog import SlotWatchdog, WatchStateStore, tick_exit_code
 

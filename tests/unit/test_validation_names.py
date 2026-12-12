@@ -205,3 +205,38 @@ class TestReservedMcpNames:
         svc = Service(id="mcp", name="n", driver=DriverType.LLAMACPP, vram_mb=1)
         with pytest.raises(ValueError, match="reserved"):
             _get_unit_name(svc)
+
+
+class TestReservedSlotWatchdogNames:
+    """gpumod-ht3l: the slot watchdog's names are reserved like the MCP server's,
+    and the error names the owner of the reserved name.
+    """
+
+    @pytest.mark.parametrize("unit_name", ["gpumod-slot-watchdog", "gpumod-slot-watchdog.service"])
+    def test_slot_watchdog_unit_reserved(self, unit_name: str) -> None:
+        with pytest.raises(ValueError, match="reserved for gpumod's slot watchdog"):
+            safe_unit_stem(unit_name)
+
+    def test_slot_watchdog_service_id_reserved(self) -> None:
+        with pytest.raises(ValueError, match="reserved for gpumod's slot watchdog"):
+            validate_service_id("slot-watchdog")
+
+    def test_preset_cannot_use_slot_watchdog_id(self) -> None:
+        from pydantic import ValidationError
+
+        from gpumod.models import PresetConfig
+
+        with pytest.raises(ValidationError, match="reserved"):
+            PresetConfig(id="slot-watchdog", name="n", driver="llamacpp", vram_mb=1)
+
+    def test_default_unit_name_for_id_slot_watchdog_rejected(self) -> None:
+        from gpumod.cli_template import _get_unit_name
+        from gpumod.models import DriverType, Service
+
+        svc = Service(id="slot-watchdog", name="n", driver=DriverType.LLAMACPP, vram_mb=1)
+        with pytest.raises(ValueError, match="reserved"):
+            _get_unit_name(svc)
+
+    def test_mcp_error_still_names_mcp_owner(self) -> None:
+        with pytest.raises(ValueError, match="reserved for gpumod's MCP server unit"):
+            validate_service_id("mcp-server")

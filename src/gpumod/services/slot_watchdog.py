@@ -14,10 +14,9 @@ Known limitation (operator ruling R0, Decision 3b): a wedge means *no*
 processing slot advanced. One slot stuck while another keeps progressing is
 not detected; the watchdog catches a frozen server, not a stuck request.
 
-Layering note: ``KernelLogSource``/``scan_kernel_log``/``KernelLogError`` still
-live in :mod:`gpumod.benchmarks.host_events`; only those are imported here and
-the CLI injects the concrete ``JournalctlKernelLog`` (move tracked as a
-follow-up bead).
+Layering note: ``KernelLogSource``/``scan_kernel_log``/``KernelLogError`` come
+from :mod:`gpumod.services.kernel_log`; the CLI injects the concrete
+``JournalctlKernelLog`` (gpumod-ht3l).
 """
 
 from __future__ import annotations
@@ -31,9 +30,9 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
-from gpumod.benchmarks.host_events import KernelLogError, scan_kernel_log
 from gpumod.models import DriverType
 from gpumod.services import systemd
+from gpumod.services.kernel_log import KernelLogError, scan_kernel_log
 from gpumod.services.slot_progress import (
     ActionPolicy,
     Decision,
@@ -58,8 +57,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from pathlib import Path
 
-    from gpumod.benchmarks.host_events import KernelLogSource
     from gpumod.models import Service
+    from gpumod.services.kernel_log import KernelLogSource
 
 logger = logging.getLogger(__name__)
 

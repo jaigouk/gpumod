@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+from types import MappingProxyType
 
 # gpumod-hs69.16: service ids and systemd unit names share one dotted-name rule.
 # Dots are allowed (preset ids like "laguna-s-2.1-q2kxl"; systemd unit names
@@ -23,10 +24,29 @@ SERVICE_ID_RE = re.compile(_NO_DOUBLE_DOT + r"[a-zA-Z0-9](?:[a-zA-Z0-9_.\-]{0,62
 # leading "-" is parsed by systemctl as an option (gpumod-hs69.24); at most
 # 245 chars so "<stem>.service" fits systemd's 255-char unit name limit.
 UNIT_NAME_RE = re.compile(_NO_DOUBLE_DOT + r"[a-zA-Z0-9](?:[a-zA-Z0-9_.\-]{0,243}[a-zA-Z0-9_\-])?")
-# gpumod-hs69.26: names owned by `gpumod install-server` (gpumod-mcp.service,
-# marker "service: mcp-server"); no preset may claim them.
-RESERVED_SERVICE_IDS: frozenset[str] = frozenset({"mcp-server"})
-RESERVED_UNIT_STEMS: frozenset[str] = frozenset({"gpumod-mcp"})
+# Names owned by gpumod's own infrastructure units; no preset may claim them.
+# Adding an owner is data, not a new branch (gpumod-ht3l). Each map goes from
+# reserved name to the owner the error message names.
+# - gpumod-hs69.26: `gpumod install-server` (gpumod-mcp.service, marker "mcp-server").
+# - gpumod-ht3l: `gpumod watchdog install` (gpumod-slot-watchdog.{service,timer},
+#   marker "slot-watchdog"); `cli_template._get_unit_name` defaults to gpumod-<id>,
+#   so the id and the stem collide if either is left open.
+_MCP_OWNER = "gpumod's MCP server unit"
+_SLOT_WATCHDOG_OWNER = "gpumod's slot watchdog unit"
+RESERVED_SERVICE_ID_OWNERS: MappingProxyType[str, str] = MappingProxyType(
+    {
+        "mcp-server": _MCP_OWNER,
+        "slot-watchdog": _SLOT_WATCHDOG_OWNER,
+    }
+)
+RESERVED_UNIT_STEM_OWNERS: MappingProxyType[str, str] = MappingProxyType(
+    {
+        "gpumod-mcp": _MCP_OWNER,
+        "gpumod-slot-watchdog": _SLOT_WATCHDOG_OWNER,
+    }
+)
+RESERVED_SERVICE_IDS: frozenset[str] = frozenset(RESERVED_SERVICE_ID_OWNERS)
+RESERVED_UNIT_STEMS: frozenset[str] = frozenset(RESERVED_UNIT_STEM_OWNERS)
 MODE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_\-]{0,63}$")
 MODEL_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_\-./]{0,127}$")
 MAX_CONTEXT_TOKENS = 131072
@@ -53,8 +73,9 @@ def validate_service_id(value: str) -> str:
     if not SERVICE_ID_RE.fullmatch(value):
         msg = f"Invalid service_id: {value!r}"
         raise ValueError(msg)
-    if value in RESERVED_SERVICE_IDS:
-        msg = f"Invalid service_id: {value!r} is reserved for gpumod's MCP server unit"
+    if value in RESERVED_SERVICE_ID_OWNERS:
+        owner = RESERVED_SERVICE_ID_OWNERS[value]
+        msg = f"Invalid service_id: {value!r} is reserved for {owner}"
         raise ValueError(msg)
     return value
 
@@ -111,8 +132,9 @@ def safe_unit_stem(unit_name: str) -> str:
     if stem.endswith(_OTHER_UNIT_TYPE_SUFFIXES):
         msg = f"Unsafe unit name: {unit_name!r} (not a .service unit)"
         raise ValueError(msg)
-    if stem in RESERVED_UNIT_STEMS:
-        msg = f"Unsafe unit name: {unit_name!r} is reserved for gpumod's MCP server unit"
+    if stem in RESERVED_UNIT_STEM_OWNERS:
+        owner = RESERVED_UNIT_STEM_OWNERS[stem]
+        msg = f"Unsafe unit name: {unit_name!r} is reserved for {owner}"
         raise ValueError(msg)
     return stem
 

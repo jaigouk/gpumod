@@ -106,9 +106,9 @@ def slots_command(
     )
 
     async def _cmd() -> int:
-        from gpumod.benchmarks.host_events import JournalctlKernelLog
         from gpumod.models import DriverType, Service
         from gpumod.services.drivers.llamacpp import LlamaCppDriver
+        from gpumod.services.kernel_log import JournalctlKernelLog
         from gpumod.services.slot_progress import WatchAction
         from gpumod.services.slot_watchdog import (
             SlotWatchdog,
