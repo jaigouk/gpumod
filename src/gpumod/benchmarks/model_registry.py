@@ -632,6 +632,47 @@ REGISTRY: dict[str, ModelSpec] = {
         service_id="qwen4-35b-gsq-iq3xxs-xhigh",
         sampler=QWEN4_THINKING,
     ),
+    # gpumod-n34r Swift GSQ-RCO IQ3_XXS arms: ukisai's reasoning-efficient post-train
+    # of Qwen4-35B-A3B on the exact ISTA per-tensor allocation (only the weights differ;
+    # the --ple n-gram table is ISTA's Q8_0 file, byte-identical to Swift's). Card
+    # sampler = QWEN4_THINKING. Adopted block for all three arms (operator, 2026-12-12,
+    # after probe M): ctx 262144 + MTP n1 (embedded head, q8_0 draft KV).
+    # S-h = template default high, S-x = reasoning_effort xhigh (the card's setting).
+    "swift-qwen4-35b-gsq-iq3xxs": ModelSpec(
+        id="swift-qwen4-35b-gsq-iq3xxs",
+        name="Swift Qwen4-35B-A3B GSQ-RCO IQ3_XXS (thinking, MTP n1)",
+        architecture="moe-35B-A3B+engram-ngram",
+        repo="ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF",
+        quant="IQ3_XXS + ngram Q8_0",
+        file="Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+        port=7142,
+        service_id="swift-qwen4-35b-gsq-iq3xxs",
+        sampler=QWEN4_THINKING,
+    ),
+    "swift-qwen4-35b-gsq-iq3xxs-xhigh": ModelSpec(
+        id="swift-qwen4-35b-gsq-iq3xxs-xhigh",
+        name="Swift Qwen4-35B-A3B GSQ-RCO IQ3_XXS (thinking, effort xhigh, MTP n1)",
+        architecture="moe-35B-A3B+engram-ngram",
+        repo="ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF",
+        quant="IQ3_XXS + ngram Q8_0",
+        file="Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+        port=7141,
+        service_id="swift-qwen4-35b-gsq-iq3xxs-xhigh",
+        sampler=QWEN4_THINKING,
+    ),
+    # Knowledge arm K for the Swift screen: ISTA xhigh on the Swift arms' block
+    # (262144 + MTP n1), so S-x vs K is a weights-only comparison. Never adoptable.
+    "qwen4-35b-gsq-iq3xxs-xhigh-mtp": ModelSpec(
+        id="qwen4-35b-gsq-iq3xxs-xhigh-mtp",
+        name="Qwen4-35B-A3B GSQ-RCO IQ3_XXS (thinking, effort xhigh, MTP n1, 256K)",
+        architecture="moe-35B-A3B+engram-ngram",
+        repo="ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+        quant="IQ3_XXS + ngram Q8_0",
+        file="Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+        port=7144,
+        service_id="qwen4-35b-gsq-iq3xxs-xhigh-mtp",
+        sampler=QWEN4_THINKING,
+    ),
     # gpumod-ru5q pi-adapted options arms — the incumbent pi stack (qwen38-27b-pi-
     # q4xl-mtp-nb, NON_THINKING, thinking off, Q4_K_XL base) unchanged; every arm
     # differs from it in exactly ONE thing:
