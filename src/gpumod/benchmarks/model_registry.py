@@ -660,6 +660,20 @@ REGISTRY: dict[str, ModelSpec] = {
         service_id="swift-qwen4-35b-gsq-iq3xxs-xhigh",
         sampler=QWEN4_THINKING,
     ),
+    # gpumod-t7rl: the prod code-mode preset (modes/code.yaml, presets/llm/...-code.yaml)
+    # as the hard-suite pilot's evaluated arm: the S-x weights and sampler on the prod
+    # endpoint (loopback :7145, --parallel 2 -kvu, 262144 ctx, MTP n1).
+    "swift-qwen4-35b-gsq-iq3xxs-xhigh-code": ModelSpec(
+        id="swift-qwen4-35b-gsq-iq3xxs-xhigh-code",
+        name="Swift Qwen4-35B-A3B GSQ-RCO IQ3_XXS xhigh (code mode, --parallel 2 -kvu, MTP n1)",
+        architecture="moe-35B-A3B+engram-ngram",
+        repo="ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF",
+        quant="IQ3_XXS + ngram Q8_0",
+        file="Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+        port=7145,
+        service_id="swift-qwen4-35b-gsq-iq3xxs-xhigh-code",
+        sampler=QWEN4_THINKING,
+    ),
     # Knowledge arm K for the Swift screen: ISTA xhigh on the Swift arms' block
     # (262144 + MTP n1), so S-x vs K is a weights-only comparison. Never adoptable.
     "qwen4-35b-gsq-iq3xxs-xhigh-mtp": ModelSpec(

@@ -1,27 +1,35 @@
 #!/usr/bin/env bash
 # gpumod-t7rl (E4): hard-suite pilot window on the eGPU host, ONE exclusive GPU window.
 #
-# Two arms, both bench presets on llama.cpp v1.1.1, both --parallel 1, neither a llama-swap
-# member, run in this order:
-#   pi        qwen38-27b-pi-q4xl-mtp-nb         :7128  ctx 163840  (calibration arm)
-#   inc       swift-qwen4-35b-gsq-iq3xxs-xhigh  :7141  ctx 262144  (incumbent)
+# Re-pre-registered after attempt 1 (PREREG.md). Two arms on llama.cpp v1.1.1, run in order:
+#   code  swift-qwen4-35b-gsq-iq3xxs-xhigh-code  :7145  ctx 262144  --parallel 2 -kvu
+#         (challenger = the evaluated arm: the prod code-mode preset, run as in prod)
+#   inc   swift-qwen4-35b-gsq-iq3xxs-xhigh       :7141  ctx 262144  --parallel 1
+#         (incumbent / reference: the Swift S-x bench twin)
 # Per arm: preflight -> `gpumod service start` -> /health -> engine_argv check -> warmup ->
-#   [pi only, if the suite C hash is still the placeholder: size suite C live against
-#    pi's /tokenize (`harness items --counter server`) and `harness pin` it]
+#   [code only, if the suite C hash is still the placeholder: size suite C live against
+#    the code arm's /tokenize (`harness items --counter server`) and `harness pin` it]
 #   -> `harness run --suite A` (20 min budget) -> `harness run --suite C` (35 min budget)
 #   -> host_events row -> `gpumod service stop`.
 # Isolation follows 20261212_swift_parallel2/run_window.sh: RefuseManualStart drop-ins on
-# llama-swap and both of its members, llama-swap stopped before `mode switch blank`, no
-# compute PID after blank, eGPU integrity gate, per-arm watchdog (foreign compute PID ->
-# CONTAMINATION; kernel Xid delta -> stop the arm unit, ABORT; do not retry, record it on
-# gpumod-fibk). Restore (trap): stop the arm, remove the drop-ins, `gpumod mode switch code`,
-# restart llama-swap if it was active, then log member :7145 and LAN :7140 /health.
+# llama-swap and its pi member (NOT on the code unit: it is an arm, and the drop-in would make
+# `gpumod service start` refuse it; llama-swap is what would otherwise start it), llama-swap
+# stopped before `mode switch blank`, no compute PID after blank, eGPU integrity gate, per-arm
+# watchdog (foreign compute PID -> CONTAMINATION; kernel Xid delta -> stop the arm unit,
+# ABORT; do not retry, record it on gpumod-fibk). Restore (trap, always): stop the arm, remove
+# the drop-ins, `gpumod mode switch code` (starts the code unit), restart llama-swap if it was
+# active, then log member :7145 and LAN :7140 /health.
 #
 # USAGE (repo root, inside `tmux new -s bench`; monitor from a SEPARATE `tmux new -s monitor`):
 #   DRY_RUN=1 bash docs/benchmarks/20261212_hard_suite_pilot/run_window.sh
 #   ACK_CLIENTS_OFF=1 bash docs/benchmarks/20261212_hard_suite_pilot/run_window.sh \
 #       2>&1 | tee -a docs/benchmarks/20261212_hard_suite_pilot/run.log
-#   ARMS="inc" ...  run a subset (default "pi inc"; the pi arm must run first: it pins C).
+#   ARMS="inc" ...  run a subset (default "code inc"; the code arm must run first: it pins C).
+# ABORT (both restore the host): `tmux send-keys -t bench C-c` (SIGINT to the pipeline; tee
+#   dies too), or `kill -TERM <script pid>` (the script's own PID; `pgrep -f run_window.sh`).
+#   The signal trap ignores further INT/TERM/HUP/PIPE, sends its own output to
+#   isolation.restore.log (stdout may be a dead tee), kills the running harness step, and the
+#   restore always completes. Never `kill -9` it: that skips the restore.
 # DRY_RUN=1 touches no systemd unit, no GPU and no model port, and writes nothing under
 # PILOT_DIR: every mutating command goes through run()/quiet() and is only printed.
 # Tests: PILOT_DIR, UNIT_DIR, EGPU_INTEGRITY, EGPU_MARKER, MIN_MEMAVAIL_MIB override host values.
@@ -32,7 +40,7 @@ export PYTHONUNBUFFERED=1
 
 DRY_RUN="${DRY_RUN:-0}"; PAUSE="${PAUSE:-1}"; WATCH_INTERVAL="${WATCH_INTERVAL:-15}"
 HEALTH_TRIES="${HEALTH_TRIES:-120}"; QUIESCE_S="${QUIESCE_S:-60}"; MIN_MEMAVAIL_MIB="${MIN_MEMAVAIL_MIB:-2048}"
-ARMS="${ARMS:-pi inc}"
+ARMS="${ARMS:-code inc}"
 PILOT_DIR="${PILOT_DIR:-docs/benchmarks/20261212_hard_suite_pilot}"
 UNIT_DIR="${UNIT_DIR:-$HOME/.config/systemd/user}"
 HP="$PILOT_DIR/hard_protocol.yaml"; PARENT="$PILOT_DIR/protocol.yaml"
@@ -43,10 +51,11 @@ SP="$(mktemp -d)"
 if [ "$DRY_RUN" = "1" ]; then OUT="$SP/out"; ISO="$SP/isolation.log"  # dry run writes nothing under PILOT_DIR
 else OUT="$PILOT_DIR"; ISO="$PILOT_DIR/isolation.log"; fi
 mkdir -p "$OUT"; HE="$OUT/host_events.jsonl"
+RESTORE_OUT="${ISO%.log}.restore.log"  # the trap's stdout/stderr once a signal arrived
 PROD=swift-qwen4-35b-gsq-iq3xxs-xhigh-code; PORT=7145; MODE=code  # restored member, loopback :7145
 PI_PROD=qwen38-27b-pi-q4xl-mtp
 LLAMA_SWAP=gpumod-llama-swap; LAN_PORT=7140
-BLOCKED_UNITS=("$LLAMA_SWAP" "$PROD" "$PI_PROD")  # llama-swap first: it would restart members
+BLOCKED_UNITS=("$LLAMA_SWAP" "$PI_PROD")  # llama-swap first: it would start members; $PROD is an arm
 LLAMA_SWAP_WAS_ACTIVE=0
 SIDECARS=(gguf-embedding-code-igpu bge-reranker-v2-m3)
 INTEGRITY="${EGPU_INTEGRITY:-/usr/local/sbin/egpu-link-integrity.sh}"
@@ -54,9 +63,12 @@ EGPU_MARKER="${EGPU_MARKER:-/run/egpu-link-unsafe}"
 dropin_dir() { echo "$XDG_RUNTIME_DIR/systemd/user/$1.service.d"; }
 H=(uv run python -m gpumod.benchmarks.hard.harness)
 
-arm_id()  { case "$1" in pi) echo qwen38-27b-pi-q4xl-mtp-nb ;; inc) echo swift-qwen4-35b-gsq-iq3xxs-xhigh ;; esac; }
-arm_port() { case "$1" in pi) echo 7128 ;; inc) echo 7141 ;; esac; }
-arm_ctx()  { case "$1" in pi) echo 163840 ;; inc) echo 262144 ;; esac; }
+arm_id()  { case "$1" in code) echo "$PROD" ;; inc) echo swift-qwen4-35b-gsq-iq3xxs-xhigh ;; esac; }
+arm_port() { case "$1" in code) echo 7145 ;; inc) echo 7141 ;; esac; }
+arm_ctx()  { case "$1" in code) echo 262144 ;; inc) echo 262144 ;; esac; }
+arm_expect() {  # engine_argv tokens beyond port/ctx/host: the arm's slot layout
+  case "$1" in code) echo "--expect=--parallel=2 --expect=-kvu" ;; inc) echo "--expect=--parallel=1" ;; esac
+}
 
 ts()  { date -Iseconds; }
 iso() { echo "$(ts) $*" >> "$ISO"; echo "[isolation] $*"; }
@@ -64,10 +76,25 @@ run() {  # a side-effecting command, or print it under DRY_RUN
   if [ "$DRY_RUN" = "1" ]; then printf 'DRY-RUN:'; printf ' %q' "$@"; echo; return 0; fi
   "$@"
 }
+CHILD=""
+bgwait() {  # run "$@" as a background child and `wait` for it: a trapped INT/TERM interrupts
+  "$@" & CHILD=$!  # `wait` at once, while a foreground child would defer the trap until it ends
+  wait "$CHILD"; local rc=$?
+  CHILD=""; return "$rc"
+}
+kill_child() {  # the trap: stop the step in flight (a background child ignores SIGINT)
+  [ -n "$CHILD" ] || return 0
+  pkill -TERM -P "$CHILD" 2>/dev/null; kill -TERM "$CHILD" 2>/dev/null
+  wait "$CHILD" 2>/dev/null; CHILD=""
+}
+long() {  # like run(), for the long steps (sizing, scored runs): interruptible
+  if [ "$DRY_RUN" = "1" ]; then run "$@"; return 0; fi
+  bgwait "$@"
+}
 quiet() {  # $1=log name: like run(), output to $SP/<name>.log (gpumod output can quote $HOME paths)
   local log="$SP/$1.log"; shift
   if [ "$DRY_RUN" = "1" ]; then run "$@"; return 0; fi
-  "$@" >> "$log" 2>&1 || { local rc=$?; echo "!! FAIL rc=$rc: $*"; return "$rc"; }
+  bgwait "$@" >> "$log" 2>&1 || { local rc=$?; echo "!! FAIL rc=$rc: $*"; return "$rc"; }
 }
 die() { iso "ABORT $*"; echo "!! ABORT: $*" >&2; exit 1; }
 pause() { [ "$PAUSE" = "1" ] && [ "$DRY_RUN" != "1" ] && read -r -p ">>> OPERATOR: $* then press Enter " _; }
@@ -158,7 +185,11 @@ stop_arm() {  # $1=service id
   iso "ARM_STOP $1"
 }
 cleanup() {
+  # First: no second signal and no dead stdout (SIGPIPE from a killed tee) may cut the restore
+  # short. With PIPE ignored a write to a dead pipe is only an EPIPE error, never fatal.
+  trap '' INT TERM HUP PIPE
   [ "$CLEANED" = "1" ] && return 0; CLEANED=1
+  kill_child
   stop_watchdog
   if [ "$MUTATED" = "1" ]; then
     stop_arm "$CUR"; CUR=""; unblock_units
@@ -178,9 +209,15 @@ cleanup() {
   iso "RUN_END contamination_lines=$(grep -c CONTAMINATION "$ISO") xid_now=$(xid_count) base=$XIDBASE"
   rm -rf "$SP"
 }
+on_signal() {  # $1=signal name. Ignore further signals, move our output off the (maybe dead)
+  trap '' INT TERM HUP PIPE  # stdout, log the signal, then exit into cleanup (the EXIT trap)
+  exec >> "$RESTORE_OUT" 2>&1
+  iso "SIGNAL $1 (restore output -> $(basename "$RESTORE_OUT"))"
+  exit 1
+}
 trap cleanup EXIT
 # shellcheck disable=SC2064  # $sig is meant to expand now, once per signal
-for sig in INT TERM HUP; do trap "iso 'SIGNAL $sig'; exit 1" "$sig"; done
+for sig in INT TERM HUP PIPE; do trap "on_signal $sig" "$sig"; done
 
 # ------------------------------------------------------------------- pre-window (read-only)
 XIDBASE="$(xid_count)"; XIDBASE="${XIDBASE:-0}"
@@ -189,13 +226,14 @@ if [ "${ACK_CLIENTS_OFF:-0}" != "1" ] && [ "$DRY_RUN" != "1" ]; then
   die "set ACK_CLIENTS_OFF=1 after the LAN apps and daily GPU agents are stopped"
 fi
 for a in $ARMS; do
-  id="$(arm_id "$a")"; [ -n "$id" ] || die "unknown arm key $a (use pi, inc)"
+  id="$(arm_id "$a")"; [ -n "$id" ] || die "unknown arm key $a (use code, inc)"
   [ -r "$UNIT_DIR/$id.service" ] || die "unit file missing for $id: run gpumod template install first"
 done
 "${H[@]}" verify --hard-protocol "$HP" --parent "$PARENT" --suite A --items "$ITEMS_A" --regenerate \
   > "$SP/verify.log" 2>&1 || die "pre-registration verify failed: $(tail -1 "$SP/verify.log")"
 iso "PREREG verify ok (suite A regenerates; parent hash matches; C pinned=$(c_pinned && echo yes || echo no))"
-case " $ARMS " in *" pi "*) ;; *) c_pinned || die "suite C is still the placeholder: the pi arm must run first (it sizes and pins C)" ;; esac
+case " $ARMS " in *" code "*) ;; *) c_pinned || die "suite C is still the placeholder: the code arm must run first (it sizes and pins C)" ;; esac
+case "$ARMS" in code*|"") ;; *) case " $ARMS " in *" code "*) die "the code arm must run first (it sizes and pins C): ARMS=\"code inc\"" ;; esac ;; esac
 
 # ------------------------------------------------------------------- isolation (mutating)
 MUTATED=1
@@ -234,12 +272,12 @@ warmup() {  # $1=unit $2=port: one untimed request, excluded from every result
     -d "$body" > /dev/null 2>&1; local rc=$?
   iso "WARMUP $1 rc=$rc took=$(( $(date +%s) - t0 ))s"
 }
-size_and_pin_c() {  # pi arm only: live sizing against pi's /tokenize, then the one-time pin
+size_and_pin_c() {  # code arm only: live sizing against its /tokenize, then the one-time pin
   local port="$1"
   if c_pinned; then iso "PIN suite C already pinned: skip sizing"; return 0; fi
   if [ -f "$ITEMS_C" ]; then iso "PIN reusing the existing $(basename "$ITEMS_C")"
   else
-    run "${H[@]}" items --suite C --tiers "$C_TIERS" --per-tier "$C_PER_TIER" --first-seed "$C_FIRST_SEED" \
+    long "${H[@]}" items --suite C --tiers "$C_TIERS" --per-tier "$C_PER_TIER" --first-seed "$C_FIRST_SEED" \
       --counter server --base-url "http://127.0.0.1:$port" --out "$ITEMS_C" || die "suite C sizing failed"
   fi
   run "${H[@]}" pin --hard-protocol "$HP" --suite C --items "$ITEMS_C" || die "suite C pin failed"
@@ -250,7 +288,7 @@ harness_run() {  # $1=arm id $2=suite $3=port [$4=ctx]; rc of the harness
   if [ "$suite" = "A" ]; then items="$ITEMS_A"; wall="$A_WALL_MIN"
   else items="$ITEMS_C"; wall="$C_WALL_MIN"; extra=(--ctx-size "$ctx"); fi
   iso "SUITE_BEGIN $id $suite"
-  run "${H[@]}" run --hard-protocol "$HP" --parent "$PARENT" --arm "$id" --suite "$suite" \
+  long "${H[@]}" run --hard-protocol "$HP" --parent "$PARENT" --arm "$id" --suite "$suite" \
     --items "$items" --bench-dir "$PILOT_DIR" --base-url "http://127.0.0.1:$port" \
     "${extra[@]}" --max-wall-min "$wall" --resume
   local rc=$?
@@ -273,12 +311,13 @@ for a in $ARMS; do
   t0=$(date +%s)
   wait_health "$id" "$port"
   iso "LOADED $id in $(( $(date +%s) - t0 )) s"
+  # shellcheck disable=SC2046  # arm_expect is a fixed list of space-free tokens
   run uv run python -m gpumod.benchmarks.engine_argv --engine llamacpp --unit "$id" \
-    --expect=--parallel=1 --expect=--port="$port" --expect=--ctx-size="$ctx" --expect=--host=127.0.0.1 \
+    $(arm_expect "$a") --expect=--port="$port" --expect=--ctx-size="$ctx" --expect=--host=127.0.0.1 \
     --jsonl "$OUT/launch_checks.jsonl" || die "arm $id argv check failed"
   warmup "$id" "$port"
   xid_gate "$id"
-  if [ "$a" = "pi" ]; then size_and_pin_c "$port"; xid_gate "$id"; fi
+  if [ "$a" = "code" ]; then size_and_pin_c "$port"; xid_gate "$id"; fi
   [ "$DRY_RUN" = "1" ] || c_pinned || die "suite C not pinned before the scored runs"
   harness_run "$id" A "$port"; rc=$?; xid_gate "$id"; [ "$rc" = "0" ] || die "harness run A failed for $id rc=$rc"
   harness_run "$id" C "$port" "$ctx"; rc=$?; xid_gate "$id"; [ "$rc" = "0" ] || die "harness run C failed for $id rc=$rc"
@@ -296,5 +335,5 @@ for a in $ARMS; do
   [ "$DRY_RUN" = "1" ] || sleep "$QUIESCE_S"  # >= 60 s between a stop and the next start
 done
 echo "### DONE $(ts)"
-echo "next: ${H[*]} verify --hard-protocol $HP --parent $PARENT --results $PILOT_DIR/hard --min-paired 18 --incumbent $(arm_id inc) --challenger $(arm_id pi)"
-echo "next: ${H[*]} summarize --hard $PILOT_DIR/hard --incumbent $(arm_id inc) --challenger $(arm_id pi) --out $PILOT_DIR"
+echo "next: ${H[*]} verify --hard-protocol $HP --parent $PARENT --results $PILOT_DIR/hard --min-paired 18 --incumbent $(arm_id inc) --challenger $(arm_id code)"
+echo "next: ${H[*]} summarize --hard $PILOT_DIR/hard --incumbent $(arm_id inc) --challenger $(arm_id code) --out $PILOT_DIR"

@@ -104,6 +104,8 @@ EXPECTED_IDS = {
     "swift-qwen4-35b-gsq-iq3xxs",
     "swift-qwen4-35b-gsq-iq3xxs-xhigh",
     "qwen4-35b-gsq-iq3xxs-xhigh-mtp",
+    # gpumod-t7rl hard-suite pilot: the prod code-mode preset as an evaluated arm
+    "swift-qwen4-35b-gsq-iq3xxs-xhigh-code",
 }
 
 
@@ -339,6 +341,24 @@ class TestSwiftGsqEntries:
             assert spec.service_id == spec.id
             assert spec.quant == "IQ3_XXS + ngram Q8_0"
             assert spec.architecture == "moe-35B-A3B+engram-ngram"
+
+
+class TestSwiftCodeModeEntry:
+    """gpumod-t7rl: the prod code-mode preset (modes/code.yaml) as a hard-suite pilot arm."""
+
+    CODE = "swift-qwen4-35b-gsq-iq3xxs-xhigh-code"
+
+    def test_code_entry_is_the_prod_preset_endpoint(self) -> None:
+        spec = REGISTRY[self.CODE]
+        preset = yaml.safe_load((_REPO_ROOT / "presets" / "llm" / f"{self.CODE}.yaml").read_text())
+        assert spec.service_id == preset["id"] == self.CODE
+        assert spec.port == preset["port"] == 7145
+
+    def test_code_entry_mirrors_the_measured_bench_arm(self) -> None:
+        code, bench = REGISTRY[self.CODE], REGISTRY["swift-qwen4-35b-gsq-iq3xxs-xhigh"]
+        assert code.sampler is QWEN4_THINKING
+        for field in ("repo", "quant", "file", "architecture", "max_tokens"):
+            assert getattr(code, field) == getattr(bench, field), field
 
 
 class TestQwen4RetuneEntries:
