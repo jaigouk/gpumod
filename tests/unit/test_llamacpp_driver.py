@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from gpumod.models import DriverType, Service, ServiceState, SleepMode, VRAMUsage
-from gpumod.services.drivers.llamacpp import LlamaCppDriver
+from gpumod.services.drivers.llamacpp import LLAMACPP_STOP_WAIT_S, LlamaCppDriver
 from gpumod.services.slot_progress import ProbeOutcome, SlotProbeResult
 from gpumod.services.vram import InsufficientVRAMError
 
@@ -177,7 +177,37 @@ class TestLlamaCppStop:
         with patch("gpumod.services.drivers.llamacpp.systemd") as mock_systemd:
             mock_systemd.stop = AsyncMock()
             await driver.stop(svc)
-            mock_systemd.stop.assert_awaited_once_with("qwen3-coder.service")
+            mock_systemd.stop.assert_awaited_once_with(
+                "qwen3-coder.service", timeout_s=LLAMACPP_STOP_WAIT_S
+            )
+
+    async def test_stop_wait_exceeds_systemd_bound(self) -> None:
+        """gpumod-t90k item 4: gpumod waits out systemd's own worst-case stop.
+
+        ``TimeoutStopSec`` (SIGTERM, then SIGKILL) plus the final-kill wait is
+        at most ``2 * TimeoutStopSec``; the stop wait must exceed it so systemd
+        reports its own result instead of a gpumod ``TimeoutError``.
+        """
+        import re
+
+        from gpumod.templates.engine import TemplateEngine
+
+        rendered = TemplateEngine().render_service_unit(
+            Service(id="llama-code", name="llama", driver=DriverType.LLAMACPP, vram_mb=1),
+            {"user": "gpumod", "cuda_devices": "0"},
+            unit_vars={"model_path": "/models/code.gguf"},
+        )
+        match = re.search(r"^TimeoutStopSec=(\d+)$", rendered, re.MULTILINE)
+        assert match is not None
+        assert 2 * int(match.group(1)) < LLAMACPP_STOP_WAIT_S
+
+        driver = LlamaCppDriver()
+        with patch("gpumod.services.drivers.llamacpp.systemd") as mock_systemd:
+            mock_systemd.stop = AsyncMock()
+            await driver.stop(make_llamacpp_service())
+        mock_systemd.stop.assert_awaited_once_with(
+            "qwen3-coder.service", timeout_s=LLAMACPP_STOP_WAIT_S
+        )
 
 
 # ---------------------------------------------------------------------------

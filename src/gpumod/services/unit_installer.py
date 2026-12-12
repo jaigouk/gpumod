@@ -86,6 +86,9 @@ def atomic_write_text(path: Path, text: str) -> None:
       directory (e.g. a 245-char unit stem + ``.service``) can be written.
     - On any failure the temp file is removed and an existing *path* is left
       untouched.
+    - Durability (gpumod-t90k): the temp file is fsynced before the replace
+      and the directory after it, so a host crash cannot leave a zero-length
+      file in place of the old one.
     """
     mode = _target_mode(path)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".gpumod-", suffix=".tmp")
@@ -98,11 +101,27 @@ def atomic_write_text(path: Path, text: str) -> None:
         with fh:
             os.fchmod(fh.fileno(), mode)
             fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp_name, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
         raise
+    _fsync_dir(path.parent)
+
+
+def _fsync_dir(directory: Path) -> None:
+    """Make a rename in *directory* durable; filesystems that refuse are ignored."""
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return
+    try:
+        with contextlib.suppress(OSError):
+            os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
 
 
 async def _build_settings(db: Database) -> dict[str, str]:

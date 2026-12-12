@@ -426,8 +426,8 @@ restart kills every in-flight request on the service (both slots with
 `--parallel 2`). One stuck slot beside a progressing slot is not detected (the
 watchdog catches a frozen server, not a stuck request).
 
-Exit codes: `0` tick done, `1` a config error or a failed restart, `2` unknown
-`--service-id` or a bad option.
+Exit codes: `0` tick done, `1` a config error, a failed restart, or a service's tick raised (recorded as verdict
+`error`; the other services still run), `2` unknown `--service-id` or a bad option.
 
 ### watchdog install
 

@@ -82,7 +82,12 @@ class SlotWatchTarget(Protocol):
 
 
 class UnitControl(Protocol):
-    """The two systemd operations the watchdog performs."""
+    """The two systemd operations the watchdog performs.
+
+    ``is_active`` may raise :class:`TimeoutError` when the unit manager does
+    not answer in time; :meth:`SlotWatchdog.tick` records that service as an
+    ``error`` and continues with the next one.
+    """
 
     async def is_active(self, unit: str) -> bool: ...
 
@@ -92,11 +97,13 @@ class UnitControl(Protocol):
 class SystemdUnitControl:
     """:class:`UnitControl` over :mod:`gpumod.services.systemd` (``--user`` units)."""
 
-    def __init__(self, restart_timeout_s: float = 90.0) -> None:
+    def __init__(self, restart_timeout_s: float = 90.0, is_active_timeout_s: float = 10.0) -> None:
         self._restart_timeout_s = restart_timeout_s
+        self._is_active_timeout_s = is_active_timeout_s
 
     async def is_active(self, unit: str) -> bool:
-        return await systemd.is_active(unit)
+        """``systemctl --user is-active``, bounded; raises TimeoutError on expiry."""
+        return await asyncio.wait_for(systemd.is_active(unit), timeout=self._is_active_timeout_s)
 
     async def try_restart(self, unit: str) -> None:
         await systemd.try_restart(unit, timeout_s=self._restart_timeout_s)
@@ -226,7 +233,7 @@ class WatchOverrides(BaseModel):
     stall_seconds: float | None = None
 
 
-Verdict = Literal["healthy", "idle", "skipped", "wedged", "config_error"]
+Verdict = Literal["healthy", "idle", "skipped", "wedged", "config_error", "error"]
 
 
 class TickResult(BaseModel):
@@ -245,8 +252,10 @@ def _utc_now() -> datetime:
 
 
 def tick_exit_code(results: Sequence[TickResult]) -> int:
-    """1 if any service had a config error or a failed restart, else 0."""
-    failed = any(r.verdict == "config_error" or r.action_result == "failed" for r in results)
+    """1 if any service had a config error, raised, or failed a restart, else 0."""
+    failed = any(
+        r.verdict in ("config_error", "error") or r.action_result == "failed" for r in results
+    )
     return 1 if failed else 0
 
 
@@ -302,7 +311,16 @@ class SlotWatchdog:
         for service, target in services:
             if ov.service_ids and service.id not in ov.service_ids:
                 continue
-            result = await self._tick_service(service, target, ov)
+            try:
+                result = await self._tick_service(service, target, ov)
+            except Exception as exc:  # one service must not abort the tick
+                logger.exception("slot watchdog: %s: tick raised", service.id)
+                result = TickResult(
+                    service_id=service.id,
+                    outcome=None,
+                    verdict="error",
+                    detail=f"{type(exc).__name__}: {exc}",
+                )
             if result is not None:
                 results.append(result)
         return results

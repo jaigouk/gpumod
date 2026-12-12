@@ -31,6 +31,11 @@ logger = logging.getLogger(__name__)
 # Safety margin for VRAM checks (in MB)
 _VRAM_SAFETY_MARGIN_MB = 512
 
+#: How long ``stop`` waits for ``systemctl stop`` (gpumod-t90k). Above the
+#: template's worst case, ``TimeoutStopSec=20`` then a final-kill wait of the
+#: same length (2 x 20 + 5), so systemd reports its own result first.
+LLAMACPP_STOP_WAIT_S = 45.0
+
 
 def _is_loaded(model: dict[str, Any]) -> bool:
     """Return True if a GET /models entry represents a loaded model.
@@ -81,7 +86,7 @@ class LlamaCppDriver(ServiceDriver):
         """Stop the llama-server via systemd."""
         self._validate_unit_name(service)
         assert service.unit_name is not None  # for type narrowing
-        await systemd.stop(service.unit_name)
+        await systemd.stop(service.unit_name, timeout_s=LLAMACPP_STOP_WAIT_S)
 
     async def health_check(self, service: Service) -> bool:
         """Check if the llama-server is healthy via GET /health."""
