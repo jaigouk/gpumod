@@ -71,7 +71,8 @@ def test_parse_unit_reads_prod_execstart_and_env(unit_text: str) -> None:
     assert argv[0].endswith("llama-server")
     assert _opt(argv, "--port") == "7140"
     assert _opt(argv, "--alias") == _CODE_ID
-    assert _opt(argv, "--parallel") == "1"
+    assert _opt(argv, "--parallel") == "2"
+    assert "-kvu" in argv
     assert env["GGML_CUDA_NO_PINNED"] == "1"
 
 
@@ -94,17 +95,35 @@ def test_every_arm_keeps_no_pinned_env(unit_text: str, arm: str) -> None:
     assert env["GGML_CUDA_NO_PINNED"] == "1"
 
 
-def test_arm0_is_prod_except_host(unit_text: str) -> None:
+def _one_slot(argv: list[str]) -> list[str]:
+    """Prod argv as the r1av 1-slot reference: no -kvu, --parallel 1."""
+    out = [t for t in argv if t != "-kvu"]
+    out[out.index("--parallel") + 1] = "1"
+    return out
+
+
+def test_arm0_forces_one_slot_without_kvu(unit_text: str) -> None:
+    # gpumod-7ggy.2: prod is now --parallel 2 -kvu; arm 0 must stay the 1-slot reference.
     _, prod = arms.parse_unit(unit_text)
     _, argv = arms.arm_command(unit_text, "0")
-    assert _strip(argv, "--host") == _strip(prod, "--host")
+    assert _opt(argv, "--parallel") == "1"
+    assert "-kvu" not in argv
+    assert _strip(argv, "--host") == _strip(_one_slot(prod), "--host")
+
+
+@pytest.mark.parametrize("arm", ["0", "a", "b", "c"])
+def test_arms_carry_kvu_at_most_once(unit_text: str, arm: str) -> None:
+    _, argv = arms.arm_command(unit_text, arm)
+    assert argv.count("-kvu") <= 1
+    assert argv.count("--kv-unified-per-slot") <= 1
 
 
 def test_arm_a_changes_only_parallel(unit_text: str) -> None:
     _, prod = arms.parse_unit(unit_text)
     _, argv = arms.arm_command(unit_text, "a")
     assert _opt(argv, "--parallel") == "2"
-    assert _strip(argv, "--host", "--parallel") == _strip(prod, "--host", "--parallel")
+    assert "-kvu" not in argv
+    assert _strip(argv, "--host", "--parallel") == _strip(_one_slot(prod), "--host", "--parallel")
 
 
 def test_arm_b_adds_kv_unified(unit_text: str) -> None:

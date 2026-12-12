@@ -27,8 +27,10 @@ from pathlib import Path
 WINDOW_HOST = "127.0.0.1"
 
 # arm -> (flag, value) replacements, then tokens appended. "0" is the 1-slot reference.
+# Since gpumod-7ggy.2 the prod unit itself carries --parallel 2 -kvu, so arm_command first
+# strips the unified-KV flags from the base and arm 0 sets --parallel 1 explicitly.
 ARMS: dict[str, tuple[dict[str, str], list[str]]] = {
-    "0": ({}, []),
+    "0": ({"--parallel": "1"}, []),
     "a": ({"--parallel": "2"}, []),
     "b": ({"--parallel": "2"}, ["-kvu"]),
     "c": ({"--parallel": "2"}, ["-kvu", "--kv-unified-per-slot", "196608"]),
@@ -66,11 +68,25 @@ def _set(argv: list[str], flag: str, value: str) -> list[str]:
     return out
 
 
+def _strip_kv_unified(argv: list[str]) -> list[str]:
+    """Drop ``-kvu`` and ``--kv-unified-per-slot <n>`` so each arm adds its own."""
+    out: list[str] = []
+    skip = False
+    for tok in argv:
+        if skip:
+            skip = False
+        elif tok == "--kv-unified-per-slot":
+            skip = True
+        elif tok != "-kvu":
+            out.append(tok)
+    return out
+
+
 def arm_command(unit_text: str, arm: str) -> tuple[dict[str, str], list[str]]:
     """(env, argv) for ``arm``: prod argv, host pinned to loopback, the arm's flag diff."""
     replace, append = ARMS[arm]
     env, argv = parse_unit(unit_text)
-    argv = _set(argv, "--host", WINDOW_HOST)
+    argv = _set(_strip_kv_unified(argv), "--host", WINDOW_HOST)
     for flag, value in replace.items():
         argv = _set(argv, flag, value)
     return env, [*argv, *append]

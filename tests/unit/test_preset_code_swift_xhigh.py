@@ -8,7 +8,9 @@ all interfaces like pi for LAN clients.
 :7121 stays the pi preset's port (pinned unique by the pi bench tests), so the pi
 preset remains a one-line rollback; clients (pi agent provider, the shell pi() helper)
 move to :7140.
-Every measured value (vram_mb, ctx, K/V, MTP n1, --ple, sampler) stays the bench arm's.
+Every measured value (ctx, K/V, MTP n1, --ple, sampler) stays the bench arm's.
+gpumod-7ggy.2 (2026-12-12, after the gpumod-r1av report): two slots on one unified KV
+pool (``--parallel 2 -kvu``) and vram_mb raised to cover the measured -kvu peak.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ _BENCH_ID = "swift-qwen4-35b-gsq-iq3xxs-xhigh"
 _PI_ID = "qwen38-27b-pi-q4xl-mtp"
 _CODE_CTX = 262144
 _CODE_PORT = 7140
+_R1AV_KVU_PEAK_MIB = 20942
 
 
 def _raw(preset_id: str) -> dict[str, Any]:
@@ -48,6 +51,13 @@ def _flag(tokens: list[str], flag: str) -> str | None:
 def _without_alias(tokens: list[str]) -> list[str]:
     i = tokens.index("--alias")
     return tokens[:i] + tokens[i + 2 :]
+
+
+def _as_one_slot(tokens: list[str]) -> list[str]:
+    """The prod tokens with the gpumod-7ggy.2 slot change undone (1 slot, no -kvu)."""
+    out = [t for t in tokens if t != "-kvu"]
+    out[out.index("--parallel") + 1] = "1"
+    return out
 
 
 class TestCodeSwiftXhighPreset:
@@ -79,15 +89,28 @@ class TestCodeSwiftXhighPreset:
     def test_alias_matches_id(self) -> None:
         assert _flag(_tokens(_CODE_ID), "--alias") == _CODE_ID
 
-    def test_differs_from_measured_bench_arm_only_in_identity_and_endpoint(self) -> None:
+    def test_serves_two_slots_on_unified_kv_pool(self) -> None:
+        # gpumod-7ggy.2: r1av arm b. Two slots share one 262144-token KV pool.
+        tokens = _tokens(_CODE_ID)
+        assert _flag(tokens, "--parallel") == "2"
+        assert tokens.count("-kvu") == 1
+        assert "--kv-unified-per-slot" not in tokens
+
+    def test_differs_from_bench_arm_only_in_identity_endpoint_slots_and_vram(self) -> None:
         mine, bench = _raw(_CODE_ID), _raw(_BENCH_ID)
         differ = {k for k in mine.keys() | bench.keys() if mine.get(k) != bench.get(k)}
-        assert differ <= {"id", "name", "port", "unit_vars"}
-        assert _without_alias(_tokens(_CODE_ID)) == _without_alias(_tokens(_BENCH_ID))
+        assert differ <= {"id", "name", "port", "vram_mb", "unit_vars"}
+        assert _as_one_slot(_without_alias(_tokens(_CODE_ID))) == _without_alias(
+            _tokens(_BENCH_ID)
+        )
         skip = {"extra_args", "host"}
         assert {k: v for k, v in mine["unit_vars"].items() if k not in skip} == {
             k: v for k, v in bench["unit_vars"].items() if k not in skip
         }
+
+    def test_vram_mb_covers_r1av_kvu_peak(self) -> None:
+        # r1av arm b (-kvu) peaked at 20942 MiB; 20750 would under-budget the mode.
+        assert _raw(_CODE_ID)["vram_mb"] >= _R1AV_KVU_PEAK_MIB
 
     def test_rendered_unit_port_ctx_mtp_and_no_pinned(self) -> None:
         loader = PresetLoader()
