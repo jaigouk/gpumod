@@ -1,7 +1,10 @@
 # Gate conventions (unlazy integration)
 
 The `unlazy` skill lives in the shared skills tree (`~/.agents/skills/unlazy`), so
-every harness on this machine can load it. Where the harness supports a
+every harness on this machine can load it. **The tree's root differs per host:** on the
+eGPU host it is `~/.pi/agent/skills/unlazy` and `~/.agents` does not exist. Substitute the
+local root in every `~/.agents/skills/unlazy/...` path below (find it with
+`ls -d ~/.agents/skills/unlazy ~/.pi/agent/skills/unlazy 2>/dev/null`). Where the harness supports a
 stop/end-of-turn hook, the bundled `stop-hook.mjs` is registered there and is not
 advisory: while a gate file in the session's working directory holds an unchecked box
 or pending evidence, the top-level agent **cannot end its turn**. On Claude Code that
