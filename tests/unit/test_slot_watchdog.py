@@ -657,3 +657,57 @@ async def test_xid_window_not_older_than_current_observation_run(
     (rec,) = _records(state_dir)
     assert rec["xid"]["since"] >= (T0 + timedelta(hours=6)).isoformat().replace("+00:00", "Z")
     assert rec["snapshot"]["taken_at"] is None
+
+
+# --- gpumod-t90k: bounded is_active and per-service exception guard ------------
+
+
+async def test_is_active_timeout_raises() -> None:
+    import asyncio
+    from unittest.mock import patch
+
+    from gpumod.services.slot_watchdog import SystemdUnitControl
+
+    async def hang(unit: str) -> bool:
+        await asyncio.sleep(1)
+        return True
+
+    with patch("gpumod.services.systemd.is_active", new=hang):
+        control = SystemdUnitControl(is_active_timeout_s=0.01)
+        with pytest.raises(TimeoutError):
+            await control.is_active("svc.service")
+
+
+class RaisingTarget(FakeTarget):
+    async def probe_slots(self, service: Service, *, model: str | None = None) -> SlotProbeResult:
+        msg = "decoder exploded"
+        raise RuntimeError(msg)
+
+
+async def _one_raising_tick(state_dir: Path, kernel_log: FileKernelLog) -> list[TickResult]:
+    watched = {"slot_watchdog": "alert"}
+    wd = _watchdog(state_dir, FakeUnits(), kernel_log, Clock())
+    return await wd.tick(
+        [
+            (_service("a", unit_vars=watched), RaisingTarget(_ok())),
+            (_service("b", unit_vars=watched), FakeTarget(_ok())),
+        ]
+    )
+
+
+async def test_one_service_raising_does_not_abort_tick(
+    state_dir: Path, kernel_log: FileKernelLog
+) -> None:
+    results = await _one_raising_tick(state_dir, kernel_log)
+
+    assert [r.service_id for r in results] == ["a", "b"]
+    assert results[0].verdict == "error"
+    assert results[0].outcome is None
+    assert results[0].detail == "RuntimeError: decoder exploded"
+    assert results[1].verdict in ("healthy", "idle")
+
+
+async def test_one_service_raising_exit_code_1(state_dir: Path, kernel_log: FileKernelLog) -> None:
+    results = await _one_raising_tick(state_dir, kernel_log)
+
+    assert tick_exit_code(results) == 1

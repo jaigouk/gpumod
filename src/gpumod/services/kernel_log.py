@@ -59,16 +59,36 @@ class JournalctlKernelLog:
 
     ``-k`` alone implies ``--boot=0``, which silently drops every earlier boot;
     ``-b all`` makes ``--since`` the only bound, so a window spanning reboots is
-    scanned whole (gpumod-t90k).
+    scanned whole (gpumod-t90k). The read is bounded by ``timeout_s``: on expiry
+    ``subprocess.run`` kills journalctl and a :class:`KernelLogError` is raised.
     """
 
+    def __init__(self, timeout_s: float = 30.0) -> None:
+        self._timeout_s = timeout_s
+
     def since(self, iso_ts: str) -> str:
-        result = subprocess.run(  # noqa: S603 - fixed argv, controlled input
-            ["journalctl", "-k", "-b", "all", "--since", iso_ts, "-o", "short-iso", "--no-pager"],  # noqa: S607 - resolved via PATH
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        argv = [
+            "journalctl",
+            "-k",
+            "-b",
+            "all",
+            "--since",
+            iso_ts,
+            "-o",
+            "short-iso",
+            "--no-pager",
+        ]
+        try:
+            result = subprocess.run(  # noqa: S603 - fixed argv, controlled input
+                argv,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=self._timeout_s,
+            )
+        except subprocess.TimeoutExpired as exc:
+            msg = f"journalctl timed out after {self._timeout_s:g} s"
+            raise KernelLogError(msg) from exc
         if result.returncode != 0:
             raise KernelLogError(
                 f"journalctl failed (rc={result.returncode}): {result.stderr.strip()}"

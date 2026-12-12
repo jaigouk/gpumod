@@ -358,6 +358,62 @@ class TestHs6924InstallerHardening:
         assert target.read_text() == "old"
         assert [p.name for p in tmp_path.iterdir()] == ["x.service"]  # no temp left
 
+    def test_atomic_write_text_fsyncs_before_replace(self, tmp_path: Path) -> None:
+        """gpumod-t90k item 3: the temp file's data is durable before the swap."""
+        from gpumod.services.unit_installer import atomic_write_text
+
+        calls: list[str] = []
+        real_replace = os.replace
+
+        def rec_fsync(fd: int) -> None:
+            calls.append("fsync")
+
+        def rec_replace(src: str, dst: Path) -> None:
+            calls.append("replace")
+            real_replace(src, dst)
+
+        target = tmp_path / "x.service"
+        with (
+            patch("gpumod.services.unit_installer.os.fsync", side_effect=rec_fsync),
+            patch("gpumod.services.unit_installer.os.replace", side_effect=rec_replace),
+        ):
+            atomic_write_text(target, "new")
+        assert "replace" in calls
+        assert calls.index("fsync") < calls.index("replace")
+        assert target.read_text() == "new"
+
+    def test_atomic_write_text_fsyncs_directory(self, tmp_path: Path) -> None:
+        """After the replace the parent directory entry is fsynced too."""
+        from gpumod.services.unit_installer import atomic_write_text
+
+        synced: list[str] = []
+        real_fsync = os.fsync
+
+        def rec_fsync(fd: int) -> None:
+            synced.append("dir" if os.path.isdir(f"/proc/self/fd/{fd}") else "file")
+            real_fsync(fd)
+
+        target = tmp_path / "x.service"
+        with patch("gpumod.services.unit_installer.os.fsync", side_effect=rec_fsync):
+            atomic_write_text(target, "new")
+        assert synced == ["file", "dir"]
+
+    def test_atomic_write_text_ignores_directory_fsync_oserror(self, tmp_path: Path) -> None:
+        """A filesystem that refuses a directory fsync does not fail the write."""
+        from gpumod.services.unit_installer import atomic_write_text
+
+        real_fsync = os.fsync
+
+        def picky_fsync(fd: int) -> None:
+            if os.path.isdir(f"/proc/self/fd/{fd}"):
+                raise OSError("EINVAL")
+            real_fsync(fd)
+
+        target = tmp_path / "x.service"
+        with patch("gpumod.services.unit_installer.os.fsync", side_effect=picky_fsync):
+            atomic_write_text(target, "new")
+        assert target.read_text() == "new"
+
     @pytest.mark.asyncio
     async def test_installer_writes_atomically(self, tmp_path: Path) -> None:
         installer, _, _ = _make_installer(tmp_path)

@@ -88,6 +88,28 @@ class TestJournalctl:
         k = argv.index("-k")
         assert argv[k + 1 : k + 3] == ["-b", "all"]
 
+    def test_journalctl_passes_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: list[dict[str, Any]] = []
+
+        def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            seen.append(kwargs)
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        monkeypatch.setattr("gpumod.services.kernel_log.subprocess.run", fake_run)
+        JournalctlKernelLog().since("2026-12-12T00:00:00+01:00")
+        JournalctlKernelLog(timeout_s=5.0).since("2026-12-12T00:00:00+01:00")
+        assert [kw["timeout"] for kw in seen] == [30.0, 5.0]
+
+    def test_journalctl_timeout_raises_kernel_log_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+        monkeypatch.setattr("gpumod.services.kernel_log.subprocess.run", fake_run)
+        with pytest.raises(KernelLogError, match="timed out"):
+            JournalctlKernelLog(timeout_s=0.5).since("2026-12-12T00:00:00+01:00")
+
 
 class TestFileKernelLog:
     def test_reads_whole_file(self, tmp_path: Path) -> None:
