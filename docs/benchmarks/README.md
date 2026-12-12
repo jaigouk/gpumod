@@ -61,6 +61,7 @@ benches:
 | **pi adapter** (the pi LoRA, applied to the base) | [harness-hub/Qwen3.8-27B-pi-adapted-GGUF](https://huggingface.co/harness-hub/Qwen3.8-27B-pi-adapted-GGUF) | `Qwen3.8-27B-pi-lora-F16.gguf` (0.3 GiB; the repo's merged Q8_0 full model is not used) |
 | Qwen4-35B-A3B 4-bit family | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | `UD-IQ4_XS` shards |
 | Qwen4-35B-A3B 3.25-bit GSQ-RCO + n-gram tables | [ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) | `IQ3_XXS` shards, `ngram/Q8_0` + `ngram/BF16` |
+| Swift Qwen4-35B-A3B GSQ-RCO (reasoning-efficient post-train; uses the ISTA `ngram/Q8_0` table) | [ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF) | `IQ3_XXS` shards (revision `a8525bde`) |
 | Inkling-2-Mini (two builds) | [unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF), [ggml-org/Inkling-2-Mini-GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF) | `UD-Q4_K_XL`, NVFP4 |
 | Caveling-2-Mini | [caveman-so/caveling-2-mini-GGUF](https://huggingface.co/caveman-so/caveling-2-mini-GGUF) | NVFP4 |
 
