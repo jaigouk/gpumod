@@ -25,7 +25,11 @@ RTX_4090_VRAM_MB = 24000
 
 EXPECTED_MODES: dict[str, dict[str, object]] = {
     "code": {
-        "services": ["gguf-embedding-code-igpu", "bge-reranker-v2-m3", "qwen38-27b-pi-q4xl-mtp"],
+        "services": [
+            "gguf-embedding-code-igpu",
+            "bge-reranker-v2-m3",
+            "swift-qwen4-35b-gsq-iq3xxs-xhigh-code",
+        ],
         # Description is a long YAML folded-scalar — not a single line. We
         # assert structural properties instead in TestModeDescriptions.
         "description": None,
@@ -131,15 +135,16 @@ class TestModeServiceLists:
             f"{mode_id}: services {data['services']} != {expected}"
         )
 
-    def test_code_uses_qwen38_pi_preset(self) -> None:
-        """Code mode serves the pi coding model on :7121 (gpumod-4us0).
+    def test_code_uses_swift_xhigh_code_preset(self) -> None:
+        """Code mode serves Swift Qwen4 xhigh at 262144 ctx on :7121 (gpumod-oic2).
 
-        Operator decision 2026-12-04: coding runs on qwen38-27b-pi-q4xl-mtp
-        (the hs69.5 pick, kept in q545). The Gemma -multi preset's model file
-        is absent on the eGPU host, so no Gemma preset may be listed here.
+        Operator decision 2026-12-12, after the gpumod-v1rx report (was the pi
+        preset qwen38-27b-pi-q4xl-mtp, gpumod-4us0). No Gemma preset may be listed:
+        the Gemma -multi model file is absent on the eGPU host.
         """
         code = _load_mode_yaml("code")
-        assert "qwen38-27b-pi-q4xl-mtp" in code["services"]
+        assert "swift-qwen4-35b-gsq-iq3xxs-xhigh-code" in code["services"]
+        assert "qwen38-27b-pi-q4xl-mtp" not in code["services"]
         gemma = [sid for sid in code["services"] if "gemma" in sid]
         assert gemma == [], f"code mode still lists Gemma presets: {gemma}"
 
@@ -177,11 +182,11 @@ class TestModeVramFit:
         )
 
     EXPECTED_VRAM: dict[str, int] = {
-        # Declared sum: qwen38-27b-pi-q4xl-mtp (23400) + iGPU sidecars
-        # gguf-embedding-code-igpu (1400) + bge-reranker-v2-m3 (700) = 25500
-        # (gpumod-4us0). The 4090 only sees the 23400 pi; test_fits_rtx_4090
-        # excludes the iGPU sidecars. Was 22100 with gemma4-26b-a4b-q4-multi.
-        "code": 25500,
+        # Declared sum: swift-qwen4-35b-gsq-iq3xxs-xhigh-code (20750) + iGPU
+        # sidecars gguf-embedding-code-igpu (1400) + bge-reranker-v2-m3 (700) =
+        # 22850 (gpumod-oic2). The 4090 only sees the 20750 Swift; test_fits_rtx_4090
+        # excludes the iGPU sidecars. Was 25500 with the pi preset (gpumod-4us0).
+        "code": 22850,
         "rag": 7500,
         "hacker": 22500,
         "speak": 22000,

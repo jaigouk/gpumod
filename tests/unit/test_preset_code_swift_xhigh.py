@@ -1,0 +1,102 @@
+"""Guard tests for the code-mode Swift xhigh preset (gpumod-oic2).
+
+Operator decision 2026-12-12, after the gpumod-v1rx report: code mode serves the Swift
+Qwen4-35B-A3B GSQ-RCO IQ3_XXS model at reasoning effort xhigh with 262144 context.
+The preset is the measured S-x bench arm (``swift-qwen4-35b-gsq-iq3xxs-xhigh``) with only
+its identity and endpoint changed: id, name, alias, and its own port 7140 (loopback).
+:7121 stays the pi preset's port (pinned unique by the pi bench tests), so the pi
+preset remains a one-line rollback; clients (pi agent provider, the shell pi() helper)
+move to :7140.
+Every measured value (vram_mb, ctx, K/V, MTP n1, --ple, sampler) stays the bench arm's.
+"""
+
+from __future__ import annotations
+
+import json
+import shlex
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from gpumod.templates.engine import TemplateEngine
+from gpumod.templates.presets import PresetLoader
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_LLM_DIR = _REPO_ROOT / "presets" / "llm"
+_CODE_ID = "swift-qwen4-35b-gsq-iq3xxs-xhigh-code"
+_BENCH_ID = "swift-qwen4-35b-gsq-iq3xxs-xhigh"
+_PI_ID = "qwen38-27b-pi-q4xl-mtp"
+_CODE_CTX = 262144
+_CODE_PORT = 7140
+
+
+def _raw(preset_id: str) -> dict[str, Any]:
+    data: dict[str, Any] = yaml.safe_load((_LLM_DIR / f"{preset_id}.yaml").read_text())
+    return data
+
+
+def _tokens(preset_id: str) -> list[str]:
+    return shlex.split(_raw(preset_id)["unit_vars"]["extra_args"])
+
+
+def _flag(tokens: list[str], flag: str) -> str | None:
+    return tokens[tokens.index(flag) + 1] if flag in tokens else None
+
+
+def _without_alias(tokens: list[str]) -> list[str]:
+    i = tokens.index("--alias")
+    return tokens[:i] + tokens[i + 2 :]
+
+
+class TestCodeSwiftXhighPreset:
+    def test_preset_file_exists_and_loads(self) -> None:
+        loader = PresetLoader()
+        preset = loader.load_file(_LLM_DIR / f"{_CODE_ID}.yaml")
+        assert preset.id == _CODE_ID
+
+    def test_own_port_not_the_pi_port(self) -> None:
+        mine, pi = _raw(_CODE_ID), _raw(_PI_ID)
+        assert mine["port"] == _CODE_PORT != pi["port"]
+
+    def test_port_unique_across_presets(self) -> None:
+        others = (p for p in _LLM_DIR.parent.rglob("*.yaml") if p.stem != _CODE_ID)
+        assert _CODE_PORT not in {yaml.safe_load(p.read_text()).get("port") for p in others}
+
+    def test_binds_loopback_like_the_bench_arm(self) -> None:
+        assert "host" not in _raw(_CODE_ID)["unit_vars"]
+
+    def test_holds_256k_context(self) -> None:
+        mine = _raw(_CODE_ID)
+        assert mine["context_size"] == mine["unit_vars"]["context_size"] == _CODE_CTX
+
+    def test_effort_is_xhigh(self) -> None:
+        kwargs = _flag(_tokens(_CODE_ID), "--chat-template-kwargs")
+        assert json.loads(kwargs or "{}") == {"reasoning_effort": "xhigh"}
+
+    def test_alias_matches_id(self) -> None:
+        assert _flag(_tokens(_CODE_ID), "--alias") == _CODE_ID
+
+    def test_differs_from_measured_bench_arm_only_in_identity_and_endpoint(self) -> None:
+        mine, bench = _raw(_CODE_ID), _raw(_BENCH_ID)
+        differ = {k for k in mine.keys() | bench.keys() if mine.get(k) != bench.get(k)}
+        assert differ <= {"id", "name", "port", "unit_vars"}
+        assert _without_alias(_tokens(_CODE_ID)) == _without_alias(_tokens(_BENCH_ID))
+        skip = {"extra_args"}
+        assert {k: v for k, v in mine["unit_vars"].items() if k not in skip} == {
+            k: v for k, v in bench["unit_vars"].items() if k not in skip
+        }
+
+    def test_rendered_unit_port_ctx_mtp_and_no_pinned(self) -> None:
+        loader = PresetLoader()
+        service = loader.to_service(loader.load_file(_LLM_DIR / f"{_CODE_ID}.yaml"))
+        unit = TemplateEngine().render_service_unit(
+            service, {}, unit_vars=service.extra_config.get("unit_vars")
+        )
+        assert f"--port {_CODE_PORT}" in unit
+        assert f"--ctx-size {_CODE_CTX}" in unit
+        assert "--spec-type draft-mtp --spec-draft-n-max 1" in unit
+        assert "GGML_CUDA_NO_PINNED=1" in unit
+
+    def test_raw_yaml_has_no_home_path(self) -> None:
+        assert "/home/" not in (_LLM_DIR / f"{_CODE_ID}.yaml").read_text()
