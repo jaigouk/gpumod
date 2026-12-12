@@ -100,6 +100,10 @@ EXPECTED_IDS = {
     "qwen38-27b-pi-q4xl-mtp-xhigh",
     "qwen38-27b-pi-q4xl-mtp-q5xl",
     "qwen38-27b-pi-q4xl-mtp-q6xl",
+    # gpumod-n34r Swift GSQ-RCO IQ3_XXS bench arms
+    "swift-qwen4-35b-gsq-iq3xxs",
+    "swift-qwen4-35b-gsq-iq3xxs-xhigh",
+    "qwen4-35b-gsq-iq3xxs-xhigh-mtp",
 }
 
 
@@ -300,6 +304,38 @@ class TestGsqIq3xxsEntries:
             spec = REGISTRY[key]
             assert spec.repo == "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
             assert spec.file == "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
+            assert spec.service_id == spec.id
+            assert spec.quant == "IQ3_XXS + ngram Q8_0"
+            assert spec.architecture == "moe-35B-A3B+engram-ngram"
+
+
+class TestSwiftGsqEntries:
+    """gpumod-n34r Swift GSQ-RCO IQ3_XXS arms (ukisai post-train on the ISTA allocation)."""
+
+    SWIFT = {"swift-qwen4-35b-gsq-iq3xxs": 7142, "swift-qwen4-35b-gsq-iq3xxs-xhigh": 7141}
+
+    def test_swift_entries_sampler_is_qwen4_thinking(self) -> None:
+        # The card's embedded sampler (temp 1.0 / top-p 0.95 / top-k 20) = QWEN4_THINKING.
+        for key in self.SWIFT:
+            assert REGISTRY[key].sampler is QWEN4_THINKING, key
+
+    def test_swift_ports_unique_among_registry_and_presets(self) -> None:
+        for key, port in self.SWIFT.items():
+            assert REGISTRY[key].port == port, key
+        others = {s.port for k, s in REGISTRY.items() if k not in self.SWIFT}
+        assert not (set(self.SWIFT.values()) & others)
+        preset_ports = {
+            yaml.safe_load(p.read_text()).get("port")
+            for p in (_REPO_ROOT / "presets").rglob("*.yaml")
+            if p.stem not in self.SWIFT
+        }
+        assert not (set(self.SWIFT.values()) & preset_ports)
+
+    def test_swift_repo_file_and_quant(self) -> None:
+        for key in self.SWIFT:
+            spec = REGISTRY[key]
+            assert spec.repo == "ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF"
+            assert spec.file == "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
             assert spec.service_id == spec.id
             assert spec.quant == "IQ3_XXS + ngram Q8_0"
             assert spec.architecture == "moe-35B-A3B+engram-ngram"
