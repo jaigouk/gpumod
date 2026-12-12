@@ -55,11 +55,16 @@ class KernelLogSource(Protocol):
 
 
 class JournalctlKernelLog:
-    """``journalctl -k --since <ts> -o short-iso --no-pager`` (list argv, no shell)."""
+    """``journalctl -k -b all --since <ts> -o short-iso --no-pager`` (list argv, no shell).
+
+    ``-k`` alone implies ``--boot=0``, which silently drops every earlier boot;
+    ``-b all`` makes ``--since`` the only bound, so a window spanning reboots is
+    scanned whole (gpumod-t90k).
+    """
 
     def since(self, iso_ts: str) -> str:
         result = subprocess.run(  # noqa: S603 - fixed argv, controlled input
-            ["journalctl", "-k", "--since", iso_ts, "-o", "short-iso", "--no-pager"],  # noqa: S607 - resolved via PATH
+            ["journalctl", "-k", "-b", "all", "--since", iso_ts, "-o", "short-iso", "--no-pager"],  # noqa: S607 - resolved via PATH
             capture_output=True,
             text=True,
             check=False,
