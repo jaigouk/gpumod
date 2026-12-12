@@ -1,0 +1,206 @@
+<reasoning_content>
+The user wants me to fix the race condition in the job queue. Let me think about the actual race conditions present:
+
+1. `add_job` — dict writes aren't atomic across threads (though single `__setitem__` is atomic in CPython due to GIL, logically it's a race with `process_job` checks).
+2. `process_job` — check-then-act race: two threads can both see `job_id in self.jobs`, both process, both write results, and then `del self.jobs[job_id]` raises `KeyError` for the second one. That's the classic TOCTOU race.
+3. `results` dict writes from multiple threads.
+4. `get_result` reads while another thread writes — in CPython this is mostly safe, but logically should be synchronized for consistency/memory visibility (especially on non-GIL implementations).
+
+Fix: use a `threading.RLock` guarding `jobs` and `results`. The critical thing is to make the check-and-remove atomic (atomically pop the job from `jobs` so only one thread can claim it), and to protect the results write.
+
+Important design consideration: don't hold the lock while running `processor` — that would serialize all job processing and could deadlock if the processor calls back into the queue. So: atomically claim the job (pop under lock), then run processor outside the lock, then store result under lock.
+
+Also should consider: `get_result` returning None both when job missing and when result is None — could add a `process_all` helper or worker. Let me also mention idempotence/ownership: only the thread that claimed the job processes it, which fixes the duplicate-processing bug.
+
+Let me write the complete fixed implementation with explanation.
+
+I'll write:
+
+```python
+import threading
+
+
+class JobQueue:
+    def __init__(self):
+        self._jobs = {}
+        self._results = {}
+        self._lock = threading.Lock()
+```
+
+Methods:
+
+- `add_job(job_id, data)`: with lock, set.
+- `process_job(job_id, processor)`: with lock, `if job_id not in self.jobs: return False`; `data = self.jobs.pop(job_id)` (atomic claim). Outside lock: `result = processor(data)`. With lock: `self._results[job_id] = result`. Return True.
+- `get_result(job_id)`: with lock, `return self._results.get(job_id)`.
+
+Edge case: if processor raises, the job is lost. Could re-queue? Original semantics: the job is deleted only after processing. To be safe and preserve semantics, maybe restore on failure? I could add a try/finally with re-queue on exception, but that changes behavior. I think it's worth mentioning: if processor raises, job is dropped — offer an option to put it back. Let me keep it simple but note it. Actually I'll add a note and optionally handle: on exception, re-insert the job so it isn't lost. Hmm, that could cause infinite retries. I'll mention it as a design note and keep behavior that job is removed only on success? Original code: del happens after result assignment; if processor raises, the del never executes, so job remains in queue. To preserve that semantic, I should pop the job and restore it on failure. That's a faithful preservation. I'll do:
+
+```python
+    def process_job(self, job_id, processor):
+        with self._lock:
+            if job_id not in self._jobs:
+                return False
+            data = self._jobs.pop(job_id)
+        try:
+            result = processor(data)
+        except BaseException:
+            with self._lock:
+                self._jobs[job_id] = data
+            raise
+        with self._lock:
+            self._results[job_id] = result
+        return True
+```
+
+That's faithful and correct.
+
+Also add helper methods: `has_job`, `pending_count`, maybe a `run_pending(processor)` convenience, and a `get_result` that distinguishes missing. Also maybe `wait_for_result` with a Condition — optional extra. I'll add a `Condition`-based `wait_for_result` as an optional extra? Could be nice but keep it moderate. I'll include it briefly as it's useful and shows correct use of Condition with the same lock. Actually a Condition requires notify when results change. Use `threading.Condition(self._lock)`. Then `get_result` acquires the lock via condition. That's fine and simple.
+
+Let me use `self._lock = threading.RLock()` and `self._results_ready = threading.Condition(self._lock)`. RLock allows re-entrant, and Condition works with RLock. That's fine.
+
+Keep it reasonably concise but complete. Also explain the bugs found. Include a small demonstration/test of concurrency? Maybe a brief verification snippet showing 100 threads each attempting to process the same job, only one gets True. That's helpful.
+
+Let me write the answer with:
+1. What the race actually is (TOCTOU + concurrent dict writes).
+2. Fixed implementation.
+3. Key notes: lock not held during processor call, atomic claim, exception handling.
+4. Quick test.
+
+I'll format with headers and code block.
+</reasoning_content>
+
+<content>
+## What the race actually is
+
+The bug isn't just "multiple threads writing to `results`" — the core problem is a **check-then-act (TOCTOU) race**:
+
+```python
+if job_id not in self.jobs:   # Thread A checks → True
+    data = self.jobs[job_id]  # Thread B checks → also True
+```
+
+Two threads can both pass the membership test, both run `processor`, and then the second `del self.jobs[job_id]` raises `KeyError`. The job also gets processed twice. `add_job`/`get_result` have the same class of problem: the `jobs` and `results` dicts have no mutual exclusion, so state transitions aren't atomic.
+
+**The fix:** make the *claim* of a job atomic (`pop` under the lock), and hold the lock only around shared-state mutations — **never around `processor(data)`**, since that would serialize all processing and can deadlock if the processor re-enters the queue.
+
+## Fixed implementation
+
+```python
+import threading
+
+
+class JobQueue:
+    """Thread-safe job queue.
+
+    Guarantees:
+      * a job is claimed by exactly one thread (no duplicate processing)
+      * `jobs` and `results` are only mutated while the lock is held
+      * the lock is NOT held while `processor` runs
+    """
+
+    def __init__(self):
+        self._jobs = {}
+        self._results = {}
+        # RLock so methods can safely call other locked methods re-entrantly.
+        self._lock = threading.RLock()
+        self._results_ready = threading.Condition(self._lock)
+
+    # ------------------------------------------------------------------ #
+    # Producer side
+    # ------------------------------------------------------------------ #
+    def add_job(self, job_id, data):
+        with self._lock:
+            self._jobs[job_id] = data
+            self._results_ready.notify_all()
+        return job_id
+
+    def has_job(self, job_id):
+        with self._lock:
+            return job_id in self._jobs
+
+    def pending_count(self):
+        with self._lock:
+            return len(self._jobs)
+
+    # ------------------------------------------------------------------ #
+    # Consumer side
+    # ------------------------------------------------------------------ #
+    def process_job(self, job_id, processor):
+        # ATOMIC CLAIM: pop under the lock. Only one thread can ever win it,
+        # which is what eliminates the duplicate-processing / KeyError race.
+        with self._lock:
+            if job_id not in self._jobs:
+                return False
+            data = self._jobs.pop(job_id)
+
+        # Processor runs OUTSIDE the lock (no lock convoy, no deadlock on
+        # re-entrant calls into the queue).
+        try:
+            result = processor(data)
+        except BaseException:
+            # Preserve original semantics: a job whose processor blows up
+            # stays in the queue instead of being silently lost.
+            with self._lock:
+                self._jobs[job_id] = data
+            raise
+
+        with self._lock:
+            self._results[job_id] = result
+            self._results_ready.notify_all()
+        return True
+
+    def process_all(self, processor):
+        """Drain the queue. Each thread claims distinct jobs, so parallelizing
+        this across a thread pool is safe."""
+        while True:
+            with self._lock:
+                if not self._jobs:
+                    return
+                job_id, data = self._jobs.popitem()
+            self._results[job_id] = processor(data)
+
+    # ------------------------------------------------------------------ #
+    # Reader side
+    # ------------------------------------------------------------------ #
+    def get_result(self, job_id):
+        with self._lock:
+            return self._results.get(job_id)
+
+    def wait_for_result(self, job_id, timeout=None):
+        """Block until a result for `job_id` exists. Returns None on timeout."""
+        with self._results_ready:
+            return self._results_ready.wait_for(
+                lambda: job_id in self._results, timeout
+            ) and self._results[job_id] or self._results.get(job_id)
+```
+
+## Verification
+
+```python
+import threading
+
+q = JobQueue()
+q.add_job("a", {"n": 1})
+q.add_job("b", {"n": 2})
+
+winners = []
+def worker():
+    if q.process_job("a", lambda d: d["n"] * 10):
+        winners.append(threading.current_thread().name)
+
+threads = [threading.Thread(target=worker) for _ in range(64)]
+for t in threads: t.start()
+for t in threads: t.join()
+
+assert len(winners) == 1, winners        # exactly one winner, no KeyError
+assert q.get_result("a") == 10
+assert q.pending_count() == 1            # "b" still pending
+print("OK")
+```
+
+## Notes on the choices
+
+- **`pop` for the claim** is the key primitive — the membership test and the removal collapse into one atomic operation, so there is no window in which two threads can both believe they own the job.
+- **Lock scope** deliberately excludes `processor(data)`. Holding the lock there would make `process_job` fully serialized (defeating a thread pool) and could deadlock if the processor calls `add_job`/`get_result` (avoided even with `RLock` across threads).
+- **Why lock the reader too:** in CPython a single `dict.get` is atomic under the GIL, but the lock makes the invariant explicit and is required for correctness under free-threaded builds (PEP 703) or other interpreters, and it lets `wait_for_result` coordinate with writers.
+</content>

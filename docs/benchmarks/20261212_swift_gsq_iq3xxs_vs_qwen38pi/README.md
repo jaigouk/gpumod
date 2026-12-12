@@ -126,4 +126,24 @@ ADOPTed with no speed check. Rule (4) closes that gap in every case.
 
 ## Results
 
-_Pending: added by part 2 (gpumod-v1rx) after the screen run._
+Screen run 2026-12-12 02:52–03:50 (4 arms, all to the end; no XID, no CONTAMINATION; Xid
+count 2 before and after; prod pi restored healthy on :7121). Full tables, charts and errata:
+[REPORT.md](REPORT.md).
+
+**Verdict: KEEP pi.** No Swift arm clears amendment A1. Production is unchanged.
+
+| Arm | Levels | Coding | AW | Tc (× pi) | Ta (× pi) | A1 |
+|---|---:|---:|---:|---:|---:|---|
+| I pi-nb | 24/25 | 95.0 | 52.1 | 6.63 s | 35.95 s | incumbent |
+| S-x Swift xhigh | 24/25 | 95.0 | 41.1 | 12.24 s (×1.85) | 27.07 s (×0.75) | fails PASS, AW, Tc |
+| S-h Swift high | **25/25** | **100.0** | 42.5 | 11.01 s (×1.66) | 17.77 s (×0.49) | fails AW (bar 47.14), Tc (cap 6.97 s) |
+| K ISTA xhigh | 24/25 | 98.0 | 33.9 | 18.37 s (×2.77) | 19.85 s (×0.55) | knowledge arm |
+
+- `screen/promotion.json` promotes S-h (AW 42.5 vs the −10 bar of 42.14). `verdict.json` returns
+  BLOCKED, because pi failed PASS while S-h was ru5q-adoptable. The incumbent re-run was not
+  run because it cannot change the A1 outcome: E1 keeps the original AW(I), and S-h's Tc
+  would need pi's Tc ≥ 10.49 s. Details are in REPORT.md.
+- **S-x vs K** (weights only): coding 95.0 vs 98.0, AW 41.1 vs 33.9 (+7.1), Tc −33%,
+  Ta +36%, median coding reasoning tokens 831 vs 1248.
+- **The card's claim:** 1 − 831/1248 = **33.4%** fewer reasoning tokens than ISTA at
+  xhigh (card: 48–54%; smoke effort probe: 24%).
