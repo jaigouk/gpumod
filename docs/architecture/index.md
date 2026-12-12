@@ -385,6 +385,16 @@ LAN client ──model=X──► llama-swap :7140 (0.0.0.0)
   (routing `concurrency_limit`, default 32). v282's default of 10 would turn
   the 11th in-flight request into an immediate 429, where the bare llama-server
   queued it.
+- **No member `ttl` (gpumod-4hr0).** A request whose client leaves while it is
+  queued is dropped before any swap. Once its swap has started, v282 finishes
+  it with no waiter (upstream design), so that member stays resident until a
+  request for another member swaps it out. The config sets no `ttl` or
+  `globalTTL`. v282 has no hook that reloads the preload member after a TTL
+  unload (`on_startup` is the only hook), so a pi ttl would save only the pi
+  stop (window D: pi->code swap 61.6 s, cold code load 54.6 s). It would also
+  make every pi request after an idle gap pay a cold load. And TTL only counts
+  requests proxied by llama-swap, so it would stop pi under a client that calls
+  pi's loopback port directly.
 
 **Why not llama.cpp router mode** (`llama-server --models-preset`): its
 children are started by the router itself, so they skip gpumod's preflight
