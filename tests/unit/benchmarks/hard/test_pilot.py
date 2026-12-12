@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import TYPE_CHECKING
 
 import pytest
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
     from gpumod.benchmarks.hard.protocol import SuiteId
 
 INC = "swift-qwen4-35b-gsq-iq3xxs-xhigh"
-PI = "qwen38-27b-pi-q4xl-mtp-nb"
+CHA = "swift-qwen4-35b-gsq-iq3xxs-xhigh-code"  # challenger: the prod code-mode preset
 H = "sha256:" + "a" * 64
 P = "sha256:" + "b" * 64
 
@@ -65,7 +66,7 @@ A_INC: list[Row] = [
     (("H2", "0"), 1.0, None),
     (("H2", "1"), 0.0, 30.0),
 ]
-A_PI: list[Row] = [
+A_CHA: list[Row] = [
     (("H1", "0"), 5 / 6, 4.0),
     (("H1", "1"), 1.0, 6.0),
     (("H2", "0"), 0.0, 8.0),
@@ -76,7 +77,7 @@ C_INC: list[Row] = [
     (("1001", "64k"), 2 / 3, 100.0),
     (("1010", "128k"), 1 / 3, 300.0),
 ]
-C_PI: list[Row] = [
+C_CHA: list[Row] = [
     (("1000", "64k"), 0.0, 50.0),
     (("1001", "64k"), 1.0, 70.0),
     (("1010", "128k"), 1.0, 90.0),
@@ -84,7 +85,7 @@ C_PI: list[Row] = [
 
 
 def _full() -> HardResults:
-    return _results({("A", INC): A_INC, ("A", PI): A_PI, ("C", INC): C_INC, ("C", PI): C_PI})
+    return _results({("A", INC): A_INC, ("A", CHA): A_CHA, ("C", INC): C_INC, ("C", CHA): C_CHA})
 
 
 def _scores(rows: Sequence[Row], suite: SuiteId) -> dict[tuple[str, ...], float]:
@@ -95,8 +96,8 @@ def _scores(rows: Sequence[Row], suite: SuiteId) -> dict[tuple[str, ...], float]
 
 
 def test_summarize_suite_sd_equals_stats_paired_diff() -> None:
-    s = pilot.summarize_suite(_full(), "A", INC, PI)
-    d = stats.paired_diff(_scores(A_INC, "A"), _scores(A_PI, "A"))
+    s = pilot.summarize_suite(_full(), "A", INC, CHA)
+    d = stats.paired_diff(_scores(A_INC, "A"), _scores(A_CHA, "A"))
     assert s.n_paired == d.n == 4
     assert s.diff_sd == pytest.approx(d.sd)
     assert s.diff_mean == pytest.approx(d.mean)
@@ -104,11 +105,11 @@ def test_summarize_suite_sd_equals_stats_paired_diff() -> None:
 
 
 def test_s_per_item_is_mean_duration_ignoring_none() -> None:
-    s = pilot.summarize_suite(_full(), "A", INC, PI)
+    s = pilot.summarize_suite(_full(), "A", INC, CHA)
     assert s.s_per_item[INC] == pytest.approx(20.0)  # (10 + 20 + 30) / 3, None skipped
-    assert s.s_per_item[PI] == pytest.approx(6.0)
+    assert s.s_per_item[CHA] == pytest.approx(6.0)
     assert s.n_required is not None
-    assert s.wall_min_per_arm[PI] == pytest.approx(s.n_required * 6.0 / 60)
+    assert s.wall_min_per_arm[CHA] == pytest.approx(s.n_required * 6.0 / 60)
 
 
 @pytest.mark.parametrize(("sd", "n"), [(0.3, 56), (0.4, 99), (0.5, 155)])
@@ -133,7 +134,7 @@ def test_decide_b_go_iff_projected_sd_at_most_035(sd: float | None, decision: st
 def test_projected_b_sd_is_max_of_suite_a_and_suite_c() -> None:
     """Operator ruling R-proj 2026-12-12: max(A sd, C sd), not suite A alone."""
     assert pilot.B_SD_SOURCES == ("A", "C")
-    s = pilot.summarize_results(_full(), incumbent=INC, challenger=PI)
+    s = pilot.summarize_results(_full(), incumbent=INC, challenger=CHA)
     by = {x.suite: x for x in s.suites}
     assert by["A"].diff_sd is not None
     assert by["C"].diff_sd is not None
@@ -143,9 +144,9 @@ def test_projected_b_sd_is_max_of_suite_a_and_suite_c() -> None:
 
 
 def test_projected_b_sd_none_when_either_source_suite_lacks_sd() -> None:
-    a = pilot.summarize_suite(_full(), "A", INC, PI)
-    only_one_c = _results({("C", INC): C_INC[:1], ("C", PI): C_PI[:1]})
-    c = pilot.summarize_suite(only_one_c, "C", INC, PI)
+    a = pilot.summarize_suite(_full(), "A", INC, CHA)
+    only_one_c = _results({("C", INC): C_INC[:1], ("C", CHA): C_CHA[:1]})
+    c = pilot.summarize_suite(only_one_c, "C", INC, CHA)
     assert c.diff_sd is None
     assert pilot.project_b_sd((a, c)) is None
     assert pilot.project_b_sd((a,)) is None
@@ -165,51 +166,53 @@ def test_knob_action_band(mean: float | None, action: str) -> None:
 
 
 def test_family_rows_ignore_incumbent_scores_for_knob_action() -> None:
-    # Incumbent saturates H1 and fails H2; pi sits in the band on H1 and fails H2.
+    # Incumbent saturates H1 and fails H2; the challenger sits in the band on H1 and fails H2.
     inc = [(("H1", "0"), 1.0, 1.0), (("H1", "1"), 1.0, 1.0), (("H2", "0"), 0.0, 1.0)]
-    pi = [(("H1", "0"), 0.5, 1.0), (("H1", "1"), 0.5, 1.0), (("H2", "0"), 0.0, 1.0)]
+    cha = [(("H1", "0"), 0.5, 1.0), (("H1", "1"), 0.5, 1.0), (("H2", "0"), 0.0, 1.0)]
     rows = pilot.family_rows(
-        _results({("A", INC): inc, ("A", PI): pi}), incumbent=INC, challenger=PI
+        _results({("A", INC): inc, ("A", CHA): cha}), incumbent=INC, challenger=CHA
     )
     by = {r.family: r for r in rows}
     assert by["H1"].incumbent_mean == pytest.approx(1.0)
-    assert by["H1"].pi_mean == pytest.approx(0.5)
+    assert by["H1"].challenger_mean == pytest.approx(0.5)
     assert by["H1"].knob_action == "keep"  # NOT "harder", which the incumbent would give
     assert by["H2"].knob_action == "easier"
 
 
-def test_family_rows_no_pi_data_is_no_data() -> None:
+def test_family_rows_no_challenger_data_is_no_data() -> None:
     rows = pilot.family_rows(
-        _results({("A", INC): [(("H3", "0"), 1.0, 1.0)]}), incumbent=INC, challenger=PI
+        _results({("A", INC): [(("H3", "0"), 1.0, 1.0)]}), incumbent=INC, challenger=CHA
     )
-    assert [(r.family, r.pi_mean, r.knob_action) for r in rows] == [("H3", None, "no data")]
+    assert [(r.family, r.challenger_mean, r.knob_action) for r in rows] == [
+        ("H3", None, "no data")
+    ]
 
 
 # --------------------------------------------------------------------------- missing
 
 
 def test_missing_keys_counted_never_imputed() -> None:
-    inc = [*C_INC, (("1011", "128k"), 1.0, 10.0)]  # pi has no record for 1011
-    pi = [*C_PI, (("1002", "64k"), 1.0, 10.0)]  # incumbent has no record for 1002
-    s = pilot.summarize_suite(_results({("C", INC): inc, ("C", PI): pi}), "C", INC, PI)
+    inc = [*C_INC, (("1011", "128k"), 1.0, 10.0)]  # the challenger has no record for 1011
+    cha = [*C_CHA, (("1002", "64k"), 1.0, 10.0)]  # incumbent has no record for 1002
+    s = pilot.summarize_suite(_results({("C", INC): inc, ("C", CHA): cha}), "C", INC, CHA)
     assert s.n_paired == 3
     assert s.missing == 2
-    d = stats.paired_diff(_scores(C_INC, "C"), _scores(C_PI, "C"))
+    d = stats.paired_diff(_scores(C_INC, "C"), _scores(C_CHA, "C"))
     assert s.diff_sd == pytest.approx(d.sd)
 
 
 def test_suite_missing_for_one_arm_is_zero_paired() -> None:
-    s = pilot.summarize_suite(_results({("C", INC): C_INC}), "C", INC, PI)
+    s = pilot.summarize_suite(_results({("C", INC): C_INC}), "C", INC, CHA)
     assert (s.n_paired, s.diff_sd, s.n_required) == (0, None, None)
     assert s.missing == len(C_INC)
-    assert s.s_per_item[PI] is None
+    assert s.s_per_item[CHA] is None
 
 
 # --------------------------------------------------------------------------- output
 
 
 def test_to_json_is_stable_rounded_and_carries_the_decision() -> None:
-    s = pilot.summarize_results(_full(), incumbent=INC, challenger=PI)
+    s = pilot.summarize_results(_full(), incumbent=INC, challenger=CHA)
     text = pilot.to_json(s)
     assert text.endswith("}\n")
     data = json.loads(text)
@@ -222,8 +225,23 @@ def test_to_json_is_stable_rounded_and_carries_the_decision() -> None:
             assert round(suite["diff_sd"], 4) == suite["diff_sd"]
 
 
+def test_texts_name_the_challenger_role_not_a_model() -> None:
+    # Re-pre-registration after attempt 1: the challenger is the code-mode preset, not pi.
+    assert "from the challenger arm only" in pilot.KNOB_RULE_TEXT
+    s = pilot.summarize_results(_full(), incumbent=INC, challenger=CHA)
+    md = pilot.render_markdown(s)
+    data = json.loads(pilot.to_json(s))
+    assert {"family", "challenger_mean", "incumbent_mean", "knob_action"} == set(
+        data["families"][0]
+    )
+    assert f"- challenger (evaluated arm): `{CHA}`" in md
+    assert "| Family | challenger mean | incumbent mean | knob action |" in md
+    for text in (md, pilot.KNOB_RULE_TEXT, pilot.B_RULE_TEXT, pilot.__doc__ or ""):
+        assert not re.search(r"\bpi\b", text), text
+
+
 def test_render_markdown_contains_rule_text_and_both_tables() -> None:
-    s = pilot.summarize_results(_full(), incumbent=INC, challenger=PI)
+    s = pilot.summarize_results(_full(), incumbent=INC, challenger=CHA)
     md = pilot.render_markdown(s)
     assert pilot.B_RULE_TEXT in md
     assert pilot.KNOB_RULE_TEXT in md
@@ -241,9 +259,9 @@ def test_render_markdown_contains_rule_text_and_both_tables() -> None:
 def _write_dir(hard: Path) -> None:
     for (suite, arm), rows in {
         ("A", INC): A_INC,
-        ("A", PI): A_PI,
+        ("A", CHA): A_CHA,
         ("C", INC): C_INC,
-        ("C", PI): C_PI,
+        ("C", CHA): C_CHA,
     }.items():
         write_hard_results(hard, _stamp(suite, arm), [_item(suite, k, s, d) for k, s, d in rows])
 
@@ -251,7 +269,7 @@ def _write_dir(hard: Path) -> None:
 def test_summarize_check_detects_drift(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     hard = tmp_path / "hard"
     _write_dir(hard)
-    args = ["summarize", "--hard", str(hard), "--incumbent", INC, "--challenger", PI]
+    args = ["summarize", "--hard", str(hard), "--incumbent", INC, "--challenger", CHA]
     args += ["--out", str(tmp_path)]
     assert harness_main(args) == 0
     last = capsys.readouterr().out.strip().splitlines()[-1]
@@ -262,7 +280,7 @@ def test_summarize_check_detects_drift(tmp_path: Path, capsys: pytest.CaptureFix
     assert (tmp_path / "summary.md").is_file()
     assert harness_main([*args, "--check"]) == 0
     # Edit one score: the committed summary no longer reproduces.
-    f = hard / f"hard_C_{PI}.json"
+    f = hard / f"hard_C_{CHA}.json"
     data = json.loads(f.read_text())
     item = data["items"][0]
     item["passed"], item["score"] = 3, 1.0

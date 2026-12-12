@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
 INC = "swift-qwen4-35b-gsq-iq3xxs-xhigh"
-PI = "qwen38-27b-pi-q4xl-mtp-nb"
+CHA = "swift-qwen4-35b-gsq-iq3xxs-xhigh-code"  # challenger: the prod code-mode preset
 FAKE_FAMILIES = {f: FakeFamily(family_id=f) for f in ("H1", "H2", "H3")}
 
 
@@ -181,7 +181,7 @@ def _parent_dict() -> dict[str, Any]:
         "incumbent": INC,
         "arms": [
             {"id": INC, "engine": "llamacpp", "sampler": "qwen4_thinking"},
-            {"id": PI, "engine": "llamacpp", "sampler": "non_thinking"},
+            {"id": CHA, "engine": "llamacpp", "sampler": "qwen4_thinking"},
         ],
         "coding": None,
         "agentworld": {},
@@ -196,7 +196,7 @@ def _hard_dict(parent_hash: str, a_sha: str, c_sha: str, c_seeds: Sequence[int])
         "name": "t7rl-test-hard",
         "suite_version": 1,
         "parent_protocol_hash": parent_hash,
-        "arms": [INC, PI],
+        "arms": [INC, CHA],
         "suites": [
             {
                 "id": "A",
@@ -293,7 +293,7 @@ _HARD_TEXT = """schema_version: 1
 name: pin-test
 suite_version: 1
 parent_protocol_hash: sha256:{p}
-arms: [{inc}, {pi}]
+arms: [{inc}, {cha}]
 suites:
   - id: A
     item_set_sha256: sha256:{a}
@@ -315,7 +315,7 @@ notes: keep me
 
 
 def _pin_text(c: str) -> str:
-    return _HARD_TEXT.format(p="1" * 64, inc=INC, pi=PI, a="2" * 64, c=c)
+    return _HARD_TEXT.format(p="1" * 64, inc=INC, cha=CHA, a="2" * 64, c=c)
 
 
 def test_pin_item_hash_replaces_placeholder_line_only(tmp_path: Path) -> None:
@@ -357,13 +357,13 @@ def test_default_timeout_is_at_least_600() -> None:
 
 
 def test_default_base_url_uses_registry_port() -> None:
-    assert harness.default_base_url(PI) == "http://127.0.0.1:7128"
+    assert harness.default_base_url(CHA) == "http://127.0.0.1:7145"
     assert harness.default_base_url(INC) == f"http://127.0.0.1:{REGISTRY[INC].port}"
 
 
 def test_sampler_kwargs_come_from_registry() -> None:
-    assert harness.sampler_kwargs(PI) == REGISTRY[PI].sampler.to_dict()
-    assert harness.sampler_kwargs(PI)["temperature"] == 0.7
+    assert harness.sampler_kwargs(CHA) == REGISTRY[CHA].sampler.to_dict()
+    assert harness.sampler_kwargs(CHA)["temperature"] == 1.0
 
 
 def test_fitting_items_drops_tiers_that_do_not_fit_ctx() -> None:
@@ -603,25 +603,25 @@ def test_cli_run_suite_a_writes_stamped_hard_file_and_runlog(
     s = _setup(tmp_path)
     fac = Factory()
     sandbox = FakeSandbox(n_pass=2)
-    rc = harness.main(_run_args(s, PI, "A"), client_factory=fac, sandbox=sandbox)
+    rc = harness.main(_run_args(s, CHA, "A"), client_factory=fac, sandbox=sandbox)
     assert rc == 0
     out = capsys.readouterr().out.strip().splitlines()[-1]
-    assert out == f"wrote bench/hard/hard_A_{PI}.json written=2 infra_error=0 not_run=0"
+    assert out == f"wrote bench/hard/hard_A_{CHA}.json written=2 infra_error=0 not_run=0"
     p = load_hard_protocol(s.hard)
     res = load_hard_results(
         Path("bench/hard"),
         expected_hard_hash=hard_protocol_hash(p),
         expected_parent_hash=p.parent_protocol_hash,
     )
-    f = res.files[("A", PI)]
+    f = res.files[("A", CHA)]
     assert f.hard_protocol.path == str(s.hard)
     assert [i.key for i in f.items] == [("H2", "0"), ("H2", "1")]
     assert all(i.passed == 2 for i in f.items)
     # sampler from REGISTRY plus the suite spec's max_tokens
-    assert fac.client.calls[0] == {**REGISTRY[PI].sampler.to_dict(), "max_tokens": 1234}
+    assert fac.client.calls[0] == {**REGISTRY[CHA].sampler.to_dict(), "max_tokens": 1234}
     assert fac.client.closed
-    assert Path(f"bench/hard/artifacts/{PI}/v000/H2_response.txt").is_file()
-    rows = _runlog("A", PI)
+    assert Path(f"bench/hard/artifacts/{CHA}/v000/H2_response.txt").is_file()
+    rows = _runlog("A", CHA)
     assert [(r["key"], r["status"]) for r in rows] == [
         (["H2", "0"], "written"),
         (["H2", "1"], "written"),
@@ -634,21 +634,21 @@ def test_cli_run_suite_c_passes_max_tokens_sampler_and_spec_timeout_and_requires
     monkeypatch.chdir(tmp_path)
     s = _setup(tmp_path)
     fac = Factory(FakeLLM(content="ANSWER: 1"))
-    assert harness.main(_run_args(s, PI, "C"), client_factory=fac) == 2  # --ctx-size missing
+    assert harness.main(_run_args(s, CHA, "C"), client_factory=fac) == 2  # --ctx-size missing
     assert fac.made == []
-    rc = harness.main(_run_args(s, PI, "C", "--ctx-size", "163840"), client_factory=fac)
+    rc = harness.main(_run_args(s, CHA, "C", "--ctx-size", "163840"), client_factory=fac)
     assert rc == 0
     out = capsys.readouterr().out
     assert "tier not run: 200k" in out
     res = load_hard_results(Path("bench/hard"))
-    items = res.files[("C", PI)].items
+    items = res.files[("C", CHA)].items
     assert [i.key for i in items] == [("1000", "64k")]  # the 200k item does not fit 163840
     assert items[0].meta["max_tokens"] == 8192
     assert items[0].meta["timeout_s"] == 650.0  # spec.timeout_s reaches run_item
     for call in fac.client.calls:
         assert call["max_tokens"] == 8192
         assert call["cache_prompt"] is True
-        assert call["temperature"] == REGISTRY[PI].sampler.temperature
+        assert call["temperature"] == REGISTRY[CHA].sampler.temperature
     assert len(fac.client.calls) == 3
 
 
@@ -658,8 +658,8 @@ def test_cli_client_transport_timeout_exceeds_spec_timeout(
     monkeypatch.chdir(tmp_path)
     s = _setup(tmp_path)
     fac = Factory()
-    assert harness.main(_run_args(s, PI, "A"), client_factory=fac, sandbox=FakeSandbox()) == 0
-    assert fac.made == [("http://127.0.0.1:7128", 700.0 + harness.TRANSPORT_MARGIN_S)]
+    assert harness.main(_run_args(s, CHA, "A"), client_factory=fac, sandbox=FakeSandbox()) == 0
+    assert fac.made == [("http://127.0.0.1:7145", 700.0 + harness.TRANSPORT_MARGIN_S)]
     # --timeout may only raise the spec value
     fac2 = Factory()
     args = _run_args(s, INC, "A", "--timeout", "800", "--base-url", "http://h:1")
@@ -677,13 +677,15 @@ def test_cli_run_refuses_existing_results_without_resume(
     monkeypatch.chdir(tmp_path)
     s = _setup(tmp_path)
     assert (
-        harness.main(_run_args(s, PI, "A"), client_factory=Factory(), sandbox=FakeSandbox()) == 0
+        harness.main(_run_args(s, CHA, "A"), client_factory=Factory(), sandbox=FakeSandbox()) == 0
     )
     fac = Factory()
-    assert harness.main(_run_args(s, PI, "A"), client_factory=fac, sandbox=FakeSandbox()) == 2
+    assert harness.main(_run_args(s, CHA, "A"), client_factory=fac, sandbox=FakeSandbox()) == 2
     assert fac.made == []
     fac = Factory()
-    rc = harness.main(_run_args(s, PI, "A", "--resume"), client_factory=fac, sandbox=FakeSandbox())
+    rc = harness.main(
+        _run_args(s, CHA, "A", "--resume"), client_factory=fac, sandbox=FakeSandbox()
+    )
     assert rc == 0
     assert fac.client.calls == []  # everything already present
 
@@ -702,7 +704,9 @@ def test_cli_run_resume_refuses_results_from_another_protocol(
     )
     write_hard_results(Path("bench/hard"), stale, [_result(("H2", "0"))])
     fac = Factory()
-    rc = harness.main(_run_args(s, PI, "A", "--resume"), client_factory=fac, sandbox=FakeSandbox())
+    rc = harness.main(
+        _run_args(s, CHA, "A", "--resume"), client_factory=fac, sandbox=FakeSandbox()
+    )
     assert rc == 2
     assert fac.made == []
 
@@ -712,7 +716,7 @@ def test_cli_run_refuses_arm_not_in_protocol(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     s = _setup(tmp_path)
-    other = next(a for a in REGISTRY if a not in (INC, PI))
+    other = next(a for a in REGISTRY if a not in (INC, CHA))
     fac = Factory()
     assert harness.main(_run_args(s, other, "A"), client_factory=fac) == 2
     assert fac.made == []
@@ -727,7 +731,7 @@ def test_cli_run_refuses_parent_hash_mismatch(
     d["grader_version"] = "fence-v1"  # hashed field changed after the hard protocol was pinned
     s.parent.write_text(yaml.safe_dump(d, sort_keys=False))
     fac = Factory()
-    assert harness.main(_run_args(s, PI, "A"), client_factory=fac) == 2
+    assert harness.main(_run_args(s, CHA, "A"), client_factory=fac) == 2
     assert fac.made == []
 
 
@@ -735,7 +739,7 @@ def test_cli_run_refuses_unpinned_suite_c(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.chdir(tmp_path)
     s = _setup(tmp_path, pin_c=False)
     fac = Factory()
-    assert harness.main(_run_args(s, PI, "C", "--ctx-size", "163840"), client_factory=fac) == 2
+    assert harness.main(_run_args(s, CHA, "C", "--ctx-size", "163840"), client_factory=fac) == 2
     assert fac.made == []
 
 
@@ -745,11 +749,11 @@ def test_cli_run_closes_client_on_abort(
     monkeypatch.chdir(tmp_path)
     s = _setup(tmp_path, a_count=4)
     fac = Factory(FakeLLM(always=ConnectionError("Cannot connect")))
-    assert harness.main(_run_args(s, PI, "A"), client_factory=fac, sandbox=FakeSandbox()) == 1
+    assert harness.main(_run_args(s, CHA, "A"), client_factory=fac, sandbox=FakeSandbox()) == 1
     assert fac.client.closed
     assert len(fac.client.calls) == 3
     assert capsys.readouterr().out.strip().splitlines()[-1].startswith("aborted ")
-    assert [r["status"] for r in _runlog("A", PI)] == ["infra_error"] * 3
+    assert [r["status"] for r in _runlog("A", CHA)] == ["infra_error"] * 3
 
 
 def test_runlog_messages_have_no_home_path(
@@ -762,10 +766,10 @@ def test_runlog_messages_have_no_home_path(
     fac = Factory(
         FakeLLM(raises=[ConnectionError(f"{home}/.cache/sock refused {long_tail}"), None])
     )
-    assert harness.main(_run_args(s, PI, "A"), client_factory=fac, sandbox=FakeSandbox()) == 0
-    text = Path(f"bench/hard/runlog_A_{PI}.jsonl").read_text()
+    assert harness.main(_run_args(s, CHA, "A"), client_factory=fac, sandbox=FakeSandbox()) == 0
+    text = Path(f"bench/hard/runlog_A_{CHA}.jsonl").read_text()
     assert home not in text
-    row = _runlog("A", PI)[0]
+    row = _runlog("A", CHA)[0]
     assert row["status"] == "infra_error"
     assert row["error_type"] == "ConnectionError"
     assert row["message"].startswith("~/.cache/sock refused")
@@ -780,7 +784,7 @@ def test_cli_verify_results_counts_paired_keys_per_suite(
     p = load_hard_protocol(s.hard)
     hh = hard_protocol_hash(p)
     hard = Path("bench/hard")
-    for arm in (INC, PI):
+    for arm in (INC, CHA):
         a_keys = [("H2", "0"), ("H2", "1")]
         c_keys = [("1000", "64k"), ("1001", "64k")] if arm == INC else [("1000", "64k")]
         for suite, keys in (("A", a_keys), ("C", c_keys)):
@@ -793,10 +797,10 @@ def test_cli_verify_results_counts_paired_keys_per_suite(
             )
             write_hard_results(hard, st, [_result(k, suite) for k in keys])
     base = ["verify", "--hard-protocol", str(s.hard), "--parent", str(s.parent)]
-    base += ["--results", str(hard), "--incumbent", INC, "--challenger", PI]
+    base += ["--results", str(hard), "--incumbent", INC, "--challenger", CHA]
     assert harness.main([*base, "--min-paired", "1"]) == 0
     assert capsys.readouterr().out.strip().splitlines()[-1] == "verify ok"
-    # suite C pairs only one key (1001 missing for pi): 2 is not met
+    # suite C pairs only one key (1001 missing for the challenger): 2 is not met
     assert harness.main([*base, "--min-paired", "2"]) == 1
     out = capsys.readouterr().out
     assert "suite C: paired 1" in out
@@ -836,12 +840,12 @@ def test_cli_items_suite_a_then_pin_suite_c(
     s = _setup(tmp_path, pin_c=False, c_items=[])
     fac = Factory()
     c_args = ["items", "--suite", "C", "--tiers", "64k", "--per-tier", "1", "--first-seed", "1000"]
-    c_args += ["--counter", "server", "--base-url", "http://127.0.0.1:7128", "--out", "c.json"]
+    c_args += ["--counter", "server", "--base-url", "http://127.0.0.1:7145", "--out", "c.json"]
     # the test hard protocol lists suite C seeds [] -> rewrite with the seed we size
     text = s.hard.read_text().replace("seeds: []", "seeds:\n  - 1000")
     s.hard.write_text(text)
     assert harness.main(c_args, client_factory=fac) == 0
-    assert fac.made == [("http://127.0.0.1:7128", harness.DEFAULT_TIMEOUT_S)]
+    assert fac.made == [("http://127.0.0.1:7145", harness.DEFAULT_TIMEOUT_S)]
     assert fac.client.closed
     _, c_rows = harness.load_item_set(Path("c.json"))
     assert c_rows[0]["counter"] == "server"

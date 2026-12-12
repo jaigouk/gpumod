@@ -9,9 +9,9 @@ Operator rulings 2026-12-12:
 * R-proj: the projected suite B paired sd is ``max(sd_A, sd_C)``; suite B is
   GO only if that value is ``<= B_SD_THRESHOLD``. If either suite has no sd
   (fewer than two pairs) there is no projection and the decision is NO-GO.
-* R-knob: per-family knob decisions are *recorded* only, from the pi arm (the
-  challenger) only; the incumbent's family means are reported but never feed
-  :func:`knob_action` (FINDINGS Q1: do not calibrate on the incumbent).
+* R-knob: per-family knob decisions are *recorded* only, from the challenger
+  (the evaluated arm) only; the incumbent's family means are reported but never
+  feed :func:`knob_action` (FINDINGS Q1: do not calibrate on the incumbent).
 
 Missing keys are counted, never imputed (``stats.paired_diff``).
 """
@@ -38,8 +38,8 @@ ALPHA_ONE_SIDED: Final = 0.05  # ruling R2
 POWER: Final = 0.80  # ruling R2
 B_SD_THRESHOLD: Final = 0.35  # FINDINGS TL;DR / E4 exit
 B_SD_SOURCES: Final[tuple[SuiteId, ...]] = ("A", "C")  # R-proj: max over these suites
-KNOB_HIGH: Final = 0.80  # pi family mean above this -> make the family harder
-KNOB_LOW: Final = 0.30  # pi family mean below this -> make the family easier
+KNOB_HIGH: Final = 0.80  # challenger family mean above this -> make the family harder
+KNOB_LOW: Final = 0.30  # challenger family mean below this -> make the family easier
 PILOT_SUITES: Final[tuple[SuiteId, ...]] = ("A", "C")
 _DP: Final = 4
 
@@ -49,7 +49,7 @@ B_RULE_TEXT: Final = (
     "otherwise (including when either sd is missing) it is NO-GO."
 )
 KNOB_RULE_TEXT: Final = (
-    "Per suite A family, from the pi arm only: family mean > 0.80 -> harder, "
+    "Per suite A family, from the challenger arm only: family mean > 0.80 -> harder, "
     "< 0.30 -> easier, otherwise keep. Recorded only; no family file is edited."
 )
 
@@ -74,7 +74,7 @@ class SuiteSummary:
 @dataclass(frozen=True)
 class FamilyRow:
     family: str
-    pi_mean: float | None
+    challenger_mean: float | None
     incumbent_mean: float | None
     knob_action: KnobAction
 
@@ -159,12 +159,12 @@ def decide_b(projected_sd: float | None) -> Decision:
     return "GO" if projected_sd is not None and projected_sd <= B_SD_THRESHOLD else "NO-GO"
 
 
-def knob_action(pi_mean: float | None) -> KnobAction:
-    if pi_mean is None:
+def knob_action(challenger_mean: float | None) -> KnobAction:
+    if challenger_mean is None:
         return "no data"
-    if pi_mean > KNOB_HIGH:
+    if challenger_mean > KNOB_HIGH:
         return "harder"
-    if pi_mean < KNOB_LOW:
+    if challenger_mean < KNOB_LOW:
         return "easier"
     return "keep"
 
@@ -177,17 +177,17 @@ def _family_means(results: HardResults, arm: str) -> dict[str, float | None]:
 
 
 def family_rows(results: HardResults, *, incumbent: str, challenger: str) -> tuple[FamilyRow, ...]:
-    """Suite A family means; the knob action comes from the challenger (pi) ONLY."""
-    pi = _family_means(results, challenger)
+    """Suite A family means; the knob action comes from the challenger ONLY."""
+    cha = _family_means(results, challenger)
     inc = _family_means(results, incumbent)
     return tuple(
         FamilyRow(
             family=fam,
-            pi_mean=pi.get(fam),
+            challenger_mean=cha.get(fam),
             incumbent_mean=inc.get(fam),
-            knob_action=knob_action(pi.get(fam)),
+            knob_action=knob_action(cha.get(fam)),
         )
-        for fam in sorted(pi.keys() | inc.keys())
+        for fam in sorted(cha.keys() | inc.keys())
     )
 
 
@@ -247,7 +247,7 @@ def to_json(s: PilotSummary) -> str:
         "families": [
             {
                 "family": f.family,
-                "pi_mean": f.pi_mean,
+                "challenger_mean": f.challenger_mean,
                 "incumbent_mean": f.incumbent_mean,
                 "knob_action": f.knob_action,
             }
@@ -285,13 +285,13 @@ def render_markdown(s: PilotSummary) -> str:
         "## Pilot summary",
         "",
         f"- incumbent: `{inc}`",
-        f"- challenger (pi, calibration arm): `{cha}`",
+        f"- challenger (evaluated arm): `{cha}`",
         f"- hard protocol: `{s.hard_protocol_hash}`",
         "",
         "### Paired differences (challenger - incumbent)",
         "",
-        "| Suite | n paired | missing | mean inc | mean pi | diff mean | diff sd | "
-        "s/item inc | s/item pi | n required | wall min/arm inc | wall min/arm pi |",
+        "| Suite | n paired | missing | mean inc | mean cha | diff mean | diff sd | "
+        "s/item inc | s/item cha | n required | wall min/arm inc | wall min/arm cha |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     lines.extend(
@@ -311,12 +311,12 @@ def render_markdown(s: PilotSummary) -> str:
         "",
         KNOB_RULE_TEXT,
         "",
-        "| Family | pi mean | incumbent mean | knob action |",
+        "| Family | challenger mean | incumbent mean | knob action |",
         "|---|---|---|---|",
     ]
     for f in s.families:
         lines.append(
-            f"| {f.family} | {_f(f.pi_mean)} | {_f(f.incumbent_mean)} | {f.knob_action} |"
+            f"| {f.family} | {_f(f.challenger_mean)} | {_f(f.incumbent_mean)} | {f.knob_action} |"
         )
     if not s.families:
         lines.append("| (no suite A data) | n/a | n/a | no data |")
