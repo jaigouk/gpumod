@@ -108,6 +108,15 @@ names hs69.33, the fix). The original files are in git history.
 | caveling2-mini-nvfp4-dspark | 41.7 | 98.3 | 43 | 0 |
 | inkling2-mini-nvfp4-dspark | 57.3 | 100.0 | 34 | 0 |
 
+> **Erratum (gpumod-ckpk, fence-v2, 2026-12-12):** `qwen36-27b-mtp-q4-b96k/iter_01/L4` was
+> graded on an earlier draft fence. The fence-v2 rule (last self-contained answer fence,
+> gpumod-n40t.4) grades the final answer, which passes. This is a separate fix from the hs69.33
+> re-score above. Under fence-v2: L4 14/15 → 15/15. Under the current grader other levels of this
+> arm may also differ, so no arm total is restated here. Stored results are not re-scored:
+> `result_qwen36-27b-mtp-q4-b96k.json`, the artifacts, `REPORT.md`, `verdict.md` and every number
+> on this page are as first graded. Verdict unchanged: the verdict below does not rest on this
+> arm's single L4 level.
+
 The 95% CI is mean ± t·s/√n over the 15 iteration scores and is not clipped at the 100-point
 maximum, so an upper bound can exceed 100 (101.9 for two arms below).
 

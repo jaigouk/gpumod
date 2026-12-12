@@ -74,6 +74,16 @@ Each iteration runs the model through 5 coding tasks of increasing difficulty. T
 | L4    | Find & fix concurrency bug     | 15     | 27%         | **100%**       | 93%            | **100%**    |
 | L5    | Multi-file refactoring         | 10     | 13%         | 0%             | 0%             | 0%          |
 
+> **Erratum (gpumod-ckpk, fence-v2, 2026-12-12):** `qwen36-35b-a3b-iq4xs/iter_10/L4` was graded
+> on an earlier draft fence. The fence-v2 rule (last self-contained answer fence, gpumod-n40t.4)
+> grades the final answer, which passes. Under fence-v2: L4 14/15 → 15/15, so the IQ4_XS L4 pass
+> rate above (93%) and Key Finding 4 would read 100%, and the 50/100 outlier iteration in Key
+> Finding 2 would have failed L1 and L5 only. Under the current grader other levels of this arm
+> may also differ, so no arm total is restated here. Stored results are not re-scored:
+> `result_qwen36-35b-a3b-iq4xs.json`, the artifacts and every number on this page are as first
+> graded. Verdict unchanged: the recommendations rest on TPS, VRAM and the other arms, and the
+> change only narrows the gap between IQ4_XS and Q4_K_S.
+
 ## Key Findings
 
 1. **MoE dominates dense on every metric.** Qwen3.6-35B-A3B (Q4_K_S) scored 90/100 on every single iteration — zero variance across 15 runs. It is also 3.7x faster than the 27B dense model (173.7 vs 46.9 TPS) because only 3B of 35B params are active per token.

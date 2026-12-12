@@ -53,6 +53,14 @@ Per-level pass counts (of N iterations) and mean score.
 | laguna-s-2.1-q2kxl | 13/15 | 8/15 | 15/15 | 15/15 | 3/15 | 77.0 |
 | gemma4-26b-a4b-qat-q4 | 15/15 | 15/15 | 14/15 | 15/15 | 15/15 | 98.3 |
 
+> **Erratum (gpumod-ckpk, fence-v2, 2026-12-12):** `laguna-s-2.1-q2kxl/iter_03/L5` was graded on
+> an earlier draft fence. The fence-v2 rule (last self-contained answer fence, gpumod-n40t.4)
+> grades the final answer, which passes. Under fence-v2: L5 3/15 → 4/15. Under the current grader
+> other levels of this arm may also differ, so no arm total is restated here. Stored results are
+> not re-scored: `result_laguna-s-2.1-q2kxl.json`, the artifacts and every number on this page are
+> as first graded. Verdict unchanged: laguna-s-2.1-q2kxl still loses to gemma4-26b-a4b-qat-q4 on
+> coding, TPS and AgentWorld.
+
 ## AgentWorldBench (world-modeling)
 
 Five-dimensional reference-grounded judge, 0-100 per domain.
