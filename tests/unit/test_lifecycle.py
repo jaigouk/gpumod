@@ -112,6 +112,17 @@ def mock_preflight():
 
 
 @pytest.fixture
+def unit_state_inactive():
+    """Patch get_unit_state to "inactive" so stop() never calls the host's systemctl."""
+    with patch(
+        "gpumod.services.lifecycle.get_unit_state",
+        new_callable=AsyncMock,
+        return_value="inactive",
+    ) as mock:
+        yield mock
+
+
+@pytest.fixture
 def mock_registry() -> AsyncMock:
     """A mock ServiceRegistry with svc-a, svc-b, svc-c configured."""
     return _build_mock_registry()
@@ -218,6 +229,7 @@ class TestStartSkipsRunning:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("unit_state_inactive")
 class TestStopWithDependents:
     """Test stop(svc-a) with dependents: stops svc-c, then svc-b, then svc-a."""
 
@@ -241,6 +253,7 @@ class TestStopWithDependents:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("unit_state_inactive")
 class TestStopSkipsStopped:
     """Test that stop() skips already-stopped dependents."""
 
@@ -272,6 +285,7 @@ class TestStopSkipsStopped:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("unit_state_inactive")
 class TestRestart:
     """Test restart() calls stop then start in order."""
 
@@ -1143,6 +1157,7 @@ class TestPreflightLifecycle:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("unit_state_inactive")
 class TestDbInjection:
     """LifecycleManager accepts an optional db parameter via __init__."""
 
@@ -1243,3 +1258,88 @@ class TestDbInjection:
         mock_db.set_setting.assert_called_once()
         call_args = mock_db.set_setting.call_args
         assert call_args[0][0] == QUIESCE_LAST_HEAVY_STOP_KEY
+
+
+# ---------------------------------------------------------------------------
+# Test: stop() acts on systemd units the driver misreports as STOPPED (gpumod-r5u0)
+# ---------------------------------------------------------------------------
+
+
+class TestStopUnitNotInactive:
+    """A unit in auto-restart is ``activating``; drivers report it STOPPED.
+
+    stop() must consult the raw unit state so it is not skipped, and must
+    verify the unit actually left a live state afterwards.
+    """
+
+    @staticmethod
+    def _single(service: Service, state: ServiceState) -> tuple[AsyncMock, AsyncMock]:
+        registry = _build_mock_registry(services={service.id: service})
+        driver = _build_mock_driver(state=state)
+        registry.get_driver = lambda dtype: driver
+        return registry, driver
+
+    async def test_stop_stops_unit_in_auto_restart(self) -> None:
+        """Driver says STOPPED but the unit is activating -> driver.stop is called."""
+        service = _make_service(id="svc-x", vram_mb=0)
+        registry, driver = self._single(service, ServiceState.STOPPED)
+        states = iter(["activating", "inactive"])
+
+        with patch(
+            "gpumod.services.lifecycle.get_unit_state",
+            new_callable=AsyncMock,
+            side_effect=lambda unit: next(states),
+        ):
+            await LifecycleManager(registry, db=_build_mock_db()).stop("svc-x")
+
+        driver.stop.assert_called_once()
+
+    async def test_stop_raises_when_unit_still_live_after_stop(self) -> None:
+        """A unit that stays activating after stop is an error, not a success."""
+        service = _make_service(id="svc-x", vram_mb=0)
+        registry, driver = self._single(service, ServiceState.STOPPED)
+
+        with (
+            patch(
+                "gpumod.services.lifecycle.get_unit_state",
+                new_callable=AsyncMock,
+                return_value="activating",
+            ),
+            pytest.raises(LifecycleError) as exc_info,
+        ):
+            await LifecycleManager(registry, db=_build_mock_db()).stop("svc-x")
+
+        assert exc_info.value.operation == "stop"
+        assert exc_info.value.service_id == "svc-x"
+        assert "activating" in exc_info.value.reason
+        driver.stop.assert_called_once()
+
+    @pytest.mark.parametrize("unit_state", ["inactive", "failed", "unknown"])
+    async def test_stop_skips_inactive_failed_or_unknown_unit(self, unit_state: str) -> None:
+        """Driver STOPPED and unit not live -> skip, as before."""
+        service = _make_service(id="svc-x", vram_mb=0)
+        registry, driver = self._single(service, ServiceState.STOPPED)
+
+        with patch(
+            "gpumod.services.lifecycle.get_unit_state",
+            new_callable=AsyncMock,
+            return_value=unit_state,
+        ):
+            await LifecycleManager(registry, db=_build_mock_db()).stop("svc-x")
+
+        driver.stop.assert_not_called()
+
+    async def test_stop_without_unit_name_uses_driver_status_only(self) -> None:
+        """Services without a unit (docker) keep the driver-status path."""
+        service = _make_service(id="svc-x", vram_mb=0).model_copy(update={"unit_name": None})
+        registry, driver = self._single(service, ServiceState.STOPPED)
+
+        with patch(
+            "gpumod.services.lifecycle.get_unit_state",
+            new_callable=AsyncMock,
+            return_value="activating",
+        ) as mock_state:
+            await LifecycleManager(registry, db=_build_mock_db()).stop("svc-x")
+
+        driver.stop.assert_not_called()
+        mock_state.assert_not_called()

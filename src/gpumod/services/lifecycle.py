@@ -23,6 +23,12 @@ if TYPE_CHECKING:
 # States that indicate the process has exited and won't recover.
 _DEAD_STATES: frozenset[str] = frozenset({"failed", "inactive", "dead"})
 
+# Unit states in which systemd still owns a (possibly restarting) process.
+# A unit in auto-restart is "activating", which drivers report as STOPPED.
+_LIVE_STATES: frozenset[str] = frozenset(
+    {"active", "activating", "deactivating", "reloading", "refreshing"}
+)
+
 # Known fatal journal patterns → (category, suggestion).
 _FATAL_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
     (
@@ -287,14 +293,26 @@ class LifecycleManager:
         for svc in stop_order:
             driver = self._registry.get_driver(svc.driver)
 
-            # Skip already-stopped services
+            # Skip already-stopped services — unless systemd still holds the
+            # unit live (e.g. auto-restart reads as STOPPED to the driver).
             status = await driver.status(svc)
-            if status.state in (ServiceState.STOPPED, ServiceState.UNKNOWN):
+            if status.state in (ServiceState.STOPPED, ServiceState.UNKNOWN) and (
+                svc.unit_name is None or await get_unit_state(svc.unit_name) not in _LIVE_STATES
+            ):
                 logger.info("Service %r already stopped, skipping", svc.id)
                 continue
 
             logger.info("Stopping service %r", svc.id)
             await driver.stop(svc)
+
+            if svc.unit_name is not None:
+                state = await get_unit_state(svc.unit_name)
+                if state in _LIVE_STATES:
+                    raise LifecycleError(
+                        service_id=svc.id,
+                        operation="stop",
+                        reason=f"unit still {state} after stop",
+                    )
             logger.info("Service %r stopped", svc.id)
 
             from gpumod.services.heavy import is_heavy, record_heavy_stop
