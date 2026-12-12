@@ -113,7 +113,7 @@ def mock_preflight():
 
 @pytest.fixture
 def unit_state_inactive():
-    """Patch get_unit_state to "inactive" so stop() never calls the host's systemctl."""
+    """Patch get_unit_state to "inactive" so start()/stop() never call the host's systemctl."""
     with patch(
         "gpumod.services.lifecycle.get_unit_state",
         new_callable=AsyncMock,
@@ -157,6 +157,7 @@ def lifecycle(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("unit_state_inactive")
 class TestStartNoDeps:
     """Test start(svc-a) with no dependencies."""
 
@@ -177,6 +178,7 @@ class TestStartNoDeps:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("unit_state_inactive")
 class TestStartWithChain:
     """Test start(svc-c) with dependency chain a -> b -> c."""
 
@@ -196,6 +198,7 @@ class TestStartWithChain:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("unit_state_inactive")
 class TestStartSkipsRunning:
     """Test that start() skips already-running dependencies."""
 
@@ -502,6 +505,7 @@ class TestLifecycleError:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("unit_state_inactive")
 class TestStartWakesRouterService:
     """Test that start() calls driver.wake() for router-mode services."""
 
@@ -1061,6 +1065,7 @@ class TestLifecycleManagerWake:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("unit_state_inactive")
 class TestPreflightLifecycle:
     """Tests for preflight check integration in LifecycleManager.start()."""
 
@@ -1343,3 +1348,115 @@ class TestStopUnitNotInactive:
 
         driver.stop.assert_not_called()
         mock_state.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Test: start resets a failed unit (gpumod-l3i4)
+# ---------------------------------------------------------------------------
+
+
+class TestStartResetsFailedUnit:
+    """gpumod-l3i4: an explicit start overrides a tripped start limit.
+
+    Only a ``failed`` unit is reset, after the preflight and quiesce gates,
+    immediately before driver.start. An ``activating`` unit (auto-restart in
+    progress) keeps its crash-loop counter.
+    """
+
+    async def test_start_resets_failed_unit_before_driver_start(self) -> None:
+        registry = _build_mock_registry()
+        driver = _build_mock_driver()
+        registry.get_driver = lambda dtype: driver
+        order: list[str] = []
+        driver.start = AsyncMock(side_effect=lambda svc: order.append("driver.start"))
+
+        async def _reset(unit: str) -> None:
+            order.append(f"reset_failed:{unit}")
+
+        with (
+            patch(
+                "gpumod.services.lifecycle.get_unit_state",
+                new_callable=AsyncMock,
+                return_value="failed",
+            ),
+            patch(
+                "gpumod.services.lifecycle.reset_failed",
+                new_callable=AsyncMock,
+                side_effect=_reset,
+            ) as mock_reset,
+        ):
+            await LifecycleManager(registry, db=_build_mock_db()).start("svc-a")
+
+        mock_reset.assert_awaited_once_with("svc-a.service")
+        assert order == ["reset_failed:svc-a.service", "driver.start"]
+
+    @pytest.mark.parametrize("unit_state", ["inactive", "activating", "unknown"])
+    async def test_start_does_not_reset_unit_not_failed(self, unit_state: str) -> None:
+        registry = _build_mock_registry()
+        driver = _build_mock_driver()
+        registry.get_driver = lambda dtype: driver
+
+        with (
+            patch(
+                "gpumod.services.lifecycle.get_unit_state",
+                new_callable=AsyncMock,
+                return_value=unit_state,
+            ),
+            patch("gpumod.services.lifecycle.reset_failed", new_callable=AsyncMock) as mock_reset,
+        ):
+            await LifecycleManager(registry, db=_build_mock_db()).start("svc-a")
+
+        mock_reset.assert_not_awaited()
+        driver.start.assert_awaited_once_with(SVC_A)
+
+    async def test_start_does_not_reset_when_preflight_refuses(
+        self, mock_preflight: AsyncMock
+    ) -> None:
+        from gpumod.preflight import CheckResult
+
+        mock_preflight.return_value = (
+            {
+                "ram": CheckResult(
+                    passed=False,
+                    severity="error",
+                    message="System RAM critically low: 512 MB available",
+                    remediation="Close other applications",
+                ),
+            },
+            True,
+        )
+        registry = _build_mock_registry()
+        driver = _build_mock_driver()
+        registry.get_driver = lambda dtype: driver
+
+        with (
+            patch(
+                "gpumod.services.lifecycle.get_unit_state",
+                new_callable=AsyncMock,
+                return_value="failed",
+            ),
+            patch("gpumod.services.lifecycle.reset_failed", new_callable=AsyncMock) as mock_reset,
+            pytest.raises(LifecycleError, match="RAM"),
+        ):
+            await LifecycleManager(registry, db=_build_mock_db()).start("svc-a")
+
+        mock_reset.assert_not_awaited()
+        driver.start.assert_not_called()
+
+    async def test_start_without_unit_name_skips_reset(self) -> None:
+        svc = SVC_A.model_copy(update={"unit_name": None})
+        registry = _build_mock_registry(services={"svc-a": svc})
+        driver = _build_mock_driver()
+        registry.get_driver = lambda dtype: driver
+
+        with (
+            patch(
+                "gpumod.services.lifecycle.get_unit_state", new_callable=AsyncMock
+            ) as mock_state,
+            patch("gpumod.services.lifecycle.reset_failed", new_callable=AsyncMock) as mock_reset,
+        ):
+            await LifecycleManager(registry, db=_build_mock_db()).start("svc-a")
+
+        mock_state.assert_not_awaited()
+        mock_reset.assert_not_awaited()
+        driver.start.assert_awaited_once_with(svc)

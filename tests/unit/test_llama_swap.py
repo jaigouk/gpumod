@@ -1,12 +1,14 @@
 """Tests for the llama-swap routing renderer, unit and installer (gpumod-no7z.1).
 
 llama-swap (pinned v282) sits on one LAN port in front of the existing gpumod
-units. Each member's ``cmd`` is ``systemctl --user start --wait <unit>``, so
-every load still runs the member unit's preflight.
+units. Each member's ``cmd`` clears a failed unit (``reset-failed``) and then runs
+``systemctl --user start --wait <unit>``, so every load still runs the member
+unit's preflight.
 """
 
 from __future__ import annotations
 
+import shlex
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
@@ -78,20 +80,41 @@ def _render(routing: LlamaSwapRouting | None = None, presets: list[Service] | No
 # ---------------------------------------------------------------------------
 
 
+def _member_cmd(unit: str) -> str:
+    return (
+        f"/bin/sh -c 'systemctl --user is-failed --quiet {unit} && "
+        f"systemctl --user reset-failed {unit}; exec systemctl --user start --wait {unit}'"
+    )
+
+
 def test_render_member_cmd_uses_start_wait_and_stop() -> None:
     models = _render()["models"]
 
     assert set(models) == {"code-a", "pi-b"}
-    assert models["code-a"]["cmd"] == "systemctl --user start --wait code-a.service"
+    assert models["code-a"]["cmd"] == _member_cmd("code-a.service")
     assert models["code-a"]["cmdStop"] == "systemctl --user stop code-a.service"
-    assert models["pi-b"]["cmd"] == "systemctl --user start --wait pi-b.service"
+    assert models["pi-b"]["cmd"] == _member_cmd("pi-b.service")
     assert models["pi-b"]["cmdStop"] == "systemctl --user stop pi-b.service"
+
+
+def test_render_member_cmd_resets_failed_unit_then_start_wait() -> None:
+    # gpumod-l3i4: llama-swap v282 splits cmd with POSIX shlex, so this is three argv
+    # entries. A unit that tripped its start limit is cleared before start --wait.
+    cmd = _render()["models"]["code-a"]["cmd"]
+
+    assert shlex.split(cmd) == [
+        "/bin/sh",
+        "-c",
+        "systemctl --user is-failed --quiet code-a.service && "
+        "systemctl --user reset-failed code-a.service; "
+        "exec systemctl --user start --wait code-a.service",
+    ]
 
 
 def test_render_member_unit_defaults_to_preset_convention() -> None:
     svc = _svc("code-a", 7141).model_copy(update={"unit_name": None})
     models = _render(presets=[svc, PI])["models"]
-    assert models["code-a"]["cmd"] == "systemctl --user start --wait code-a.service"
+    assert models["code-a"]["cmd"] == _member_cmd("code-a.service")
 
 
 def test_render_proxy_is_loopback_member_port() -> None:

@@ -344,7 +344,8 @@ existing gpumod units, which move to loopback ports:
 
 ```
 LAN client ──model=X──► llama-swap :7140 (0.0.0.0)
-                            │ cmd:     systemctl --user start --wait <X unit>
+                            │ cmd:     sh -c 'is-failed <X unit> && reset-failed <X unit>;
+                            │                  exec systemctl --user start --wait <X unit>'
                             │ cmdStop: systemctl --user stop <X unit>
                             └─proxy──► gpumod unit X on 127.0.0.1:<port>
                                        (ExecStartPre preflight, GGML_CUDA_NO_PINNED=1)
@@ -361,6 +362,17 @@ LAN client ──model=X──► llama-swap :7140 (0.0.0.0)
   so a slot-watchdog `try-restart` does not look like a crash to llama-swap. A
   refused start (preflight, a bench block) makes `start --wait` exit non-zero
   at once.
+- **Refused start** (gpumod-l3i4). The llamacpp unit uses `Restart=on-abnormal`:
+  a preflight refusal (`ExecStartPre` exits 1) is one attempt that ends the unit
+  `failed`, with no auto-restart, while a crash by an unclean signal (SIGABRT,
+  SIGKILL, SIGSEGV) is still restarted. A unit that tripped its start limit
+  would refuse starts for up to `StartLimitIntervalSec`, so both explicit start
+  paths clear it first, and only when it is `failed`: `LifecycleManager.start`
+  runs `systemctl --user reset-failed` after the preflight and quiesce gates,
+  right before the driver start, and each member `cmd` is
+  `/bin/sh -c 'systemctl --user is-failed --quiet <unit> && systemctl --user
+  reset-failed <unit>; exec systemctl --user start --wait <unit>'`. An
+  `activating` unit (auto-restart in progress) keeps its crash-loop limit.
 - **One swap group** holds every member (at most one resident on the one
   card). `hooks.on_startup.preload` names the default member, so a member
   gpumod already started is owned by llama-swap and is stopped before another

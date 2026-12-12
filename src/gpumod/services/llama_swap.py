@@ -3,9 +3,13 @@
 gpumod-no7z.1, design (b) of spike gpumod-7ggy.1
 (``docs/research/20261212_router_mode_spike/FINDINGS.md`` Q1, Q5, Q6). One LAN
 port routes by the request's ``model`` name. llama-swap never starts a model
-process itself: each member's ``cmd`` is ``systemctl --user start --wait
-<unit>``, so every load still goes through the member's gpumod unit
-(``GGML_CUDA_NO_PINNED=1``, ``ExecStartPre`` preflight). ``start --wait`` on an
+process itself: each member's ``cmd`` is ``/bin/sh -c 'systemctl --user
+is-failed --quiet <unit> && systemctl --user reset-failed <unit>; exec systemctl
+--user start --wait <unit>'``, so every load still goes through the member's
+gpumod unit (``GGML_CUDA_NO_PINNED=1``, ``ExecStartPre`` preflight). The
+``reset-failed`` step (gpumod-l3i4) clears a unit that tripped its start limit,
+which would otherwise refuse swaps for up to ``StartLimitIntervalSec``; ``exec``
+keeps the ``start --wait`` process semantics. ``start --wait`` on an
 already-active unit is a no-op that blocks until the unit stops, and survives a
 ``systemctl restart`` (slot-watchdog ``try-restart``), measured 2026-12-12.
 
@@ -242,7 +246,12 @@ def _model_entry(
     unit = safe_unit_stem(service.unit_name or f"{service.id}.service") + ".service"
     proxy_host = "[::1]" if host == "::1" else "127.0.0.1"
     entry: dict[str, Any] = {
-        "cmd": f"systemctl --user start --wait {unit}",
+        # gpumod-l3i4: clear a unit that tripped its start limit, then start --wait.
+        # v282 splits cmd with POSIX shlex -> three argv entries; `unit` is a safe stem.
+        "cmd": (
+            f"/bin/sh -c 'systemctl --user is-failed --quiet {unit} && "
+            f"systemctl --user reset-failed {unit}; exec systemctl --user start --wait {unit}'"
+        ),
         "cmdStop": f"systemctl --user stop {unit}",
         "proxy": f"http://{proxy_host}:{service.port}",
         "checkEndpoint": service.health_endpoint,

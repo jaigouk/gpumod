@@ -49,6 +49,7 @@ ALLOWED_COMMANDS: frozenset[str] = frozenset(
         "enable",
         "disable",
         "show",
+        "reset-failed",
     }
 )
 
@@ -256,6 +257,11 @@ async def stop(unit: str, *, timeout_s: float = 30.0) -> None:
 async def restart(unit: str, *, timeout_s: float = 30.0) -> None:
     """Restart a systemd unit."""
     await systemctl("restart", unit, timeout_s=timeout_s)
+
+
+async def reset_failed(unit: str, *, timeout_s: float = 30.0) -> None:
+    """Clear a unit's ``failed`` state and its start-limit counter (gpumod-l3i4)."""
+    await systemctl("reset-failed", unit, timeout_s=timeout_s)
 
 
 async def try_restart(unit: str, *, timeout_s: float = 90.0) -> None:
