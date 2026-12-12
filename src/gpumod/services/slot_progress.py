@@ -228,7 +228,14 @@ class ServiceWatchState(BaseModel):
     unresponsive_since: datetime | None = None
     unresponsive_polls: int = 0
     last_action_at: datetime | None = None
+    #: Episodes already acted on (alert or restart), keyed by :func:`episode_key`.
     reported_episodes: tuple[str, ...] = ()
+    #: Episodes alerted during a restart cooldown: still eligible for a restart once the
+    #: cooldown ends (gpumod-w71w), but alerted only once.
+    cooldown_episodes: tuple[str, ...] = ()
+    #: Bumped on every watchdog restart. llama.cpp task ids restart at 0 per process, so
+    #: episode keys are scoped to a generation to avoid collisions across restarts.
+    restart_generation: int = 0
     unsupported_reported: bool = False
 
 
@@ -392,6 +399,9 @@ def _reset_progress(st: ServiceWatchState) -> None:
     st.tracks = {}
     st.unresponsive_since = None
     st.unresponsive_polls = 0
+    # A stale last-OK would widen the Xid window and misdate the snapshot (gpumod-w71w).
+    st.last_ok_at = None
+    st.last_ok_snapshot = ()
 
 
 def _wedged_slot(track: SlotTrack, slot: SlotSnapshot, now: datetime) -> WedgedSlot:
@@ -425,10 +435,15 @@ class ActionPolicy:
         state: ServiceWatchState,
         now: datetime,
     ) -> PlannedAction:
-        """Return the action for *decision*; each episode is acted on once."""
+        """Return the action for *decision*; each episode is acted on once.
+
+        A cooldown defers a restart, it does not cancel it: an episode alerted during
+        the cooldown is restarted once the cooldown has passed (gpumod-w71w).
+        """
         if decision.kind is None or config.action is WatchAction.OFF:
             return PlannedAction.NONE
-        if decision.episode is not None and decision.episode in state.reported_episodes:
+        key = episode_key(state, decision.episode) if decision.episode is not None else None
+        if key is not None and key in state.reported_episodes:
             return PlannedAction.NONE
         if config.action is WatchAction.ALERT:
             return PlannedAction.ALERT
@@ -436,11 +451,25 @@ class ActionPolicy:
             state.last_action_at is not None
             and _elapsed(state.last_action_at, now) < self._cooldown_seconds
         ):
+            if key is not None and key in state.cooldown_episodes:
+                return PlannedAction.NONE
             return PlannedAction.ALERT_COOLDOWN
         return PlannedAction.RESTART
 
 
+def episode_key(state: ServiceWatchState, episode: str) -> str:
+    """*episode* scoped to the current restart generation."""
+    return f"g{state.restart_generation}/{episode}"
+
+
 def remember_episode(state: ServiceWatchState, episode: str) -> ServiceWatchState:
     """Return *state* with *episode* recorded as reported (bounded history)."""
-    episodes = (*state.reported_episodes, episode)[-_MAX_REPORTED_EPISODES:]
+    episodes = (*state.reported_episodes, episode_key(state, episode))[-_MAX_REPORTED_EPISODES:]
     return state.model_copy(update={"reported_episodes": episodes})
+
+
+def remember_cooldown_episode(state: ServiceWatchState, episode: str) -> ServiceWatchState:
+    """Return *state* with *episode* recorded as alerted during the cooldown."""
+    key = episode_key(state, episode)
+    episodes = (*state.cooldown_episodes, key)[-_MAX_REPORTED_EPISODES:]
+    return state.model_copy(update={"cooldown_episodes": episodes})

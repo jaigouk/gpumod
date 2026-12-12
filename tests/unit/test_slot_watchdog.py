@@ -572,3 +572,88 @@ async def test_systemd_unit_control_delegates() -> None:
 
     active.assert_awaited_once_with("svc.service")
     restart.assert_awaited_once_with("svc.service", timeout_s=90.0)
+
+
+# --- gpumod-w71w: cooldown must defer a restart, not cancel it -----------------
+
+
+def _frozen(id_task: int, n_decoded: int = 5) -> SlotProbeResult:
+    return SlotProbeResult(
+        outcome=ProbeOutcome.OK,
+        slots=parse_slots(_slots_payload(n_decoded, id_task=id_task)),
+        http_status=200,
+    )
+
+
+async def test_wedge_starting_in_cooldown_is_restarted_after_cooldown(
+    state_dir: Path, kernel_log: FileKernelLog
+) -> None:
+    service = _service(unit_vars={"slot_watchdog": "restart"})
+    units = FakeUnits()
+    clock = Clock()
+    await _ticks(
+        5, service, FakeTarget(_ok()), state_dir=state_dir, units=units,
+        kernel_log=kernel_log, clock=clock,
+    )  # fmt: skip
+    assert units.restarts == ["svc.service"]
+
+    # The GPU wedges again right after the restart and stays frozen for 20 min.
+    clock.advance(POLL)
+    ticks = await _ticks(
+        40, service, FakeTarget(_frozen(99)), state_dir=state_dir, units=units,
+        kernel_log=kernel_log, clock=clock,
+    )  # fmt: skip
+
+    actions = [t[0].action for t in ticks]
+    assert PlannedAction.ALERT_COOLDOWN in actions
+    assert units.restarts == ["svc.service", "svc.service"]
+    # One cooldown alert per episode, not one per tick.
+    planned = [r["planned_action"] for r in _records(state_dir) if r["record_type"] == "wedge"]
+    assert planned[:3] == ["restart", "alert_cooldown", "restart"]
+    outcomes = [r for r in _records(state_dir) if r["record_type"] == "action_outcome"]
+    assert len(outcomes) == 2  # at most one restart per 900 s cooldown: no restart loop
+
+
+async def test_reused_task_id_after_restart_is_a_new_episode(
+    state_dir: Path, kernel_log: FileKernelLog
+) -> None:
+    # llama.cpp task ids restart at 0 in each process, so the restarted server can
+    # wedge on the same slot:id_task as the episode that triggered the restart.
+    service = _service(unit_vars={"slot_watchdog": "restart"})
+    units = FakeUnits()
+    clock = Clock()
+    await _ticks(
+        5, service, FakeTarget(_frozen(7)), state_dir=state_dir, units=units,
+        kernel_log=kernel_log, clock=clock,
+    )  # fmt: skip
+    assert units.restarts == ["svc.service"]
+
+    clock.advance(1000)  # past the 900 s cooldown
+    await _ticks(
+        5, service, FakeTarget(_frozen(7)), state_dir=state_dir, units=units,
+        kernel_log=kernel_log, clock=clock,
+    )  # fmt: skip
+
+    assert units.restarts == ["svc.service", "svc.service"]
+
+
+async def test_xid_window_not_older_than_current_observation_run(
+    state_dir: Path, kernel_log: FileKernelLog
+) -> None:
+    service = _service(unit_vars={"slot_watchdog": "alert"})
+    clock = Clock()
+    idle = SlotProbeResult(outcome=ProbeOutcome.OK, slots=(), http_status=200)
+    await _ticks(
+        1, service, FakeTarget(idle), state_dir=state_dir, units=FakeUnits(),
+        kernel_log=kernel_log, clock=clock,
+    )  # fmt: skip
+    clock.advance(6 * 3600)  # timer stopped for 6 h: history is not comparable
+    hung = SlotProbeResult(outcome=ProbeOutcome.UNRESPONSIVE, detail="ReadTimeout")
+    await _ticks(
+        5, service, FakeTarget(hung), state_dir=state_dir, units=FakeUnits(),
+        kernel_log=kernel_log, clock=clock,
+    )  # fmt: skip
+
+    (rec,) = _records(state_dir)
+    assert rec["xid"]["since"] >= (T0 + timedelta(hours=6)).isoformat().replace("+00:00", "Z")
+    assert rec["snapshot"]["taken_at"] is None

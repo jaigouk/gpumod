@@ -315,8 +315,10 @@ each service's existing loopback port.
   `/health` result, kernel Xid count since the task began; `null`, never 0, if
   the kernel log is unreadable)
 - Per preset: `alert` (log + record) or `restart` (`systemctl --user
-  try-restart` after a fresh active check; 900 s cooldown downgrades a second
-  wedge to an alert)
+  try-restart` after a fresh active check). The 900 s cooldown defers a
+  restart, it does not cancel it: a wedge seen during the cooldown is alerted
+  once and restarted when the cooldown ends if it is still frozen, so there is
+  at most one restart per 900 s.
 
 **Known limitation:** a wedge means the *whole server* froze. With
 `--parallel 2`, llama.cpp batches prompts in slot order, so one slot can sit

@@ -25,6 +25,8 @@ from gpumod.services.slot_progress import (
     WedgeDetector,
     WedgeKind,
     parse_slots,
+    remember_cooldown_episode,
+    remember_episode,
 )
 
 T0 = datetime(2026, 12, 12, 12, 0, 0, tzinfo=UTC)
@@ -521,6 +523,29 @@ class TestActionPolicy:
         cfg = _cfg(WatchAction.ALERT)
         state, decision = _wedge(cfg)
         assert decision.episode is not None
-        reported = state.model_copy(update={"reported_episodes": (decision.episode,)})
+        reported = remember_episode(state, decision.episode)
 
         assert ActionPolicy().choose(cfg, decision, reported, _at(120)) is PlannedAction.NONE
+
+    def test_cooldown_episode_alerted_once_then_restarted_after_cooldown(self) -> None:
+        # gpumod-w71w: a cooldown defers the restart, it must not cancel it.
+        cfg = _cfg(WatchAction.RESTART)
+        state, decision = _wedge(cfg)
+        assert decision.episode is not None
+        policy = ActionPolicy(cooldown_seconds=900.0)
+        cooling = state.model_copy(update={"last_action_at": _at(0)})
+        assert policy.choose(cfg, decision, cooling, _at(120)) is PlannedAction.ALERT_COOLDOWN
+
+        alerted = remember_cooldown_episode(cooling, decision.episode)
+        assert policy.choose(cfg, decision, alerted, _at(150)) is PlannedAction.NONE
+        assert policy.choose(cfg, decision, alerted, _at(901)) is PlannedAction.RESTART
+
+    def test_episode_from_previous_restart_generation_is_new(self) -> None:
+        # llama.cpp task ids restart at 0 per process: same slot:id_task, new episode.
+        cfg = _cfg(WatchAction.RESTART)
+        state, decision = _wedge(cfg)
+        assert decision.episode is not None
+        reported = remember_episode(state, decision.episode)
+        next_gen = reported.model_copy(update={"restart_generation": 1})
+
+        assert ActionPolicy().choose(cfg, decision, next_gen, _at(120)) is PlannedAction.RESTART
