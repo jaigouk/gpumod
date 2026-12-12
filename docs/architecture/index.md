@@ -1,6 +1,7 @@
 ---
 title: Architecture Overview
 description: System architecture for gpumod — a GPU service manager for ML workloads on single-GPU Linux systems.
+last_reviewed: 2026-12-12
 ---
 
 # gpumod Architecture
@@ -679,8 +680,9 @@ a subsequent model load can see "30GB needed vs 714MB free" and crash the system
 | **3** | Driver preflight (llama.cpp) | free_mb >= service.vram_mb + safety margin | `InsufficientVRAMError` |
 
 **Safety margin and iGPU sidecars (gpumod-k3mu, gpumod-bf7g):** layers 2 and 3 use one
-margin, `GPUMOD_VRAM_SAFETY_MARGIN_MB` (default 512), so a service that preflight admits
-can also be reached by `gpumod mode switch`. iGPU/Vulkan sidecars (`unit_vars.backend:
+margin, `GPUMOD_VRAM_SAFETY_MARGIN_MB` (code default 512; production on the eGPU host uses
+256, set in `~/.config/environment.d/` so the units' `ExecStartPre` sees it), so a service
+that preflight admits can also be reached by `gpumod mode switch`. iGPU/Vulkan sidecars (`unit_vars.backend:
 vulkan`, `Service.uses_discrete_gpu` false) use GTT from system RAM, so none of the three
 layers charges them against discrete VRAM; RAMCheck budgets them instead. Incoming
 services start discrete-GPU first, then sidecars (ties by id): a Vulkan sidecar takes a few

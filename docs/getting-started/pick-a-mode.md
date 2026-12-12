@@ -1,6 +1,7 @@
 ---
 title: Pick a Mode for Your Workload
 description: Decision guide for the bundled gpumod modes — by use case and by how much VRAM your GPU has.
+last_reviewed: 2026-12-12
 ---
 
 # Pick a Mode for Your Workload
@@ -112,3 +113,5 @@ picking a mode is picking a *validated* VRAM budget, not just a model.
 - [OpenAI-compatible clients](../user-guide/openai-clients.md) — connect a
   client once your mode is up
 - [CLI Reference](cli.md#gpumod-mode) — `mode create` for your own bundles
+- [Create or change a preset or mode](https://github.com/jaigouk/gpumod/blob/main/docs/internal/presets-workflow.md#9-create-a-mode)
+  — build your own mode or preset when no bundled one fits

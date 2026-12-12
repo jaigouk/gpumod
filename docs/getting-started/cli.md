@@ -1,6 +1,7 @@
 ---
 title: gpumod CLI Reference
 description: Complete command reference for gpumod — status, service, mode, simulate, model, template, plan, and tui commands for GPU service management.
+last_reviewed: 2026-12-12
 ---
 
 # CLI Reference
@@ -378,10 +379,12 @@ gpumod preflight all --service-id qwen36-27b-mtp-q4 --verbose
 
 With `--verbose` (`-v`), each check prints one `[check] PASS|FAIL: message`
 line to stdout. The VRAM line shows the declared MiB, any MTP overhead and the
-safety margin compared against free VRAM, for example:
+safety margin compared against free VRAM. For example, on the eGPU host's
+current driver (idle card 23649 MiB free, production margin 256 from
+`~/.config/environment.d/`):
 
 ```text
-[vram] PASS: VRAM OK: 19000 MB required +512 MB margin fits in 24080 MB free
+[vram] PASS: VRAM OK: 19000 MB required +256 MB margin fits in 23649 MB free
 ```
 
 Exit codes: `0` all checks pass, `1` at least one check failed, `2` unknown
@@ -460,6 +463,12 @@ first instead of refusing swaps for up to 300 s. `gpumod service start` does the
 same: it resets a `failed` unit after its own preflight, right before starting.
 Why llama-swap and not llama.cpp router mode:
 [Architecture, llama-swap router](../architecture/index.md#llama-swap-router).
+
+Adding a member: add a `members` entry (the preset id, plus any `aliases`) to
+the routing file for a loopback preset, check it with `gpumod llama-swap render`,
+then run `gpumod llama-swap install --yes` in a GPU window. The whole
+procedure for a new preset, from sizing to routing, is
+[Create or change a preset or mode](https://github.com/jaigouk/gpumod/blob/main/docs/internal/presets-workflow.md).
 
 The config is rendered from a routing file and the preset YAML files (the DB is
 not read). The routing file defaults to `routing/llama-swap.yaml` beside the
