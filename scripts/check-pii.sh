@@ -39,11 +39,12 @@ home_hits="$(printf '%s\n' "$added" \
 # (2) Project-specific forbidden strings (exact usernames / hostnames / real
 #     name) live in a GITIGNORED .pii-blocklist so the sensitive strings are NOT
 #     themselves committed into this gate. One extended-regex per line; blank
-#     lines and #-comments ignored.
+#     lines and #-comments ignored. Matched case-INSENSITIVELY, so a capitalised
+#     display name cannot slip past a lowercase entry (gpumod-eum7).
 if [ -f .pii-blocklist ]; then
     patterns="$(grep -vE '^[[:space:]]*(#|$)' .pii-blocklist || true)"
     if [ -n "$patterns" ]; then
-        block_hits="$(printf '%s\n' "$added" | grep -nEf <(printf '%s\n' "$patterns") || true)"
+        block_hits="$(printf '%s\n' "$added" | grep -inEf <(printf '%s\n' "$patterns") || true)"
         [ -n "$block_hits" ] && hits="${hits}\n${RED}[blocklist]${NC}\n${block_hits}"
     fi
 fi
