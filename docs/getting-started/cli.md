@@ -452,9 +452,12 @@ One LAN port that routes by the request's `model` name. A pinned
 [llama-swap](https://github.com/mostlygeek/llama-swap) (v282) runs as the
 infrastructure unit `gpumod-llama-swap.service` in front of the existing gpumod
 units. llama-swap never starts a model process itself: each member's `cmd` is
-`systemctl --user start --wait <unit>` and its `cmdStop` is
-`systemctl --user stop <unit>`, so every load still runs the member unit's
-preflight. Why llama-swap and not llama.cpp router mode:
+`/bin/sh -c 'systemctl --user is-failed --quiet <unit> && systemctl --user
+reset-failed <unit>; exec systemctl --user start --wait <unit>'` and its
+`cmdStop` is `systemctl --user stop <unit>`, so every load still runs the
+member unit's preflight, and a unit that tripped its start limit is cleared
+first instead of refusing swaps for up to 300 s. `gpumod service start` does the
+same: it resets a `failed` unit after its own preflight, right before starting. Why llama-swap and not llama.cpp router mode:
 [Architecture, llama-swap router](../architecture/index.md#llama-swap-router).
 
 The config is rendered from a routing file and the preset YAML files (the DB is

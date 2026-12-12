@@ -565,6 +565,15 @@ class TestDaemonReloadHardening:
 class TestLifecycleIntegration:
     """Tests that LifecycleManager calls UnitFileInstaller before starting services."""
 
+    @pytest.fixture(autouse=True)
+    def _no_host_systemctl(self) -> object:
+        """start() reads the raw unit state (gpumod-l3i4); never ask the host's systemctl."""
+        with patch(
+            "gpumod.services.lifecycle.get_unit_state",
+            AsyncMock(return_value="inactive"),
+        ) as mocked:
+            yield mocked
+
     @pytest.mark.asyncio
     async def test_lifecycle_calls_ensure_unit_file(self) -> None:
         """LifecycleManager.start should call ensure_unit_file for each service."""

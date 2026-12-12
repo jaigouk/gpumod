@@ -98,7 +98,6 @@ class TestCommandValidation:
             "unmask",
             "edit",
             "cat",
-            "reset-failed",
         ],
     )
     def test_reject_unknown_commands(self, bad_cmd: str) -> None:
@@ -504,3 +503,35 @@ class TestTryRestart:
 
         with pytest.raises(SystemdError):
             await systemd.try_restart("code.service")
+
+
+class TestResetFailed:
+    """gpumod-l3i4: an explicit start clears a unit that tripped its start limit."""
+
+    @patch("gpumod.services.systemd.asyncio.create_subprocess_exec")
+    async def test_reset_failed_runs_systemctl_user_reset_failed(
+        self, mock_exec: MagicMock
+    ) -> None:
+        from gpumod.services import systemd
+
+        mock_exec.return_value = _make_process_mock(returncode=0)
+
+        await systemd.reset_failed("code.service")
+
+        assert mock_exec.call_args[0] == (
+            "systemctl",
+            "--user",
+            "reset-failed",
+            "--",
+            "code.service",
+        )
+
+    async def test_reset_failed_rejects_invalid_unit_name(self) -> None:
+        from gpumod.services import systemd
+
+        with pytest.raises(ValueError, match="Invalid unit name"):
+            await systemd.reset_failed("code.service; rm -rf x")
+
+    def test_reset_failed_is_allowlisted(self) -> None:
+        assert "reset-failed" in ALLOWED_COMMANDS
+        _validate_command("reset-failed")  # Should not raise

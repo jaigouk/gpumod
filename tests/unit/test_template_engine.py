@@ -1409,3 +1409,33 @@ def test_start_limit_can_trip(template: Path) -> None:
         f"{template.name}: StartLimitIntervalSec={interval} <= "
         f"StartLimitBurst={burst} x RestartSec={restart_sec}"
     )
+
+
+# ── Refused start is not auto-restarted (gpumod-l3i4) ─────────────────
+
+
+def test_llamacpp_preflight_refusal_not_restarted(default_settings: dict[str, str]) -> None:
+    # gpumod-l3i4: a refusing ExecStartPre exits cleanly with 1. on-abnormal does not
+    # restart that (measured on systemd 259: failed, NRestarts=0), but still restarts a
+    # main process killed by an unclean signal (GGML_ABORT -> SIGABRT, OOM -> SIGKILL).
+    from gpumod.templates.engine import TemplateEngine
+
+    service = Service(
+        id="llama-refuse",
+        name="llama refuse",
+        driver=DriverType.LLAMACPP,
+        port=8080,
+        vram_mb=6000,
+        preflight_required=True,
+    )
+    settings = {**default_settings, "gpumod_bin": "/usr/local/bin/gpumod"}
+    result = TemplateEngine().render_service_unit(
+        service, settings, unit_vars={"model_path": "/models/x.gguf"}
+    )
+    service_section = result.split("[Service]", 1)[1].split("[Install]", 1)[0]
+    lines = [line.strip() for line in service_section.splitlines()]
+
+    assert "Restart=on-abnormal" in lines
+    assert "Restart=on-failure" not in lines
+    assert "RestartSec=30" in lines
+    assert "ExecStartPre=/usr/local/bin/gpumod preflight all --service-id llama-refuse" in lines
