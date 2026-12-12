@@ -356,11 +356,12 @@ class TestGsqArmSpecific:
         # gpumod-95i6 must not modify the production pi, q545 or bqt2 presets
         # (sha256 pinned 2026-12-07 at the same tree as gate G11's 32a287a check).
         # Prod pi re-pinned 2026-12-11 after gpumod-bsqm (922a29a), a
-        # comment-only header fix; its args are unchanged.
+        # comment-only header fix; its args are unchanged. Re-pinned 2026-12-12 after
+        # gpumod-no7z.2: pi moved to loopback behind llama-swap (unit_vars.host dropped).
         import hashlib
 
         pinned = """\
-qwen38-27b-pi-q4xl-mtp.yaml 8ece485c8acb146927a3a809cfc923a9f420634fe0b256f65e9739386502414b
+qwen38-27b-pi-q4xl-mtp.yaml 247d31f42deaca60447832a4d917a81b14235c011dafe59c036076e4aaf6612f
 qwen38-27b-pi-q4xl-mtp-nb.yaml 2ff982cba56d9be24797396c4debded4ed95a491ecf9212eaa36ab31132bbffa
 qwen4-35b-a3b-iq4xs.yaml c1a2c7b564e43756785ad217b6c9093b0fb3b6a1f79485e4909a5b3803df398a
 qwen4-35b-a3b-iq4xs-low.yaml 0bd91ddb79264acfdefc57c5e7720e4c437467a5c6e3143bc9e07cf3336bfecc

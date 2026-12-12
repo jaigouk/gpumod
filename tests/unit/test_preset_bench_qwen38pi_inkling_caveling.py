@@ -106,8 +106,9 @@ ARMS: dict[str, Arm] = {
     ),
 }
 _IDS = sorted(ARMS)
-# gpumod-lnel: arms that bind 0.0.0.0 instead of the bench block's localhost.
-_LAN_BOUND = frozenset({"qwen38-27b-pi-q4xl-mtp"})
+# gpumod-lnel bound pi on 0.0.0.0; gpumod-no7z.2 moved it back to loopback behind
+# llama-swap (LAN :7140), so no arm binds the LAN any more.
+_LAN_BOUND: frozenset[str] = frozenset()
 # Peak VRAM at the adopted config on the eGPU host (smoke/probes.jsonl, 2026-12-03):
 # hs69.30 max over the screen and full probes; hs69.8 for the arms that kept 98304.
 _MEASURED_PEAK_MB = {

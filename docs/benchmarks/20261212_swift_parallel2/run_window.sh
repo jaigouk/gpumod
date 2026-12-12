@@ -23,7 +23,14 @@
 #   - before: LAN apps + daily GPU agents stopped (then ACK_CLIENTS_OFF=1);
 #     /run/egpu-link-unsafe absent; the script runs the integrity checker (as the screen run).
 #   - per arm: page-cold load: `sync && echo 3 | sudo tee /proc/sys/vm/drop_caches`.
-# Restore (trap): stop arm unit, unblock prod, `gpumod mode switch code`, :7140 /health.
+# Restore (trap): stop arm unit, unblock, `gpumod mode switch code`, restart llama-swap if
+#   it was running, then member /health and LAN-port /health.
+#
+# gpumod-no7z.2 (2026-12-12): llama-swap owns LAN :7140 and the code unit is a loopback
+#   member on :7145 (arms inherit the unit's --port). `mode switch blank` is no longer
+#   isolation by itself: llama-swap restarts a member on the next LAN request. So the
+#   window blocks (RefuseManualStart) llama-swap AND both members, stops llama-swap before
+#   blank, and the trap restores llama-swap.
 set +e
 cd "$(git rev-parse --show-toplevel)" || exit 1
 export PYTHONUNBUFFERED=1
@@ -36,12 +43,16 @@ SP="$(mktemp -d)"
 if [ "$DRY_RUN" = "1" ]; then OUT="$SP/artifacts"; ISO="$SP/isolation.log"  # dry run writes nothing in the repo
 else OUT="$D/artifacts"; ISO="$D/isolation.log"; fi
 mkdir -p "$OUT"; RES="$OUT/results.jsonl"; HE="$OUT/host_events.jsonl"
-PROD=swift-qwen4-35b-gsq-iq3xxs-xhigh-code; PORT=7140; MODE=code
+PROD=swift-qwen4-35b-gsq-iq3xxs-xhigh-code; PORT=7145; MODE=code  # PORT: the member's loopback port
+PI=qwen38-27b-pi-q4xl-mtp
+LLAMA_SWAP=gpumod-llama-swap; LAN_PORT=7140
+BLOCKED_UNITS=("$LLAMA_SWAP" "$PROD" "$PI")  # llama-swap first: it would restart members
+LLAMA_SWAP_WAS_ACTIVE=0
 UNITFILE="$HOME/.config/systemd/user/$PROD.service"
 SIDECARS=(gguf-embedding-code-igpu bge-reranker-v2-m3)
 INTEGRITY="${EGPU_INTEGRITY:-/usr/local/sbin/egpu-link-integrity.sh}"
 EGPU_MARKER=/run/egpu-link-unsafe
-DROPIN_DIR="$XDG_RUNTIME_DIR/systemd/user/$PROD.service.d"; DROPIN="$DROPIN_DIR/99-bench-block.conf"
+dropin_dir() { echo "$XDG_RUNTIME_DIR/systemd/user/$1.service.d"; }
 BASE="http://127.0.0.1:$PORT"
 
 ts()  { date -Iseconds; }
@@ -59,18 +70,32 @@ is_descendant() { local p="$1"; while [ -n "$p" ] && [ "$p" != "0" ] && [ "$p" !
   [ "$p" = "$2" ] && return 0; p="$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)"; done; return 1; }
 
 BLOCK_ACTIVE=0; WD_PID=""; CUR=""; CLEANED=0
-block_prod() {
+block_units() {  # RefuseManualStart on llama-swap + both members (gpumod-no7z.2)
   printf '[Unit]\nRefuseManualStart=yes\n' > "$SP/99-bench-block.conf"
-  run install -D -m 0644 "$SP/99-bench-block.conf" "$DROPIN" || die "BLOCK install failed"
-  BLOCK_ACTIVE=1; run systemctl --user daemon-reload
+  BLOCK_ACTIVE=1
+  for u in "${BLOCKED_UNITS[@]}"; do
+    run install -D -m 0644 "$SP/99-bench-block.conf" "$(dropin_dir "$u")/99-bench-block.conf" \
+      || die "BLOCK install failed for $u"
+  done
+  run systemctl --user daemon-reload
   [ "$DRY_RUN" = "1" ] && return 0
-  [ "$(systemctl --user show -p RefuseManualStart --value "$PROD.service")" = "yes" ] || die "BLOCK not effective"
-  iso "BLOCK installed (RefuseManualStart=yes on $PROD.service)"
+  for u in "${BLOCKED_UNITS[@]}"; do
+    [ "$(systemctl --user show -p RefuseManualStart --value "$u.service")" = "yes" ] || die "BLOCK not effective on $u"
+  done
+  iso "BLOCK installed (RefuseManualStart=yes on ${BLOCKED_UNITS[*]})"
 }
-unblock_prod() {
+unblock_units() {
   [ "$BLOCK_ACTIVE" = "1" ] || return 0
-  run rm -f "$DROPIN"; run rmdir --ignore-fail-on-non-empty "$DROPIN_DIR"; run systemctl --user daemon-reload
-  BLOCK_ACTIVE=0; iso "UNBLOCK removed the $PROD drop-in"
+  for u in "${BLOCKED_UNITS[@]}"; do
+    run rm -f "$(dropin_dir "$u")/99-bench-block.conf"; run rmdir --ignore-fail-on-non-empty "$(dropin_dir "$u")"
+  done
+  run systemctl --user daemon-reload
+  BLOCK_ACTIVE=0; iso "UNBLOCK removed the drop-ins on ${BLOCKED_UNITS[*]}"
+}
+stop_llama_swap() {  # before blank: otherwise a LAN request restarts a member mid-window
+  systemctl --user is-active -q "$LLAMA_SWAP.service" && LLAMA_SWAP_WAS_ACTIVE=1
+  run systemctl --user stop "$LLAMA_SWAP.service"
+  iso "LLAMA_SWAP stopped (was_active=$LLAMA_SWAP_WAS_ACTIVE)"
 }
 watchdog() {  # $1=arm unit
   local u="$1" peak=0 seen=" " used main pid xn
@@ -101,12 +126,18 @@ stop_arm() {  # $1=unit
 cleanup() {
   [ "$CLEANED" = "1" ] && return 0; CLEANED=1
   [ -n "$WD_PID" ] && kill "$WD_PID" 2>/dev/null
-  stop_arm "$CUR"; unblock_prod
+  stop_arm "$CUR"; unblock_units
   echo "### restore: mode switch $MODE $(ts)"
   run uv run gpumod mode switch "$MODE" > "$SP/restore.log" 2>&1
+  [ "$LLAMA_SWAP_WAS_ACTIVE" = "1" ] && run systemctl --user start "$LLAMA_SWAP.service"
   if [ "$DRY_RUN" != "1" ]; then
     for _ in $(seq 1 60); do curl -sf "$BASE/health" >/dev/null && break; sleep 5; done
-    iso "RESTORE $PROD /health=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/health") (operator: check from a LAN client, restart LAN apps + agents)"
+    lan="n/a"
+    if [ "$LLAMA_SWAP_WAS_ACTIVE" = "1" ]; then
+      for _ in $(seq 1 12); do curl -sf "http://127.0.0.1:$LAN_PORT/health" >/dev/null && break; sleep 5; done
+      lan="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$LAN_PORT/health")"
+    fi
+    iso "RESTORE $PROD /health=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/health") llama-swap :$LAN_PORT /health=$lan (operator: check from a LAN client, restart LAN apps + agents)"
   fi
   iso "RUN_END contamination_lines=$(grep -c CONTAMINATION "$ISO") xid_now=$(xid_count) base=$XIDBASE"
   rm -rf "$SP"
@@ -122,7 +153,8 @@ iso "RUN_BEGIN dry_run=$DRY_RUN arms=[$ARMS] driver=$(head -1 /proc/driver/nvidi
 if [ "${ACK_CLIENTS_OFF:-0}" != "1" ] && [ "$DRY_RUN" != "1" ]; then
   die "set ACK_CLIENTS_OFF=1 after the LAN apps and daily GPU agents are stopped"
 fi
-block_prod
+block_units
+stop_llama_swap
 run uv run gpumod mode switch blank > "$SP/blank.log" 2>&1 || [ "$DRY_RUN" = "1" ] || die "mode switch blank failed"
 [ "$DRY_RUN" = "1" ] || sleep 10
 for sc in "${SIDECARS[@]}"; do iso "SIDECAR $sc=$(systemctl --user is-active "$sc" 2>/dev/null)"; done

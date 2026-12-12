@@ -369,10 +369,12 @@ class TestSwiftArmSpecific:
 
     def test_prior_bench_presets_untouched(self) -> None:
         # gpumod-n34r must not modify pi, the pi twin or the three ISTA GSQ presets
-        # (sha256 pinned 2026-12-11 at BASE e536031).
+        # (sha256 pinned 2026-12-11 at BASE e536031). Re-pinned once on purpose:
+        # gpumod-no7z.2 (2026-12-12) moved pi to loopback behind llama-swap (dropped
+        # unit_vars.host 0.0.0.0 + header note); the measured values are unchanged.
         pinned = {
             "qwen38-27b-pi-q4xl-mtp.yaml": (
-                "8ece485c8acb146927a3a809cfc923a9f420634fe0b256f65e9739386502414b"
+                "247d31f42deaca60447832a4d917a81b14235c011dafe59c036076e4aaf6612f"
             ),
             "qwen38-27b-pi-q4xl-mtp-nb.yaml": (
                 "2ff982cba56d9be24797396c4debded4ed95a491ecf9212eaa36ab31132bbffa"
