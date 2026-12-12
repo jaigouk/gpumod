@@ -48,6 +48,7 @@ from gpumod.services.slot_progress import (
     WedgeDetector,
     WedgedSlot,
     WedgeKind,
+    remember_cooldown_episode,
     remember_episode,
 )
 from gpumod.services.unit_installer import atomic_write_text
@@ -353,6 +354,8 @@ class SlotWatchdog:
                 service_id=service.id,
                 last_action_at=previous.last_action_at,
                 reported_episodes=previous.reported_episodes,
+                cooldown_episodes=previous.cooldown_episodes,
+                restart_generation=previous.restart_generation,
             )
         )
         return TickResult(
@@ -418,7 +421,10 @@ class SlotWatchdog:
             record.in_flight_requests,
             record.record_id,
         )
-        state = remember_episode(state, decision.episode)
+        if act is PlannedAction.ALERT_COOLDOWN:
+            state = remember_cooldown_episode(state, decision.episode)
+        else:
+            state = remember_episode(state, decision.episode)
 
         if act is not PlannedAction.RESTART:
             self._store.save(state)
@@ -433,7 +439,11 @@ class SlotWatchdog:
                 "tracks": {},
                 "unresponsive_since": None,
                 "unresponsive_polls": 0,
+                "last_ok_at": None,
+                "last_ok_snapshot": (),
                 "last_action_at": now,
+                "restart_generation": state.restart_generation + 1,
+                "cooldown_episodes": (),
             }
         )
         self._store.save(state)
