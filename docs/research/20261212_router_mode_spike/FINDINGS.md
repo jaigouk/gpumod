@@ -5,17 +5,18 @@
 **Host:** the eGPU host (one 24 GB card, PCIe Gen1 pinned, about 28.6 GB usable RAM shared
 with the iGPU sidecars)
 
-**Status: DESK PART ONLY.** Q1, Q5 and Q6 are answered from source and docs. **Q2, Q3 and Q4
-are placeholders.** Window C measures them (loopback :7150, at most 90 min; see
-[Window C runbook](#window-c-runbook)). Nothing on the GPU was touched for this draft: no
-llama-server start, no `gpumod mode switch`, no systemd change.
+**Status: MEASURED.** Q1, Q5 and Q6 are answered from source and docs. Q2, Q3 and Q4 were
+measured in window C on 2026-12-12 (loopback :7150, about 9 min of router time, prod blocked,
+0 new Xid lines, no contamination, :7140 restored to `/health` 200). Raw numbers are in
+[`artifacts/`](https://github.com/jaigouk/gpumod/tree/main/docs/research/20261212_router_mode_spike/artifacts).
 
-Recommendation: GO-WITH-CHANGES (PROVISIONAL, pending window C). Serve one LAN port
-(:7140) that routes by the request's model name. Prefer llama-swap in front of the existing
-gpumod units (design b), because every load then still runs gpumod preflight. llama.cpp
-router mode (design a) stays an acceptable alternative only if the operator accepts that
-child loads skip preflight (Q2) and window C shows the three conditions listed under
-[What window C decides](#what-window-c-decides).
+Recommendation: GO-WITH-CHANGES. Serve one LAN port (:7140) that routes by the request's
+model name, using llama-swap in front of the existing gpumod units (design b), so every load
+still runs gpumod preflight. Window C confirmed that llama.cpp router mode (design a) works
+mechanically (NO_PINNED inherited, full argv parity, clean stop), but its children skip
+preflight and the router also serves models from the local cache that nobody configured
+(F14). The operator accepted the measured swap cost (61-69 s to first token per switch on
+the one 24 GB card) on 2026-12-12. Implementation is filed outside the epic (S6).
 
 ## Why this spike
 
@@ -53,6 +54,7 @@ both.
 | F11 | The router answers `/health` itself and proxies `/slots`, `/metrics`, `/props` per model. **A GET with `?model=X` auto-loads X** unless `autoload=false` is given (or the router runs `--no-models-autoload`) | `server.cpp` `server_run_router`; `server-models.cpp` `proxy_get`, `is_autoload`, `router_validate_model` |
 | F12 | In router mode `model` is **required** and must match a section name or an alias (`alias = a,b`). In single-model mode it is ignored | README `/v1/chat/completions` "model: (Required in router mode)"; `server-models.cpp` alias parsing |
 | F13 | The router also exposes model management: `POST /models/load`, `POST /models/unload`, `POST /models` (download), `DELETE /models` | `server.cpp` `server_run_router`; README "POST /models/load" ff. |
+| F14 | **Measured:** with only `--models-preset`, `GET /models` also listed two models from the local llama.cpp download cache (`OuteAI/OuteTTS-0.2-500M-GGUF:Q8_0`, `ggml-org/WavTokenizer:F16`) that are in no preset. Any client can name them and trigger a load | window C `artifacts/models_initial.txt` |
 
 ## Q1 Fit with gpumod's model
 
@@ -141,22 +143,25 @@ that `run_window.sh` puts on the prod unit today.
 
 ## Q2 Preflight / freeze class
 
-> **PLACEHOLDER: measured in window C.** Commands: [W3](#w3-q2-child-environment-and-preflight).
-> Artifacts: `artifacts/child_environ.txt` (gate S2), `artifacts/child_tree.txt`,
-> `artifacts/cgroup_mem.tsv`.
+**Measured (window C, gate S2):**
 
-**Expected from source (to be confirmed or refuted):**
+- **`GGML_CUDA_NO_PINNED=1` is present** in the child's `/proc/<pid>/environ`, inherited from
+  the router unit's environment (F2). `artifacts/child_environ.txt` holds exactly
+  `CUDA_VISIBLE_DEVICES=0` and `GGML_CUDA_NO_PINNED=1`. Defence 1 survives router mode.
+- **No preflight runs per child.** The router journal has 0 preflight lines across all 7 child
+  loads. `ExecStartPre=gpumod preflight all` would run once, at router start, for the router's
+  own service id (F2, F10). RAMCheck, VRAMCheck and ModelFileCheck never see a child load,
+  and neither does the 10 s quiesce gate in `manager._wait_out_quiesce`. Defence 2 is lost.
+- For reference, W1 ran gpumod's preflight for both members by hand before the router
+  started: both passed (`artifacts/preflight_*.txt`; pi needs 23400 MB VRAM, 22599 MB RAM was
+  available). In router mode nothing would have run them.
+- **Memory per load** (`artifacts/cgroup_mem.tsv`): the router cgroup's `MemoryPeak` reached
+  20.3 GB with pi loaded and 20.4 GB with code, because mmap page cache is charged to the
+  memcg. This is the figure to size a `MemoryHigh=` bound from (option iii).
 
-- **No preflight per child.** `ExecStartPre=gpumod preflight all` runs once, at router start,
-  for the router's own service id. The router spawns children itself (F2, F10). RAMCheck,
-  VRAMCheck and ModelFileCheck never see a child load, and neither does the 10 s quiesce
-  gate in `manager._wait_out_quiesce`.
-- **`GGML_CUDA_NO_PINNED=1` is present** in each child's `/proc/<pid>/environ`, inherited
-  from the router unit's `Environment=` (F2). Since gpumod-56md this is what removes the
-  `cudaHostAlloc` freeze class itself.
-- What is lost is defence 2. A child load that a LAN request triggers can start an 18 GB
-  mmap (pi) at any moment, with no MemAvailable check. Today the same load needs
-  `gpumod mode switch`, where preflight can refuse.
+So a child load that a LAN request triggers can start a 20 GB mmap at any moment with no
+MemAvailable check. Today the same load needs `gpumod mode switch`, where preflight can
+refuse.
 
 **Options for per-child RAM safety (desk):**
 
@@ -180,50 +185,53 @@ get gpumod's own figures.
 
 ## Q3 Swap cost on one 24 GB card
 
-> **PLACEHOLDER: measured in window C.** Commands: [W4](#w4-q3-swap-latency-and-in-flight-behaviour).
-> Artifact: `artifacts/swap.jsonl`, at least 2 rows with `"switch_s"` (gate S3).
+**Measured (window C, gate S3; `artifacts/swap.jsonl`):**
 
-**Expected from source:**
+| Switch | Time to first token | Notes |
+|---|---|---|
+| none → code (first load) | 53.8 s | page cache partly warm |
+| code → code (warm reference) | 0.21 s | already loaded |
+| code → pi | **68.8 s** | pi files page-cold; peak 22932 MiB used |
+| pi → code | **60.8 s** | code files partly cached |
 
-- Code (about 21 GB) and pi (23.4 GB) cannot be resident together, so with `--models-max 1`
-  every switch is a cold child start.
-- Cold start means the old child exits (at most `stop-timeout`, 10 s, F8), then the new
-  child loads. Reference: code loaded in 52-53 s per arm in r1av's window
-  (`docs/benchmarks/20261212_swift_parallel2/isolation.log`, with page cache dropped
-  before each arm).
-- The RAM cannot cache both models' files, so switches are near page-cold, and the cost is
-  about the same in all three Q6 designs.
+- With `--models-max 1` only one model was ever resident (VRAM 20872 MiB with code, 22932 MiB
+  with pi, never both), confirming F8. The SSE log shows each swap as `unloaded` (exit 0) for
+  the old model in the same second as `loading` for the new one.
+- **The operator accepted 61-69 s per switch** (2026-12-12). During a switch, every client of
+  the incoming model waits; clients of the outgoing model get a cold load on their next
+  request.
 
-**In-flight behaviour (F7):**
+**In-flight behaviour: only partly exercised.**
 
-- A request to the other model while one is generating **waits** with no timeout. It is not
-  rejected, and the running request is never cut.
-- Steady code traffic on two slots can keep code busy without a break, so pi requests
-  starve. Alternating clients thrash: every alternation costs one cold load.
-- A **wedged** child (the 2026-12-11 class) keeps `req_count > 0` forever. Every request for
-  any other model then queues behind it. A wedge in router mode blocks **all** models, so
-  the gpumod-4vcz watchdog matters more.
+- The window's in-flight prompts were too short ("count to 50", about 2 s of decode), so the
+  busy model was already idle when the cross-model request arrived. Each "queued" request
+  therefore measured a plain cold switch (pi 69.5 s), not a wait behind a busy model.
+- **Measured:** a client that disconnects (20 s timeout) after its request has started a model
+  load does **not** cancel the load. The router finished loading code and evicted the idle pi
+  model anyway (SSE: pi `unloaded` at 17:13:11, code still `loading` 20 s later).
+- **Not measured, from source only (F7):** a request for another model while one generates
+  waits with no timeout, and the busy model is never evicted. The implementation ticket must
+  verify this with a long generation before cutover.
+- From source: a **wedged** child (the 2026-12-11 class) keeps `req_count > 0` forever, so
+  every request for any other model queues behind it. A wedge in router mode blocks **all**
+  models, which makes the gpumod-4vcz watchdog matter more.
 
 ## Q4 Parity
 
-> **PLACEHOLDER: measured in window C.** Commands: [W5](#w5-q4-argv-parity).
-> Artifact: `artifacts/argv_parity.txt` (gate S4).
+**Measured (window C, gate S4; `artifacts/argv_parity.txt`):** each child's
+`/proc/<pid>/cmdline` against the rendered prod unit's `ExecStart`, after normalising flag
+spellings (F6) and ignoring host, port, alias and `--log-colors`:
 
-**Expected differences (all explainable, none semantic):**
+| Member | Identical flags | Differences |
+|---|---|---|
+| code (`swift-qwen4-35b-gsq-iq3xxs-xhigh-code`) | 20 | `--temp 1.0` is spelled `--temperature 1.0` (same value) |
+| pi (`qwen38-27b-pi-q4xl-mtp`) | 17 | none; binary is v1.1.1 instead of the preset's v1.1.0 (F3) |
 
-- host, port and alias (F4);
-- flag spelling (F6): `--shard` for `--ple`, `--override-tensor` for `-ot`,
-  `--cache-type-k-draft` for `-ctkd`, `--model-draft` for `-md`, `--kv-unified` for `-kvu`;
-- option order;
-- `--log-colors`;
-- pi's binary path (v1.1.0 to v1.1.1, F3).
-
-**Must survive:**
-
-- the code member's MTP draft (`--spec-type draft-mtp --spec-draft-n-max 1`, q8_0 draft
-  KV), `--shard`, `--parallel 2 --kv-unified` and the xhigh `chat-template-kwargs` JSON;
-- pi's `--lora`, `--model-draft`, `--n-gpu-layers-draft 999`, `--flash-attn on` and the
-  `enable_thinking:false` JSON.
+Everything that had to survive did: code's MTP draft (`--spec-type draft-mtp
+--spec-draft-n-max 1`, q8_0 draft KV), `--shard`, `--parallel 2 --kv-unified` and the xhigh
+`chat-template-kwargs` JSON; pi's `--lora`, `--model-draft`, `--n-gpu-layers-draft 999`,
+`--flash-attn on` and its `enable_thinking:false` JSON. The INI's quoted JSON values reached
+the child intact.
 
 `gpumod.benchmarks.engine_argv --expect` does **not** fit this check. It requires every
 `llama-server` in the unit's cgroup to carry the flags, and the router process carries none
@@ -285,6 +293,11 @@ To guard a router, the follow-up needs four changes:
 `/health` stays the router's own answer (F11) and says nothing about a child, the same blind
 spot as today.
 
+**Cached models (F14).** Router mode as run here also offered two models from the local
+download cache to any client. A router deployment must restrict the model list to the preset
+(verify the v1.1.1 option for this) or prune the cache. Under design (b), llama-swap serves
+only the models in its config.
+
 Under design (b) the watchdog needs **no change**. Every member is still its own gpumod unit
 on its own loopback port.
 
@@ -342,31 +355,30 @@ Score: 2 = good, 1 = partial, 0 = weak.
   GGML_CUDA_NO_PINNED benchmark on the new floor".
 - Swap latency is about the same in all three because model load dominates.
 
-## What window C decides
+## What window C decided
 
-Window C measures design (a) only. Its numbers decide this:
+1. **S2 / Q2: passed.** `GGML_CUDA_NO_PINNED=1` reaches the child. Preflight does not run
+   per child, as predicted.
+2. **S4 / Q4: passed.** Full argv parity apart from one flag spelling and pi's binary.
+3. **S3 / Q3: measured.** 61-69 s per switch. **The operator accepted this.** Busy-queue
+   behaviour is from source only (see Q3).
+4. **Stop and cgroup: passed.** After `systemctl --user stop`, 0 router-spawned
+   `llama-server` processes and 0 MiB used. `MemoryPeak` 20.3-20.4 GB per loaded model.
 
-1. **S2 / Q2.** If `GGML_CUDA_NO_PINNED=1` is **absent** from a child's environ, (a) is
-   NO-GO outright, and the follow-up is (b) or nothing.
-2. **S4 / Q4.** If MTP draft, `--shard`, LoRA or `--parallel 2 --kv-unified` do not reach
-   the child argv (or the child fails to load from the INI), (a) is NO-GO.
-3. **S3 / Q3.** Measure:
-    - code to pi and pi to code switch time to first token;
-    - what a queued request sees while the other model generates;
-    - whether a cancelled queued request evicts anything.
-
-    If swapping on one card is unacceptable to the operator, the multi-model idea is
-    **NO-GO** for one 24 GB card. :7140 stays code-only (today's state), and the port wish is
-    met by "one model per host port".
-4. **Stop and cgroup.** `systemctl --user stop` must leave no `llama-server` and 0 MiB used.
-   Record `MemoryPeak` per load to size option (iii).
-
-If 1, 2 and 4 pass and 3 is acceptable, the final line becomes GO-WITH-CHANGES. It names (b),
-or (a) if the operator explicitly accepts the preflight gap with mitigations (i) and (iii).
-The follow-up ticket (no parent, `--deps discovered-from:gpumod-7ggy.1`) carries the Q1/Q5
-design points.
+Result: **GO-WITH-CHANGES, design (b) llama-swap over gpumod units.** Design (a) stays the
+fallback only if the operator explicitly accepts the preflight gap with mitigations (i) and
+(iii) and closes F14. The follow-up ticket (no parent, `discovered-from` gpumod-7ggy.1)
+carries the Q1/Q5 design points, the F14 restriction, an API-key decision, a client `model`
+audit, and a busy-queue test with a long generation.
 
 ## Window C runbook
+
+Run on 2026-12-12 with three fixes, which are applied in the blocks below:
+`--models-preset` takes an absolute path (`systemd-run` starts in `$HOME`); `iso` is a shell
+function and cannot be called from `xargs`; and the stop check counts only `llama-server`
+processes that did not exist before the router (the host also runs iGPU embedding and
+rerank containers). The in-flight prompts were too short to keep a model busy (see Q3); use
+a long generation when repeating them.
 
 Hard limits: **loopback :7150 only, `--models-max 1`, `load-on-startup = false`, at most
 90 min**. Isolation per the wave's hard constraint 3:
@@ -418,7 +430,7 @@ for P in $CODE $PI; do iso "BLOCK $P RefuseManualStart=$(systemctl --user show -
 
 cleanup() {
   systemctl --user stop $U.service 2>/dev/null; systemctl --user reset-failed $U.service 2>/dev/null
-  iso "ROUTER_STOP leftover_llama_server=$(pgrep -c -x llama-server || true) used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1) MiB"
+  iso "ROUTER_STOP leftover_llama_server=$(new_ls) used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1) MiB"
   for P in $CODE $PI; do rm -f "$XDG_RUNTIME_DIR/systemd/user/$P.service.d/99-bench-block.conf"; done
   systemctl --user daemon-reload; iso "UNBLOCK"
   uv run gpumod mode switch code > "$R/restore.log" 2>&1
@@ -450,9 +462,11 @@ done
 
 ```bash
 sed "s#~/#$HOME/#g" "$D/models.ini" > "$R/models.rendered.ini"     # never committed
+BASE_LS=" $(pgrep -x llama-server | tr '\n' ' ')"   # pre-existing (iGPU containers), excluded from stop checks
+new_ls() { local n=0; for p in $(pgrep -x llama-server); do case "$BASE_LS" in *" $p "*) ;; *) n=$((n+1));; esac; done; echo $n; }
 systemd-run --user --unit=$U --property=TimeoutStopSec=20 \
   --setenv=CUDA_VISIBLE_DEVICES=0 --setenv=GGML_CUDA_NO_PINNED=1 \
-  "$BIN" --models-preset "$R/models.rendered.ini" --models-max 1 --host 127.0.0.1 --port 7150
+  "$BIN" --models-preset "$PWD/$R/models.rendered.ini" --models-max 1 --host 127.0.0.1 --port 7150
 for _ in $(seq 1 30); do curl -sf $B/health >/dev/null && break; sleep 1; done
 curl -s $B/models | python3 -c 'import json,sys; [print(m["id"], m.get("status",{}).get("value")) for m in json.load(sys.stdin)["data"]]' | tee "$A/models_initial.txt"
 iso "ROUTER_UP pid=$(systemctl --user show -p MainPID --value $U.service) used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1) MiB"
@@ -496,8 +510,7 @@ ps -o pid,ppid,etimes,args --ppid "$RP" | sed "s#$HOME#~#g" > "$A/child_tree.txt
 tr '\0' '\n' < /proc/$CP/environ | grep -E '^(GGML_CUDA_NO_PINNED|CUDA_VISIBLE_DEVICES|LLAMA_ARG_)' \
   | sed "s#$HOME#~#g" > "$A/child_environ.txt"                        # gate S2
 iso "Q2 child=$CP NO_PINNED=$(grep -c '^GGML_CUDA_NO_PINNED=1$' "$A/child_environ.txt")"
-journalctl --user -u $U.service --since "$SINCE" --no-pager -o cat | grep -ciE 'preflight' \
-  | xargs -I{} iso "Q2 preflight_lines_in_router_journal={}"           # expected 0
+iso "Q2 preflight_lines_in_router_journal=$(journalctl --user -u $U.service --since "$SINCE" --no-pager -o cat | grep -ciE 'preflight')"   # expected 0
 printf 'model\tMemoryPeak\tMemoryCurrent\tMemAvailable_MiB\n' > "$A/cgroup_mem.tsv"
 cg() { printf '%s\t%s\t%s\t%s\n' "$1" "$(systemctl --user show -p MemoryPeak --value $U.service)" \
        "$(systemctl --user show -p MemoryCurrent --value $U.service)" "$(mem_avail_mib)" >> "$A/cgroup_mem.tsv"; }
@@ -528,8 +541,7 @@ iso "INFLIGHT code=$(cat "$R/inflight_code.json") pi=$(cat "$R/inflight_pi.json"
 # in-flight 2: a queued request whose client gives up must not evict the busy model
 ( req $PI 2048 > /dev/null ) & L=$!; sleep 5
 timeout 20 bash -c "$(declare -f req); B=$B req $CODE 16" > "$R/cancel.json" 2>&1; wait $L
-curl -s $B/models | python3 -c 'import json,sys; print([(m["id"], m.get("status",{}).get("value")) for m in json.load(sys.stdin)["data"]])' \
-  | xargs -0 -I{} iso "CANCEL after: {}"                                # expected: pi still loaded
+iso "CANCEL after: $(curl -s $B/models | python3 -c 'import json,sys; print([(m["id"], m.get("status",{}).get("value")) for m in json.load(sys.stdin)["data"]])')"   # expected: pi still loaded
 kill $SSE 2>/dev/null
 ```
 
@@ -588,7 +600,7 @@ spelling and the ignored keys.
 ```bash
 kill $WD 2>/dev/null
 systemctl --user stop $U.service
-sleep 2; iso "STOP_CHECK llama_server_procs=$(pgrep -c -x llama-server || true) used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1) MiB"
+sleep 2; iso "STOP_CHECK llama_server_procs=$(new_ls) used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1) MiB"
 # leaving the shell runs cleanup(): unblock, mode switch code, :7140 /health 200, host_events, RUN_END
 ```
 
