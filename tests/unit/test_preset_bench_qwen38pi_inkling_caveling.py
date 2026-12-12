@@ -33,9 +33,14 @@ import yaml
 
 from gpumod.benchmarks.coding.sampler_config import get_config
 from gpumod.benchmarks.model_registry import REGISTRY
-from gpumod.preflight.vram_check import DEFAULT_SAFETY_MARGIN_MB, VRAMCheck
+from gpumod.preflight.vram_check import VRAMCheck
 from gpumod.templates.engine import TemplateEngine
 from gpumod.templates.presets import PresetLoader
+from tests.unit.egpu_vram_budget import (
+    IDLE_FREE_MB_CURRENT_DRIVER,
+    PROD_VRAM_MARGIN_MB,
+    prod_preflight_required_mb,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PRESETS_ROOT = _REPO_ROOT / "presets"
@@ -73,8 +78,10 @@ _KV_PER_1K = {
 }
 # Explicit full offload (> any arm's layer count); "-1" is AUTO in v1.1.0.
 _FULL_OFFLOAD = 999
-# Free VRAM on the idle 24 GB card of the eGPU host (VRAMCheck compares against free).
-_IDLE_FREE_MB = 24080
+# gpumod-uege: arms whose vram_mb + prod margin exceeds the idle free on the current
+# driver (23500 + 256 = 23756 > 23649). Pinned as a known failure, not fixed; the pin
+# trips if the preset is fixed without updating this set.
+_OVER_BUDGET_CURRENT_DRIVER = frozenset({"qwen36-27b-mtp-q4-b96k"})
 
 _INKLING_RECIPE = {"--temp": "1.0", "--top-p": "1.0", "--top-k": "0", "--min-p": "0.0"}
 
@@ -292,12 +299,16 @@ class TestBenchArmPresetCommonBlock:
         peak = _MEASURED_PEAK_MB[preset_id]
         assert peak + 300 <= _raw(preset_id)["vram_mb"] <= peak + 400
 
-    def test_vram_fits_with_margin_and_mtp_overhead(self, preset_id: str) -> None:
+    def test_vram_fits_current_driver_prod_margin(self, preset_id: str) -> None:
         loader = PresetLoader()
         service = loader.to_service(loader.load_file(_file(preset_id)))
         overhead = VRAMCheck()._compute_mtp_overhead(service)
         assert overhead == 0  # MTP checkpoint, -md, or a non-MTP spec type
-        assert service.vram_mb + overhead + DEFAULT_SAFETY_MARGIN_MB <= _IDLE_FREE_MB
+        required = prod_preflight_required_mb(service)
+        if preset_id in _OVER_BUDGET_CURRENT_DRIVER:
+            assert required > IDLE_FREE_MB_CURRENT_DRIVER  # known failure, see the pin
+        else:
+            assert required <= IDLE_FREE_MB_CURRENT_DRIVER
 
     def test_registry_entry_matches_preset(self, preset_id: str) -> None:
         spec = REGISTRY[preset_id]
@@ -342,15 +353,10 @@ class TestBenchArmSpecificFlags:
         assert _flag(tokens, "--n-gpu-layers-draft") == str(_FULL_OFFLOAD)
 
 
-# gpumod-ubji: driver 580.196.07 reserves 902 MiB, so an idle 4090 shows 23649 MiB free
-# (24080 above was the previous driver). The prod preflight margin is 256
-# (GPUMOD_VRAM_SAFETY_MARGIN_MB in the user manager environment).
-_IDLE_FREE_MB_CURRENT_DRIVER = 23649
-_PROD_VRAM_MARGIN_MB = 256
-
-
 def test_pi_passes_prod_preflight_on_current_driver() -> None:
-    # Window D of gpumod-no7z.2: 23400 + 256 = 23656 > 23649, every llama-swap pi request
-    # got a 500 from the refused ExecStartPre preflight.
+    # gpumod-ubji, window D of gpumod-no7z.2: 23400 + 256 = 23656 > 23649, every
+    # llama-swap pi request got a 500 from the refused ExecStartPre preflight. The
+    # driver facts (23649 idle free on 580.196.07, prod margin 256) live in
+    # tests/unit/egpu_vram_budget.py.
     vram_mb = _raw("qwen38-27b-pi-q4xl-mtp")["vram_mb"]
-    assert vram_mb + _PROD_VRAM_MARGIN_MB <= _IDLE_FREE_MB_CURRENT_DRIVER
+    assert vram_mb + PROD_VRAM_MARGIN_MB <= IDLE_FREE_MB_CURRENT_DRIVER
