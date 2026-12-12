@@ -7,9 +7,9 @@ The config is rendered by :func:`render_llama_swap_config` and checked with
 ``llama-swap -validate`` as rendered. For the routing run only each member's
 ``cmd`` is swapped for a fake llama-server (the stdlib ``ThreadingHTTPServer``
 pattern of ``test_slot_watchdog_e2e.py``, run as its own process) and
-``cmdStop`` is dropped, so llama-swap SIGTERMs the fake on a swap, and the
-performance monitors are disabled so the test never polls the GPU. Proxy,
-checkEndpoint, aliases, the swap group and the preload hook stay as rendered.
+``cmdStop`` is dropped, so llama-swap SIGTERMs the fake on a swap. Proxy,
+checkEndpoint, aliases, the swap group, the preload hook and the disabled
+performance monitors (so neither prod nor this test polls the GPU) stay as rendered.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -46,7 +47,7 @@ pytestmark = pytest.mark.skipif(
 _FORBIDDEN_PORTS = frozenset({7121, 7140, 7145})
 
 _FAKE_SERVER = r"""
-import argparse, json, os
+import argparse, json, os, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ap = argparse.ArgumentParser()
@@ -79,6 +80,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         if self.path == "/v1/chat/completions":
+            delay = float(body.get("delay_s", 0))  # holds the request in flight
+            if delay:
+                time.sleep(delay)
             self._json({
                 "id": "x", "object": "chat.completion", "model": body.get("model"),
                 "served_by": args.name,
@@ -89,6 +93,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
 
+# Python's default listen backlog (5) resets a burst of upstream connects; that is
+# this fake's limit, not llama-swap's, so the concurrency test raises it.
+ThreadingHTTPServer.request_queue_size = 128
 ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
 """
 
@@ -127,11 +134,11 @@ def _alive(pid: int) -> bool:
     return True
 
 
-def _chat(port: int, model: str) -> tuple[int, dict[str, Any]]:
+def _chat(port: int, model: str, delay_s: float = 0.0) -> tuple[int, dict[str, Any]]:
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/v1/chat/completions",
         data=json.dumps(
-            {"model": model, "messages": [{"role": "user", "content": "hi"}]}
+            {"model": model, "messages": [{"role": "user", "content": "hi"}], "delay_s": delay_s}
         ).encode(),
         headers={"Content-Type": "application/json"},
         method="POST",
@@ -191,8 +198,8 @@ def stack(tmp_path: Path) -> Iterator[_Stack]:
             f"{sys.executable} -I {script} --port {port} --name {name} --pidfile {pidfiles[name]}"
         )
         del model["cmdStop"]
-    # Test only: no GPU monitors (v282 auto-detects nvidia-smi and polls it).
-    cfg["performance"] = {"disabled": True}
+    # As rendered (operator ruling, gpumod-no7z.2): no monitor polls nvidia-smi.
+    assert cfg["performance"] == {"disabled": True}
     config = tmp_path / "llama-swap.yaml"
     config.write_text(yaml.safe_dump(cfg, sort_keys=False))
 
@@ -261,3 +268,15 @@ def test_routes_by_model_name_and_swaps(stack: _Stack) -> None:
     pid_b = stack.pid("fake-b")
     assert pid_b is not None
     assert _alive(pid_b)
+
+
+def test_concurrency_queues_past_v282_default(stack: _Stack) -> None:
+    # v282's per-model concurrencyLimit defaults to 10 and answers the 11th in-flight
+    # request with an immediate 429. The render sets it explicitly (default 32), so 16
+    # requests held in flight at once all complete (review of gpumod-no7z.2).
+    n = 16
+    with ThreadPoolExecutor(max_workers=n) as pool:
+        results = list(pool.map(lambda _: _chat(stack.port, "fake-a", delay_s=2.0), range(n)))
+    statuses = sorted(status for status, _ in results)
+    assert statuses == [200] * n, statuses
+    assert {body.get("served_by") for _, body in results} == {"fake-a"}

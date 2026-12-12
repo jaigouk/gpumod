@@ -470,6 +470,7 @@ members:                      # model name = preset id; aliases = extra names
     aliases: [pi]
 preload: swift-qwen4-35b-gsq-iq3xxs-xhigh-code   # must be a member
 swap_group: true              # at most one member resident (only true for now)
+concurrency_limit: 32         # in-flight requests per member before a 429 (default 32)
 # api_keys_env: GPUMOD_LLAMA_SWAP_KEY   # optional: NAME of an env var, never a key
 ```
 
@@ -479,6 +480,11 @@ fastapi templates always bind `0.0.0.0`), a member on the listen port, an
 unknown preset id, and a duplicate model name or alias. With `api_keys_env`
 set, the config holds `apiKeys: ["${env.NAME}"]`; llama-swap refuses to start
 if `NAME` is not set in its environment.
+
+Each member gets `concurrencyLimit: <concurrency_limit>`. llama-swap v282's own
+default is 10: it answers the 11th in-flight request for a model with an immediate
+`429` rather than queueing it, while the bare llama-server it replaces queued every
+request beyond `--parallel`.
 
 ### llama-swap render
 

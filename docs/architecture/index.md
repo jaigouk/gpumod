@@ -364,6 +364,10 @@ LAN client ──model=X──► llama-swap :7140 (0.0.0.0)
   members are reachable only through llama-swap.
 - **No literal API key.** The routing file can only name an env var
   (`api_keys_env`), rendered as llama-swap's `${env.NAME}` macro.
+- **Explicit concurrency cap.** Every member renders `concurrencyLimit`
+  (routing `concurrency_limit`, default 32). v282's default of 10 would turn
+  the 11th in-flight request into an immediate 429, where the bare llama-server
+  queued it.
 
 **Why not llama.cpp router mode** (`llama-server --models-preset`): its
 children are started by the router itself, so they skip gpumod's preflight
