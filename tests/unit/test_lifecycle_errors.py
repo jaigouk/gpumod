@@ -517,6 +517,20 @@ class TestPreflightRunningServicesContext:
 # ── Quiesce gate integration ─────────────────────────────────────────────
 
 
+@pytest.fixture
+def unit_state_inactive():
+    """Patch get_unit_state to "inactive" so stop() never calls the host's systemctl."""
+    from unittest.mock import patch
+
+    with patch(
+        "gpumod.services.lifecycle.get_unit_state",
+        new_callable=AsyncMock,
+        return_value="inactive",
+    ) as mock:
+        yield mock
+
+
+@pytest.mark.usefixtures("unit_state_inactive")
 class TestQuiesceGate:
     """gpumod-jj0: quiesce gate blocks heavy starts within cooldown window."""
 
