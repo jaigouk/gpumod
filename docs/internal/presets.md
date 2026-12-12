@@ -230,6 +230,9 @@ unit_vars:
   error: the service is skipped and the tick exits 1.
 - `slot_watchdog_stall_seconds` must exceed one prompt batch at the preset's
   slowest prefill (`n_batch / t/s`); default 120 s.
+- An opted-in preset's `startup_timeout` must cover a cold load: a `/slots`
+  5xx streak (load/warmup) longer than `startup_timeout` + 300 s is flagged
+  `not_ready_timeout` and, with `restart`, restarted (gpumod-xljs).
 - Only single-model llamacpp presets with `/slots` enabled may opt in: no
   `models_dir` (router mode) and no `--no-slots`. A unit test enforces this.
   Do not opt in bench presets: a restart mid-run corrupts the benchmark.

@@ -711,3 +711,123 @@ async def test_one_service_raising_exit_code_1(state_dir: Path, kernel_log: File
     results = await _one_raising_tick(state_dir, kernel_log)
 
     assert tick_exit_code(results) == 1
+
+
+# --- gpumod-xljs: a server stuck answering /slots with 503 (load/warmup hang) ---
+
+#: startup_timeout 60 s + NOT_READY_MARGIN_SECONDS 300 s.
+NOT_READY_THRESHOLD = 360.0
+
+
+def _not_ready_service(action: str = "restart") -> Service:
+    service = _service(unit_vars={"slot_watchdog": action})
+    return service.model_copy(update={"startup_timeout": 60})
+
+
+def _not_ready() -> SlotProbeResult:
+    return SlotProbeResult(outcome=ProbeOutcome.NOT_READY, http_status=503)
+
+
+async def test_not_ready_past_startup_timeout_restarts(
+    state_dir: Path, kernel_log: FileKernelLog
+) -> None:
+    units = FakeUnits()
+
+    ticks = await _ticks(
+        13, _not_ready_service(), FakeTarget(_not_ready()), state_dir=state_dir,
+        units=units, kernel_log=kernel_log, clock=Clock(),
+    )  # fmt: skip
+
+    assert units.restarts == ["svc.service"]
+    wedge, outcome = _records(state_dir)
+    assert wedge["kind"] == "not_ready_timeout"
+    assert wedge["not_ready_seconds"] >= NOT_READY_THRESHOLD
+    assert wedge["config"]["not_ready_seconds"] == NOT_READY_THRESHOLD
+    assert wedge["planned_action"] == "restart"
+    assert outcome["record_type"] == "action_outcome"
+    assert outcome["record_id"] == wedge["record_id"]
+    assert outcome["result"] == "ok"
+    assert ticks[-1][0].verdict == "wedged"
+
+
+async def test_not_ready_within_startup_timeout_is_skipped(
+    state_dir: Path, kernel_log: FileKernelLog
+) -> None:
+    units = FakeUnits()
+
+    ticks = await _ticks(
+        12, _not_ready_service(), FakeTarget(_not_ready()), state_dir=state_dir,
+        units=units, kernel_log=kernel_log, clock=Clock(),
+    )  # fmt: skip
+
+    assert all(t[0].verdict == "skipped" for t in ticks)
+    assert all(t[0].detail == "not_ready" for t in ticks)
+    assert _records(state_dir) == []
+    assert units.restarts == []
+
+
+async def test_not_ready_record_xid_since_is_streak_start(
+    state_dir: Path, kernel_log: FileKernelLog
+) -> None:
+    await _ticks(
+        13, _not_ready_service(), FakeTarget(_not_ready()), state_dir=state_dir,
+        units=FakeUnits(), kernel_log=kernel_log, clock=Clock(),
+    )  # fmt: skip
+
+    wedge = _records(state_dir)[0]
+    assert wedge["xid"]["since"] == T0.isoformat().replace("+00:00", "Z")
+
+
+async def test_not_ready_alert_mode_alerts_once(
+    state_dir: Path, kernel_log: FileKernelLog
+) -> None:
+    units = FakeUnits()
+
+    await _ticks(
+        20, _not_ready_service("alert"), FakeTarget(_not_ready()), state_dir=state_dir,
+        units=units, kernel_log=kernel_log, clock=Clock(),
+    )  # fmt: skip
+
+    wedges = [r for r in _records(state_dir) if r["record_type"] == "wedge"]
+    assert len(wedges) == 1
+    assert wedges[0]["kind"] == "not_ready_timeout"
+    assert wedges[0]["planned_action"] == "alert"
+    assert units.restarts == []
+
+
+async def test_not_ready_restart_honours_cooldown(
+    state_dir: Path, kernel_log: FileKernelLog
+) -> None:
+    # The server stays at 503 after the restart: at most one restart per 900 s.
+    units = FakeUnits()
+
+    await _ticks(
+        44, _not_ready_service(), FakeTarget(_not_ready()), state_dir=state_dir,
+        units=units, kernel_log=kernel_log, clock=Clock(),
+    )  # fmt: skip
+
+    assert units.restarts == ["svc.service", "svc.service"]
+    planned = [r["planned_action"] for r in _records(state_dir) if r["record_type"] == "wedge"]
+    assert planned[:3] == ["restart", "alert_cooldown", "restart"]
+
+
+async def test_restart_resets_not_ready_streak(state_dir: Path, kernel_log: FileKernelLog) -> None:
+    units = FakeUnits()
+    clock = Clock()
+    service = _not_ready_service()
+    await _ticks(
+        13, service, FakeTarget(_not_ready()), state_dir=state_dir, units=units,
+        kernel_log=kernel_log, clock=clock,
+    )  # fmt: skip
+    assert units.restarts == ["svc.service"]
+    records_after_restart = len(_records(state_dir))
+
+    clock.advance(POLL)
+    ticks = await _ticks(
+        11, service, FakeTarget(_not_ready()), state_dir=state_dir, units=units,
+        kernel_log=kernel_log, clock=clock,
+    )  # fmt: skip
+
+    assert all(t[0].verdict == "skipped" for t in ticks)
+    assert len(_records(state_dir)) == records_after_restart
+    assert units.restarts == ["svc.service"]

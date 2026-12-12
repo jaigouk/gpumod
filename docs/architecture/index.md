@@ -310,6 +310,11 @@ each service's existing loopback port.
 - Flag `stalled` when **no** processing slot advanced for `stall_seconds`
   (120 s) **and** `min_stalled_polls` (3) polls; flag `unresponsive` when
   `/slots` times out the same way while `/health` may still be 200
+- Flag `not_ready_timeout` when `/slots` keeps answering 5xx (a hang during
+  model load or warmup) for longer than the preset's `startup_timeout` + 300 s
+  **and** for `min_stalled_polls` polls. Below that the tick stays `skipped`
+  (`not_ready`). The same restart, 900 s cooldown and deferred restart apply,
+  and a watchdog restart starts a fresh streak (gpumod-xljs)
 - Write one evidence record per wedge to
   `~/.local/state/gpumod/slot-watchdog/wedges.jsonl` (slot snapshot, durations,
   `/health` result, kernel Xid count since the task began; `null`, never 0, if

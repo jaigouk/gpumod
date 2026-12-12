@@ -34,6 +34,7 @@ from gpumod.models import DriverType
 from gpumod.services import systemd
 from gpumod.services.kernel_log import KernelLogError, scan_kernel_log
 from gpumod.services.slot_progress import (
+    NOT_READY_MARGIN_SECONDS,
     ActionPolicy,
     Decision,
     PlannedAction,
@@ -144,6 +145,7 @@ class WedgeRecord(BaseModel):
     wedged_slots: tuple[WedgedSlot, ...]
     snapshot: SnapshotEvidence
     unresponsive_seconds: float | None = None
+    not_ready_seconds: float | None = None
     health_ok: bool | None
     #: Processing slots in the last good snapshot: a restart kills all of them.
     in_flight_requests: int
@@ -339,7 +341,11 @@ class SlotWatchdog:
         )
         stall = ov.stall_seconds if ov.stall_seconds is not None else cfg.stall_seconds
         return WatchConfig(
-            action=action, stall_seconds=stall, min_stalled_polls=cfg.min_stalled_polls
+            action=action,
+            stall_seconds=stall,
+            min_stalled_polls=cfg.min_stalled_polls,
+            # A 5xx (load/warmup) streak past the start budget is a hang (gpumod-xljs).
+            not_ready_seconds=float(service.startup_timeout) + NOT_READY_MARGIN_SECONDS,
         )
 
     def _gate(
@@ -456,6 +462,8 @@ class SlotWatchdog:
                 "tracks": {},
                 "unresponsive_since": None,
                 "unresponsive_polls": 0,
+                "not_ready_since": None,
+                "not_ready_polls": 0,
                 "last_ok_at": None,
                 "last_ok_snapshot": (),
                 "last_action_at": now,
@@ -516,6 +524,7 @@ class SlotWatchdog:
             wedged_slots=decision.wedged,
             snapshot=snapshot,
             unresponsive_seconds=decision.unresponsive_seconds,
+            not_ready_seconds=decision.not_ready_seconds,
             health_ok=health_ok,
             in_flight_requests=sum(1 for s in state.last_ok_snapshot if s.is_processing),
             xid=xid,
@@ -553,13 +562,16 @@ def _xid_since(state: ServiceWatchState, decision: Decision, now: datetime) -> d
     """Start of the evidence window: the oldest wedged task's window start.
 
     For ``unresponsive`` the last good probe also bounds it (the fault happened
-    after the server last answered).
+    after the server last answered). For ``not_ready_timeout`` there are no
+    slots, so the start of the 5xx streak bounds it.
     """
     candidates = [w.window_start for w in decision.wedged]
     if decision.kind is WedgeKind.UNRESPONSIVE:
         fallback = state.last_ok_at or state.unresponsive_since
         if fallback is not None:
             candidates.append(fallback)
+    if decision.kind is WedgeKind.NOT_READY_TIMEOUT and state.not_ready_since is not None:
+        candidates.append(state.not_ready_since)
     return min(candidates, default=now)
 
 
