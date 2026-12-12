@@ -480,6 +480,84 @@ class TestDetectorUnresponsive:
         assert state.unsupported_reported is True
 
 
+def _not_ready_cfg() -> WatchConfig:
+    return WatchConfig(
+        action=WatchAction.RESTART,
+        stall_seconds=120.0,
+        min_stalled_polls=3,
+        not_ready_seconds=600.0,
+    )
+
+
+class TestDetectorNotReady:
+    """gpumod-xljs: a server stuck answering /slots with 5xx (load/warmup hang)."""
+
+    def test_not_ready_past_threshold_flags_not_ready_timeout(self) -> None:
+        not_ready = _outcome(ProbeOutcome.NOT_READY)
+        polls = [(i * POLL, not_ready) for i in range(21)]  # 0 .. 600 s
+
+        _, decisions = _run(polls, config=_not_ready_cfg())
+
+        last = decisions[-1]
+        assert last.kind is WedgeKind.NOT_READY_TIMEOUT
+        assert last.not_ready_seconds is not None
+        assert last.not_ready_seconds >= 600.0
+        assert last.episode is not None
+        assert last.episode.startswith("n:")
+        for d in decisions[:-1]:
+            assert d.kind is None
+            assert d.skipped_reason == "not_ready"
+
+    def test_not_ready_below_threshold_not_flagged(self) -> None:
+        not_ready = _outcome(ProbeOutcome.NOT_READY)
+        polls = [(i * POLL, not_ready) for i in range(20)]  # 0 .. 570 s
+
+        _, decisions = _run(polls, config=_not_ready_cfg())
+
+        assert all(d.kind is None for d in decisions)
+
+    def test_not_ready_clock_jump_alone_does_not_flag(self) -> None:
+        not_ready = _outcome(ProbeOutcome.NOT_READY)
+        polls = [(0.0, not_ready), (POLL, not_ready), (2 * POLL, not_ready), (1000.0, not_ready)]
+
+        state, decisions = _run(polls, config=_not_ready_cfg())
+
+        assert all(d.kind is None for d in decisions)
+        assert state.not_ready_since == _at(1000.0)
+        assert state.not_ready_polls == 1
+
+    def test_not_ready_never_flagged_without_threshold(self) -> None:
+        not_ready = _outcome(ProbeOutcome.NOT_READY)
+        polls = [(i * POLL, not_ready) for i in range(121)]  # 1 h
+
+        _, decisions = _run(polls)
+
+        assert all(d.kind is None for d in decisions)
+        assert all(d.skipped_reason == "not_ready" for d in decisions)
+
+    @pytest.mark.parametrize(
+        "outcome",
+        [
+            _ok(_snap(processing=False)),
+            _outcome(ProbeOutcome.DOWN),
+            _outcome(ProbeOutcome.UNRESPONSIVE),
+        ],
+        ids=["ok", "down", "unresponsive"],
+    )
+    def test_other_outcome_clears_not_ready_streak(self, outcome: SlotProbeResult) -> None:
+        not_ready = _outcome(ProbeOutcome.NOT_READY)
+        state, _ = _run(
+            [(0.0, not_ready), (POLL, not_ready), (2 * POLL, not_ready)],
+            config=_not_ready_cfg(),
+        )
+        assert state.not_ready_since == T0
+
+        state, _ = _run([(3 * POLL, outcome)], state=state, config=_not_ready_cfg())
+
+        assert state.not_ready_since is None
+        assert state.not_ready_polls == 0
+
+
 # ---------------------------------------------------------------------------
 # ActionPolicy
 # ---------------------------------------------------------------------------

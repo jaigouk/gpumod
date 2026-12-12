@@ -35,6 +35,10 @@ if TYPE_CHECKING:
 MIN_STALL_SECONDS = 60.0
 DEFAULT_STALL_SECONDS = 120.0
 DEFAULT_MIN_STALLED_POLLS = 3
+#: Added to a service's ``startup_timeout`` before a 5xx streak on /slots is flagged
+#: ``not_ready_timeout`` (gpumod-xljs). Generous on purpose: a slow cold load must
+#: never be restarted mid-load.
+NOT_READY_MARGIN_SECONDS = 300.0
 #: How many reported episode keys are remembered (once-per-episode reporting).
 _MAX_REPORTED_EPISODES = 32
 
@@ -173,6 +177,8 @@ class WatchConfig(BaseModel):
     action: WatchAction
     stall_seconds: float = DEFAULT_STALL_SECONDS
     min_stalled_polls: int = DEFAULT_MIN_STALLED_POLLS
+    #: A not-ready (5xx) streak this long is flagged; ``None`` never flags it.
+    not_ready_seconds: float | None = None
 
     @classmethod
     def from_unit_vars(cls, unit_vars: Mapping[str, Any]) -> WatchConfig:
@@ -227,6 +233,9 @@ class ServiceWatchState(BaseModel):
     last_ok_snapshot: tuple[SlotSnapshot, ...] = ()
     unresponsive_since: datetime | None = None
     unresponsive_polls: int = 0
+    #: Start and length of the current /slots 5xx (load/warmup) streak (gpumod-xljs).
+    not_ready_since: datetime | None = None
+    not_ready_polls: int = 0
     last_action_at: datetime | None = None
     #: Episodes already acted on (alert or restart), keyed by :func:`episode_key`.
     reported_episodes: tuple[str, ...] = ()
@@ -242,6 +251,7 @@ class ServiceWatchState(BaseModel):
 class WedgeKind(StrEnum):
     STALLED = "stalled"
     UNRESPONSIVE = "unresponsive"
+    NOT_READY_TIMEOUT = "not_ready_timeout"
 
 
 class WedgedSlot(BaseModel):
@@ -265,6 +275,7 @@ class Decision(BaseModel):
     kind: WedgeKind | None = None
     wedged: tuple[WedgedSlot, ...] = ()
     unresponsive_seconds: float | None = None
+    not_ready_seconds: float | None = None
     skipped_reason: str | None = None
     episode: str | None = None
 
@@ -296,7 +307,13 @@ class WedgeDetector:
         st.last_observed_at = now
 
         outcome = result.outcome
-        if outcome in (ProbeOutcome.DOWN, ProbeOutcome.NOT_READY):
+        if outcome is ProbeOutcome.NOT_READY:
+            since, polls = st.not_ready_since, st.not_ready_polls
+            _reset_progress(st)
+            st.not_ready_since = since or now
+            st.not_ready_polls = polls + 1
+            return st, self._observe_not_ready(st, now)
+        if outcome is ProbeOutcome.DOWN:
             _reset_progress(st)
             return st, Decision(skipped_reason=outcome.value)
         if outcome in (ProbeOutcome.UNSUPPORTED, ProbeOutcome.NEEDS_MODEL, ProbeOutcome.MALFORMED):
@@ -309,7 +326,26 @@ class WedgeDetector:
 
     # ------------------------------------------------------------------
 
+    def _observe_not_ready(self, st: ServiceWatchState, now: datetime) -> Decision:
+        """Flag a 5xx streak once it outlasts ``not_ready_seconds`` (gpumod-xljs)."""
+        assert st.not_ready_since is not None
+        threshold = self._config.not_ready_seconds
+        seconds = _elapsed(st.not_ready_since, now)
+        if (
+            threshold is None
+            or seconds < threshold
+            or st.not_ready_polls < self._config.min_stalled_polls
+        ):
+            return Decision(skipped_reason=ProbeOutcome.NOT_READY.value)
+        return Decision(
+            kind=WedgeKind.NOT_READY_TIMEOUT,
+            not_ready_seconds=seconds,
+            episode="n:" + st.not_ready_since.isoformat(),
+        )
+
     def _observe_unresponsive(self, st: ServiceWatchState, now: datetime) -> Decision:
+        st.not_ready_since = None
+        st.not_ready_polls = 0
         if st.unresponsive_since is None:
             st.unresponsive_since = now
         st.unresponsive_polls += 1
@@ -341,6 +377,8 @@ class WedgeDetector:
     ) -> Decision:
         st.unresponsive_since = None
         st.unresponsive_polls = 0
+        st.not_ready_since = None
+        st.not_ready_polls = 0
         st.unsupported_reported = False
         st.last_ok_at = now
         st.last_ok_snapshot = slots
@@ -399,6 +437,8 @@ def _reset_progress(st: ServiceWatchState) -> None:
     st.tracks = {}
     st.unresponsive_since = None
     st.unresponsive_polls = 0
+    st.not_ready_since = None
+    st.not_ready_polls = 0
     # A stale last-OK would widen the Xid window and misdate the snapshot (gpumod-w71w).
     st.last_ok_at = None
     st.last_ok_snapshot = ()
