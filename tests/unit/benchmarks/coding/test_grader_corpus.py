@@ -30,8 +30,14 @@ _FAIL = ValidationResult(passed=False, pass_rate=0.0, tests_passed=0, tests_tota
 def _git(cwd: Path, *args: str) -> None:
     # git_env() drops GIT_INDEX_FILE etc: under a git pre-commit hook the test's
     # subprocesses would otherwise read/write the real commit's lock index.
+    # Signing is off: the fixture must not depend on the user's commit.gpgsign / gpg-agent.
     subprocess.run(  # noqa: S603
-        ["git", *args], cwd=cwd, capture_output=True, text=True, check=True, env=git_env()
+        ["git", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=True,
+        env=git_env(),
     )
 
 
