@@ -24,11 +24,24 @@ An appendix (``--appendix NAME=PATH``) adds a ``gen:appendix-NAME`` block after
 stamped protocol hash differs from ``protocol_hash(P)``; a committed file is
 included verbatim and byte-checked on ``--check``.
 
+``--hard DIR`` (gpumod-qbtj) adds a ``gen:hard`` block under the heading
+"Harder suite (descriptive, not deciding)", between "Verdict" and the
+appendices. DIR is a harder-suite results directory in the E1 layout
+(``hard_<suite>_<arm>.json`` files, usually ``<bench_dir>/hard/``). Per suite
+and arm it shows the mean score and item count, the challenger-minus-incumbent
+paired diff with a 95% paired t CI, the paired n and the missing keys (listed,
+never imputed). It never enters the decision rule and carries no p-value. The
+parent protocol hash is labelled "matches" or "differs" against this run's
+protocol. A mixed-hash or empty dir, a duplicate key or an arm that is not a
+protocol arm is an input error (exit 2). Without ``--hard`` nothing changes; a
+README that already has ``gen:hard`` then fails ``--check`` ("unknown gen block
+hard", exit 1) and ``--write`` refuses it ("unexpected gen block(s)", exit 2).
+
 CLI::
 
     python -m gpumod.benchmarks.dedicated_report --bench-dir D --protocol P \
         --decision J [--triage T] [--probes F] [--launch-checks L] \
-        [--appendix NAME=PATH]... (--write README | --check README)
+        [--appendix NAME=PATH]... [--hard DIR] (--write README | --check README)
 
 Exit codes: 0 ok, 1 ``--check`` mismatch, 2 input error.
 """
@@ -50,15 +63,18 @@ from gpumod.benchmarks.decision import (
     load_probe_facts,
 )
 from gpumod.benchmarks.engine_argv import LaunchCheckRow
+from gpumod.benchmarks.hard.results import load_hard_results
 from gpumod.benchmarks.model_registry import REGISTRY
 from gpumod.benchmarks.protocol import load_protocol, protocol_hash
-from gpumod.benchmarks.stats import mean_ci
+from gpumod.benchmarks.stats import mean_ci, paired_ci, paired_diff
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
     from gpumod.benchmarks.decision import ProbeFacts
+    from gpumod.benchmarks.hard.results import HardItemResult
     from gpumod.benchmarks.protocol import BenchProtocol
+    from gpumod.benchmarks.stats import PairedDiff
 
 # ---------------------------------------------------------------------------
 # Block grammar
@@ -163,6 +179,73 @@ class FileAppendix:
 
 AppendixData = DirAppendix | FileAppendix
 
+HardKey = tuple[str, ...]
+HARD_GEN = "hard"
+HARD_HEADING = "Harder suite (descriptive, not deciding)"
+
+
+@dataclass(frozen=True)
+class HardData:
+    """Harder-suite scores for the descriptive ``gen:hard`` block (gpumod-qbtj)."""
+
+    hard_protocol_hash: str
+    parent_protocol_hash: str
+    # suite -> arm -> paired key -> score in [0, 1]; keys inserted sorted
+    scores: Mapping[str, Mapping[str, Mapping[HardKey, float]]]
+
+
+def hard_data_from_items(
+    items: Iterable[tuple[str, HardItemResult]],
+    *,
+    hard_protocol_hash: str,
+    parent_protocol_hash: str,
+) -> HardData:
+    """Group ``(arm, item)`` pairs by suite/arm; a duplicate (suite, arm, key) raises."""
+    grouped: dict[str, dict[str, dict[HardKey, float]]] = {}
+    for arm, item in items:
+        keyed = grouped.setdefault(item.suite, {}).setdefault(arm, {})
+        if item.key in keyed:
+            raise ValueError(
+                f"duplicate hard key {'/'.join(item.key)} for suite {item.suite}, arm {arm}"
+            )
+        keyed[item.key] = item.score
+    scores = {
+        suite: {arm: dict(sorted(keyed.items())) for arm, keyed in sorted(arms.items())}
+        for suite, arms in sorted(grouped.items())
+    }
+    return HardData(
+        hard_protocol_hash=hard_protocol_hash,
+        parent_protocol_hash=parent_protocol_hash,
+        scores=scores,
+    )
+
+
+def _load_hard(directory: Path) -> HardData:
+    """The sole E1 touchpoint: an E1 ``hard/`` results dir -> :class:`HardData`.
+
+    Loaded without ``expected_parent_hash`` so a foreign parent is labelled
+    "differs" in the block rather than refused.
+    """
+    results = load_hard_results(directory)
+    pairs = [
+        (arm, item)
+        for suite in results.suites()
+        for arm in results.arms(suite)
+        for item in results.files[(suite, arm)].items
+    ]
+    return hard_data_from_items(
+        pairs,
+        hard_protocol_hash=results.hard_protocol_hash,
+        parent_protocol_hash=results.parent_protocol_hash,
+    )
+
+
+def _check_hard_arms(hard: HardData, p: BenchProtocol) -> None:
+    arm_ids = {a.id for a in p.arms}
+    for arm in sorted({arm for arms in hard.scores.values() for arm in arms}):
+        if arm not in arm_ids:
+            raise ValueError(f"hard arm {arm} is not one of the protocol arms")
+
 
 @dataclass(frozen=True)
 class ReportInputs:
@@ -174,9 +257,10 @@ class ReportInputs:
     probes: Mapping[str, ProbeFacts] = field(default_factory=dict)
     launch_checks: tuple[LaunchCheckRow, ...] = ()
     appendices: Mapping[str, AppendixData] = field(default_factory=dict)
+    hard: HardData | None = None
 
     @classmethod
-    def load(
+    def load(  # noqa: PLR0913 - one keyword per CLI input file
         cls,
         *,
         bench_dir: Path,
@@ -186,6 +270,7 @@ class ReportInputs:
         probes: Path | None = None,
         launch_checks: Path | None = None,
         appendices: Mapping[str, Path] | None = None,
+        hard: Path | None = None,
     ) -> ReportInputs:
         """Load every input file. Raises OSError / ValueError on bad inputs."""
         p = load_protocol(protocol)
@@ -211,6 +296,9 @@ class ReportInputs:
             name: _load_appendix(name, path, bench_dir)
             for name, path in (appendices or {}).items()
         }
+        hard_data = None if hard is None else _load_hard(hard)
+        if hard_data is not None:
+            _check_hard_arms(hard_data, p)
         return cls(
             protocol=p,
             decision=decision_file,
@@ -218,6 +306,7 @@ class ReportInputs:
             probes=probe_facts or {},
             launch_checks=tuple(rows),
             appendices=appendix_data,
+            hard=hard_data,
         )
 
 
@@ -583,6 +672,78 @@ def _render_dir_appendix(appendix: DirAppendix, inputs: ReportInputs) -> str:
     return "\n".join(lines)
 
 
+def _hard_diff_cell(d: PairedDiff) -> str:
+    """Paired diff + 95% CI; no CI for one pair (a zero-width CI would mislead)."""
+    if d.n == 0:
+        return _DASH
+    if d.n == 1:
+        return _diff_cell(d.mean, None, 3)
+    return _diff_cell(d.mean, paired_ci(d, confidence=0.95), 3)
+
+
+def _hard_missing(inc: Mapping[HardKey, float], ch: Mapping[HardKey, float]) -> str:
+    """Unpaired keys of one challenger, both directions; "" when none."""
+    not_in_inc = sorted("/".join(k) for k in ch if k not in inc)
+    not_in_ch = sorted("/".join(k) for k in inc if k not in ch)
+    parts = []
+    if not_in_inc:
+        parts.append(f"not in incumbent: {', '.join(not_in_inc)}")
+    if not_in_ch:
+        parts.append(f"not in challenger: {', '.join(not_in_ch)}")
+    return "; ".join(parts)
+
+
+def _render_hard(hard: HardData, inputs: ReportInputs) -> str:
+    """The descriptive harder-suite block; never part of the decision rule."""
+    p = inputs.protocol
+    _check_hard_arms(hard, p)
+    own_hash = protocol_hash(p)
+    parent = (
+        "matches this run's protocol"
+        if hard.parent_protocol_hash == own_hash
+        else f"differs from this run's protocol `{own_hash}`"
+    )
+    lines = [
+        "Descriptive, not deciding: these numbers never enter the decision rule; the "
+        "verdict above comes only from the deciding endpoints. Diff is "
+        "challenger-minus-incumbent over paired keys only; CI is a 95% paired t "
+        "interval; scores are 0-1, 3 dp.",
+        "",
+        f"- Hard protocol: `{hard.hard_protocol_hash}`",
+        f"- Parent protocol: `{hard.parent_protocol_hash}` ({parent})",
+        "",
+        "| Suite | Arm | Mean | Items | Diff vs incumbent + 95% CI | Paired n | Missing keys |",
+        "|---|---|---:|---:|---:|---:|---:|",
+    ]
+    missing_lines: list[str] = []
+    for suite in sorted(hard.scores):
+        arms = hard.scores[suite]
+        inc_scores = arms.get(p.incumbent, {})
+        for arm_id in _arm_order(p):
+            scores = arms.get(arm_id)
+            if not scores:
+                continue
+            mean = sum(scores.values()) / len(scores)
+            head = f"| {suite} | {_cell(arm_id)} | {_fmt(mean, 3)} | {len(scores)} |"
+            if arm_id == p.incumbent:
+                lines.append(f"{head} {_DASH} | {_DASH} | {_DASH} |")
+                continue
+            d = paired_diff(inc_scores, scores)
+            lines.append(
+                f"{head} {_hard_diff_cell(d)} | {d.n} | {d.missing_in_a + d.missing_in_b} |"
+            )
+            missing = _hard_missing(inc_scores, scores)
+            if missing:
+                missing_lines.append(f"- {suite}, `{arm_id}`: {missing}")
+    lines.append("")
+    if missing_lines:
+        lines.extend(["Missing keys (listed, never imputed):", "", *missing_lines])
+    else:
+        lines.append("Missing keys: none.")
+    lines.append("")
+    return "\n".join(lines)
+
+
 _GEN_RENDERERS: Mapping[str, Callable[[ReportInputs], str]] = {
     "title": _render_title,
     "arms": _render_arms,
@@ -607,6 +768,8 @@ def render(inputs: ReportInputs) -> dict[str, str]:
             out[f"appendix-{name}"] = f"{_VERBATIM_PREFIX}{appendix.source}\n{appendix.content}"
         else:
             out[f"appendix-{name}"] = _render_dir_appendix(appendix, inputs)
+    if inputs.hard is not None:
+        out[HARD_GEN] = _render_hard(inputs.hard, inputs)
     return out
 
 
@@ -667,6 +830,10 @@ def write_readme(path: Path, rendered: Mapping[str, str], *, existing: str | Non
             prose_body = prose.get(section.prose, _PROSE_PLACEHOLDER)
             parts.append(_prose_block(section.prose, prose_body))
             parts.append("\n\n")
+    if HARD_GEN in rendered:
+        parts.append(f"## {HARD_HEADING}\n\n")
+        parts.append(_gen_block(HARD_GEN, rendered[HARD_GEN]))
+        parts.append("\n\n")
     for name in sorted(k for k in rendered if k.startswith("appendix-")):
         parts.append(f"## Appendix {name.removeprefix('appendix-')}\n\n")
         parts.append(_gen_block(name, rendered[name]))
@@ -748,6 +915,13 @@ def _parser() -> argparse.ArgumentParser:
         metavar="NAME=PATH",
         help="extra gen block; PATH may be a result-JSON directory or a file",
     )
+    p.add_argument(
+        "--hard",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="harder-suite results dir (E1 layout); adds a descriptive gen:hard block",
+    )
     out = p.add_mutually_exclusive_group(required=True)
     out.add_argument("--write", type=Path, default=None)
     out.add_argument("--check", type=Path, default=None)
@@ -776,6 +950,7 @@ def main(argv: list[str] | None = None) -> int:
             probes=args.probes,
             launch_checks=args.launch_checks,
             appendices=_appendix_args(args.appendix),
+            hard=args.hard,
         )
         rendered = render(inputs)
         if args.write is not None:
