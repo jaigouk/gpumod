@@ -37,9 +37,14 @@ import yaml
 
 from gpumod.benchmarks.coding.sampler_config import PI_TRAINING, get_config
 from gpumod.benchmarks.model_registry import REGISTRY
-from gpumod.preflight.vram_check import DEFAULT_SAFETY_MARGIN_MB, VRAMCheck
+from gpumod.preflight.vram_check import VRAMCheck
 from gpumod.templates.engine import TemplateEngine
 from gpumod.templates.presets import PresetLoader
+from tests.unit.egpu_vram_budget import (
+    IDLE_FREE_MB_CURRENT_DRIVER,
+    PROD_VRAM_MARGIN_MB,
+    prod_preflight_required_mb,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PRESETS_ROOT = _REPO_ROOT / "presets"
@@ -57,7 +62,6 @@ _S4 = "qwen38-27b-pi-q4xl-mtp-q6xl"
 _IDS = (_S1, _S2, _S3)
 
 _FULL_OFFLOAD = 999
-_IDLE_FREE_MB = 24080  # free VRAM on the blank 4090 (ladder rung 0, 2026-12-08)
 _CTX_FLOOR = 131072  # E2
 
 _OFF_KW = '{"enable_thinking":false}'
@@ -86,6 +90,12 @@ ARMS: dict[str, Arm] = {
     _S3: Arm(7139, f"{_MODELS}/Qwen3.8-27B-UD-Q5_K_XL.gguf", "non_thinking",
              147456, "q4_0", 23054, 18, False),
 }  # fmt: skip
+# Peaks re-measured on the current driver (gpumod-uege). Arm.peak_mb stays the
+# 2026-12-08 probe-row peak (test_arms_match_adopted_probe_rows pins it to
+# probes.jsonl); an entry here overrides it for the vram_mb pin only.
+_PEAK_CURRENT_DRIVER_MB: dict[str, int] = {
+    _S3: 23044,  # 2026-12-12 window, driver 580.196.07, ~141K-token prompt (gpumod-uege W1)
+}
 
 
 def _file(preset_id: str) -> Path:
@@ -186,15 +196,19 @@ class TestPiOptionsCommonBlock:
         assert re.search(r"^kv_cache_per_1k: \d+\s+# measured", text, re.MULTILINE)
 
     def test_vram_mb_matches_measured_peak(self, preset_id: str) -> None:
-        peak = ARMS[preset_id].peak_mb
+        peak = _PEAK_CURRENT_DRIVER_MB.get(preset_id, ARMS[preset_id].peak_mb)
         assert peak + 300 <= _raw(preset_id)["vram_mb"] <= peak + 400
 
-    def test_vram_fits_with_margin(self, preset_id: str) -> None:
+    def test_vram_fits_current_driver_prod_margin(self, preset_id: str) -> None:
+        # gpumod-uege: model REAL preflight (vram_mb + MTP overhead + prod margin 256)
+        # against the idle free on the current driver, not the code-default margin
+        # against the previous driver's 24080.
         service = PresetLoader().to_service(PresetLoader().load_file(_file(preset_id)))
-        overhead = VRAMCheck()._compute_mtp_overhead(service)
         # -md declares the drafter on S1/S2 (no separate charge); S3 has no MTP at all.
-        assert overhead == 0
-        assert service.vram_mb + overhead + DEFAULT_SAFETY_MARGIN_MB <= _IDLE_FREE_MB
+        assert VRAMCheck()._compute_mtp_overhead(service) == 0
+        required = prod_preflight_required_mb(service)
+        assert required == service.vram_mb + PROD_VRAM_MARGIN_MB
+        assert required <= IDLE_FREE_MB_CURRENT_DRIVER
 
     def test_registry_entry_matches_preset(self, preset_id: str) -> None:
         spec = REGISTRY[preset_id]
