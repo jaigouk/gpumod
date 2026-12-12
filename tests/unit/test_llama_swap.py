@@ -126,6 +126,31 @@ def test_render_health_check_timeout_covers_slowest_member() -> None:
     assert _render()["healthCheckTimeout"] == 300
 
 
+def test_render_disables_performance_monitoring() -> None:
+    # Operator ruling (gpumod-no7z.2): v282 auto-detects nvidia-smi and polls it while a
+    # model is loaded; no extra GPU client on the Gen1 eGPU, so all monitors are off.
+    assert _render()["performance"] == {"disabled": True}
+
+
+def test_render_concurrency_limit_default_on_every_member() -> None:
+    # v282's per-model default is 10 and the 11th in-flight request gets an immediate
+    # 429; a bare llama-server queued them all. Render it explicitly (review, no7z.2).
+    for model in _render()["models"].values():
+        assert model["concurrencyLimit"] == 32
+
+
+def test_render_concurrency_limit_from_routing() -> None:
+    for model in _render(_routing(concurrency_limit=4))["models"].values():
+        assert model["concurrencyLimit"] == 4
+
+
+@pytest.mark.parametrize("bad", [0, -1])
+def test_routing_rejects_concurrency_limit_below_one(bad: int) -> None:
+    # 0 would mean "v282 default", silently undoing the explicit cap.
+    with pytest.raises(ValidationError):
+        _routing(concurrency_limit=bad)
+
+
 def test_render_aliases_carried() -> None:
     models = _render()["models"]
 

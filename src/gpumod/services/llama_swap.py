@@ -19,6 +19,10 @@ v282 binary's ``--help``:
   current form; a top-level ``groups:`` is the legacy spelling);
 - ``hooks.on_startup.preload`` (a list of model ids);
 - ``healthCheckTimeout`` (seconds, global, minimum 15, default 120);
+- ``models.<id>.concurrencyLimit`` (in-flight requests per model, default 10;
+  above it v282 answers an immediate 429 instead of queueing);
+- ``performance.disabled`` (``true`` stops every monitor; auto-detect would poll
+  ``nvidia-smi`` while a model is loaded);
 - ``apiKeys`` entries as ``${env.NAME}`` macros (v282 refuses to load the
   config if ``NAME`` is unset);
 - CLI ``--config <file> --listen <host:port>``.
@@ -61,6 +65,11 @@ LLAMA_SWAP_MARKER_ID = "llama-swap"
 SWAP_GROUP = "gpumod"
 #: llama-swap v282 clamps healthCheckTimeout below this.
 _MIN_HEALTH_CHECK_TIMEOUT = 15
+#: Per-member in-flight cap rendered when the routing file sets none. v282's own
+#: default is 10, past which it answers 429 at once; the bare llama-server it replaces
+#: queued without limit beyond ``--parallel``. 32 keeps LAN fan-out queueing in
+#: llama-server (gpumod-no7z.2 review) while still bounding a runaway client.
+DEFAULT_CONCURRENCY_LIMIT = 32
 
 _CONFIG_HEADER = (
     f"# Managed by gpumod (service: {LLAMA_SWAP_MARKER_ID}). Rendered by gpumod llama-swap "
@@ -133,6 +142,8 @@ class LlamaSwapRouting(BaseModel):
     swap_group: Literal[True] = True
     #: Name of an env var holding the API key (ruling L1); never a literal key.
     api_keys_env: str | None = None
+    #: In-flight requests per member before llama-swap answers 429 (v282 default 10).
+    concurrency_limit: int = Field(default=DEFAULT_CONCURRENCY_LIMIT, ge=1)
 
     @field_validator("listen")
     @classmethod
@@ -211,7 +222,9 @@ def _bound_host(service: Service) -> str | None:
     return str(host)
 
 
-def _model_entry(service: Service, member: LlamaSwapMember, listen_port: int) -> dict[str, Any]:
+def _model_entry(
+    service: Service, member: LlamaSwapMember, listen_port: int, concurrency_limit: int
+) -> dict[str, Any]:
     host = _bound_host(service)
     if host not in _LOOPBACK_HOSTS:
         bound = host if host is not None else f"all interfaces ({service.driver} template)"
@@ -233,6 +246,7 @@ def _model_entry(service: Service, member: LlamaSwapMember, listen_port: int) ->
         "cmdStop": f"systemctl --user stop {unit}",
         "proxy": f"http://{proxy_host}:{service.port}",
         "checkEndpoint": service.health_endpoint,
+        "concurrencyLimit": concurrency_limit,
     }
     if member.aliases:
         entry["aliases"] = list(member.aliases)
@@ -257,11 +271,17 @@ def render_llama_swap_config(routing: LlamaSwapRouting, presets: Iterable[Servic
         raise LlamaSwapConfigError(msg)
 
     members = [(by_id[m.preset], m) for m in routing.members]
-    models = {svc.id: _model_entry(svc, m, routing.listen_port) for svc, m in members}
+    models = {
+        svc.id: _model_entry(svc, m, routing.listen_port, routing.concurrency_limit)
+        for svc, m in members
+    }
     slowest = max(svc.startup_timeout for svc, _ in members)
 
     config: dict[str, Any] = {
         "healthCheckTimeout": max(_MIN_HEALTH_CHECK_TIMEOUT, slowest),
+        # Operator ruling (gpumod-no7z.2): no monitor polling nvidia-smi on the Gen1
+        # eGPU; the GPU's only clients are the member processes.
+        "performance": {"disabled": True},
     }
     if routing.api_keys_env:
         config["apiKeys"] = [f"${{env.{routing.api_keys_env}}}"]
