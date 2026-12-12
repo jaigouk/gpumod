@@ -372,12 +372,14 @@ class TestSwiftArmSpecific:
         # (sha256 pinned 2026-12-11 at BASE e536031). Re-pinned once on purpose:
         # gpumod-no7z.2 (2026-12-12) moved pi to loopback behind llama-swap (dropped
         # unit_vars.host 0.0.0.0 + header note); the measured values are unchanged.
+        # Re-pinned again with the -nb twin 2026-12-12 for gpumod-ubji: vram_mb 23400 -> 23330
+        # from a peak re-measured on driver 580.196.07; args unchanged.
         pinned = {
             "qwen38-27b-pi-q4xl-mtp.yaml": (
-                "247d31f42deaca60447832a4d917a81b14235c011dafe59c036076e4aaf6612f"
+                "10e32a3ef6ce7b26f6160b64898bd3bc4bd2395f89c719866522cb70fcedb33c"
             ),
             "qwen38-27b-pi-q4xl-mtp-nb.yaml": (
-                "2ff982cba56d9be24797396c4debded4ed95a491ecf9212eaa36ab31132bbffa"
+                "e57b16bfbb2914b28566078abc1b9375221d282ffb696150a683de2ca7ac934a"
             ),
             "qwen4-35b-gsq-iq3xxs.yaml": (
                 "8d719fa05ab445257ebc3cc8bf57cefc50c0fae91a167e114d3b92830d77e36a"

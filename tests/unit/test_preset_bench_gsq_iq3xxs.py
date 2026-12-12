@@ -358,11 +358,13 @@ class TestGsqArmSpecific:
         # Prod pi re-pinned 2026-12-11 after gpumod-bsqm (922a29a), a
         # comment-only header fix; its args are unchanged. Re-pinned 2026-12-12 after
         # gpumod-no7z.2: pi moved to loopback behind llama-swap (unit_vars.host dropped).
+        # Pi and its -nb twin re-pinned 2026-12-12 after gpumod-ubji: vram_mb 23400 -> 23330
+        # from a peak re-measured on driver 580.196.07; args unchanged.
         import hashlib
 
         pinned = """\
-qwen38-27b-pi-q4xl-mtp.yaml 247d31f42deaca60447832a4d917a81b14235c011dafe59c036076e4aaf6612f
-qwen38-27b-pi-q4xl-mtp-nb.yaml 2ff982cba56d9be24797396c4debded4ed95a491ecf9212eaa36ab31132bbffa
+qwen38-27b-pi-q4xl-mtp.yaml 10e32a3ef6ce7b26f6160b64898bd3bc4bd2395f89c719866522cb70fcedb33c
+qwen38-27b-pi-q4xl-mtp-nb.yaml e57b16bfbb2914b28566078abc1b9375221d282ffb696150a683de2ca7ac934a
 qwen4-35b-a3b-iq4xs.yaml c1a2c7b564e43756785ad217b6c9093b0fb3b6a1f79485e4909a5b3803df398a
 qwen4-35b-a3b-iq4xs-low.yaml 0bd91ddb79264acfdefc57c5e7720e4c437467a5c6e3143bc9e07cf3336bfecc
 qwen4-35b-a3b-iq4xs-e8.yaml 803e10e6d3050ebde1a20f5d1ebb7c7ee74cd836d6fa269a7b123bb09284b804
