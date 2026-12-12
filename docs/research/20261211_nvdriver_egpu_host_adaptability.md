@@ -1,4 +1,4 @@
-# Research: nvdriver (nvidia_rs) system requirements vs the x1 eGPU host (RTX 4090)
+# Research: nvdriver (nvidia_rs) system requirements vs the eGPU host (RTX 4090)
 
 **Date:** 2026-12-11
 **Spike Ticket:** gpumod-etq5.1 (parent epic gpumod-etq5)
@@ -7,7 +7,7 @@
 
 ## Summary
 
-GO. Every hard requirement for installing `nvidia_rs.ko` on the x1 eGPU host is either
+GO. Every hard requirement for installing `nvidia_rs.ko` on the eGPU host is either
 already met or reachable through apt-managed, reversible changes. The Rust kernel module
 **builds and passes the repo's own audit gate on the running kernel 7.0.0-44**, the UVM and
 modeset bridges pass symbol conformance against the installed stock 580.159.03 (77/77 and
@@ -74,12 +74,12 @@ GSP-RM boot. Out of scope — confirmed.
 | VRAM total | Issue #236 measured `total_mem` ~500 MiB lower under nvidia_rs (23.21 GB vs 23.73 GB stock) | #236 body |
 | Code-mode budget fit | Stock peak 22968 MiB (20261204 report) vs ~24060 MiB available under nvidia_rs → fits, ~1.1 GiB headroom; **must be re-verified live at install** | arithmetic |
 | Pageable UVM/HMM | `pageable_memory_access` 0 under nvidia_rs vs 1 stock (HMM not implemented) — llama.cpp uses pinned/device memory, unaffected | #236 |
-| PCIe link reporting | nvidia-smi may report Gen3 max/current under nvidia_rs while real link is Gen4-class; x1 is Gen1-pinned anyway — verify no link renegotiation at install | #236 "Other observations" |
+| PCIe link reporting | nvidia-smi may report Gen3 max/current under nvidia_rs while real link is Gen4-class; the eGPU host is Gen1-pinned anyway — verify no link renegotiation at install | #236 "Other observations" |
 | Display / iGPU | Display + Vulkan embedding/reranking run on the amdgpu iGPU (card0); NVIDIA is compute-only → the unverified AD102 Graphics/Display columns don't apply | machine: `/sys/class/drm` card0 = amdgpu |
 | OCuLink Gen1 | Gen1 pin is host-side; nvdriver does not manage the link. Gen1 x16 ≈ 1 GB/s caps PCIe transfer, not mem bandwidth — driver-side gains unaffected | machine: `nvidia-smi -q` Current:1, Max:4 |
 | VRAM preflight | gpumod reads NVML/free memory; −500 MiB shift + device-node names (`/dev/nvidia*` bind-mounted real nodes) keep NVML surface identical; verify one service start at install | epic plan |
 
-### 6. Rollback path (see sibling report `20261211_nvdriver_x1_recovery_runbook.md`)
+### 6. Rollback path (see sibling report `20261211_nvdriver_egpu_host_recovery_runbook.md`)
 
 `./uninstall.sh` removes every file install.sh writes; stock driver is re-enabled by
 apt (version pin back to 580.159.03 if desired) + `update-initramfs -u` + reboot.
@@ -119,5 +119,5 @@ if the NVIDIA stack is dead.
 
 ## Follow-up Tasks
 
-- [ ] Task: install + rollback drill + CUDA smoke on x1 (gpumod-etq5.3)
+- [ ] Task: install + rollback drill + CUDA smoke on the eGPU host (gpumod-etq5.3)
 - [ ] Task: A/B benchmark report stock vs nvidia_rs (gpumod-etq5.4)

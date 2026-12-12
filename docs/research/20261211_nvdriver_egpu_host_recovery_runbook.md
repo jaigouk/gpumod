@@ -1,4 +1,4 @@
-# Research: nvdriver safety drill — non-destructive verification + recovery runbook (x1 eGPU host)
+# Research: nvdriver safety drill — non-destructive verification + recovery runbook (the eGPU host)
 
 **Date:** 2026-12-11
 **Spike Ticket:** gpumod-etq5.2 (parent epic gpumod-etq5)
@@ -247,7 +247,7 @@ without a single system write.
 
 - install.sh / uninstall.sh @ `1c3688c9` (quoted logic in main research report)
 - Issue #236 (trial harness + clean-teardown evidence)
-- Sibling report: `docs/research/20261211_nvdriver_x1_adaptability.md`
+- Sibling report: `docs/research/20261211_nvdriver_egpu_host_adaptability.md`
 
 ## Follow-up Tasks
 
