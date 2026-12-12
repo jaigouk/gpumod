@@ -17,13 +17,12 @@ from typing import Any
 
 import yaml
 
-from gpumod.preflight.vram_check import DEFAULT_SAFETY_MARGIN_MB
 from gpumod.templates.presets import PresetLoader
+from tests.unit.egpu_vram_budget import IDLE_FREE_MB_CURRENT_DRIVER, PROD_VRAM_MARGIN_MB
 
 _PRESET = Path(__file__).resolve().parents[2] / "presets" / "llm" / "qwen38-27b-q4xl-mtp.yaml"
 
 _CARD_TOTAL_MB = 24564
-_IDLE_FREE_MB = 24080
 _MEASURED_PEAK_MB = 22846
 _MIN_FREE_MB = 1024
 _CTX = 65536
@@ -69,7 +68,7 @@ def test_vram_mb_covers_measured_peak() -> None:
 def test_vram_mb_leaves_one_gib_free_and_passes_preflight() -> None:
     vram_mb = _raw()["vram_mb"]
     assert _CARD_TOTAL_MB - vram_mb >= _MIN_FREE_MB
-    assert vram_mb + DEFAULT_SAFETY_MARGIN_MB <= _IDLE_FREE_MB
+    assert vram_mb + PROD_VRAM_MARGIN_MB <= IDLE_FREE_MB_CURRENT_DRIVER
 
 
 def test_preset_still_loads_and_renders() -> None:

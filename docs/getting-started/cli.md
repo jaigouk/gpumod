@@ -457,7 +457,8 @@ reset-failed <unit>; exec systemctl --user start --wait <unit>'` and its
 `cmdStop` is `systemctl --user stop <unit>`, so every load still runs the
 member unit's preflight, and a unit that tripped its start limit is cleared
 first instead of refusing swaps for up to 300 s. `gpumod service start` does the
-same: it resets a `failed` unit after its own preflight, right before starting. Why llama-swap and not llama.cpp router mode:
+same: it resets a `failed` unit after its own preflight, right before starting.
+Why llama-swap and not llama.cpp router mode:
 [Architecture, llama-swap router](../architecture/index.md#llama-swap-router).
 
 The config is rendered from a routing file and the preset YAML files (the DB is

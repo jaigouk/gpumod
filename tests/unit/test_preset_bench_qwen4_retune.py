@@ -27,9 +27,10 @@ import yaml
 
 from gpumod.benchmarks.coding.sampler_config import get_config
 from gpumod.benchmarks.model_registry import REGISTRY
-from gpumod.preflight.vram_check import DEFAULT_SAFETY_MARGIN_MB, VRAMCheck
+from gpumod.preflight.vram_check import VRAMCheck
 from gpumod.templates.engine import TemplateEngine
 from gpumod.templates.presets import PresetLoader
+from tests.unit.egpu_vram_budget import IDLE_FREE_MB_CURRENT_DRIVER, prod_preflight_required_mb
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PRESETS_ROOT = _REPO_ROOT / "presets"
@@ -44,7 +45,6 @@ _ENGRAM_Q8 = f"{_QWEN4_DIR}/engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file"
 _BASE = "qwen4-35b-a3b-iq4xs"  # the q545 thinking preset every arm derives from
 
 _FULL_OFFLOAD = 999
-_IDLE_FREE_MB = 24080  # free VRAM on the blank 4090 (ladder.md header)
 _CTX_FLOOR = 131072  # E2
 _MIN_FREE_MB = 1024  # RAMCheck's fixed floor
 # Lowest idle MemAvailable measured before any ladder probe on the blank host (ladder.md).
@@ -227,7 +227,8 @@ class TestRetuneCommonBlock:
         service = _service(preset_id)
         overhead = VRAMCheck()._compute_mtp_overhead(service)
         assert overhead == 0
-        assert service.vram_mb + overhead + DEFAULT_SAFETY_MARGIN_MB <= _IDLE_FREE_MB
+        # Real prod preflight on the current driver (tests/unit/egpu_vram_budget.py).
+        assert prod_preflight_required_mb(service) <= IDLE_FREE_MB_CURRENT_DRIVER
 
     def test_registry_entry_matches_preset(self, preset_id: str) -> None:
         spec = REGISTRY[preset_id]

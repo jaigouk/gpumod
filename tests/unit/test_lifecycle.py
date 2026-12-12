@@ -1443,6 +1443,33 @@ class TestStartResetsFailedUnit:
         mock_reset.assert_not_awaited()
         driver.start.assert_not_called()
 
+    async def test_start_proceeds_when_reset_failed_errors(self) -> None:
+        # A reset-failed error must not abort a start that may still succeed; if the
+        # start limit really is tripped, driver.start reports the real error.
+        from gpumod.services.systemd import SystemctlResult, SystemdError
+
+        registry = _build_mock_registry()
+        driver = _build_mock_driver()
+        registry.get_driver = lambda dtype: driver
+        err = SystemdError("reset-failed", SystemctlResult(return_code=1, stdout="", stderr="x"))
+
+        with (
+            patch(
+                "gpumod.services.lifecycle.get_unit_state",
+                new_callable=AsyncMock,
+                return_value="failed",
+            ),
+            patch(
+                "gpumod.services.lifecycle.reset_failed",
+                new_callable=AsyncMock,
+                side_effect=err,
+            ) as mock_reset,
+        ):
+            await LifecycleManager(registry, db=_build_mock_db()).start("svc-a")
+
+        mock_reset.assert_awaited_once_with("svc-a.service")
+        driver.start.assert_awaited_once_with(SVC_A)
+
     async def test_start_without_unit_name_skips_reset(self) -> None:
         svc = SVC_A.model_copy(update={"unit_name": None})
         registry = _build_mock_registry(services={"svc-a": svc})
