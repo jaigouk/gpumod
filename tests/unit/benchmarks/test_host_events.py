@@ -30,6 +30,24 @@ def test_scan_counts_xid() -> None:
     assert scan_kernel_log(text) == KernelEvents(xid_events=2, oom_events=0, hung_task_events=0)
 
 
+def test_scan_counts_nvidia_rs_gsp_xid() -> None:
+    # The real 2026-12-11 fault block (gpumod-fibk): one fault, two Xid lines.
+    text = (
+        "kernel: nvidia_rs 0000:01:00.0: ga10x: GSP-RM error log: Xid, runlist, chid 13"
+        " 4294967295 4294967295: Graphics SM Warp Exception on (GPC 5, TPC 1, SM 1):"
+        " Out Of Range Address\n"
+        "kernel: nvidia_rs 0000:01:00.0: ga10x: GSP-RM error log: Xid, runlist, chid 13"
+        " 4294967295 4294967295: Graphics Exception: ESR 0x52cfb0=0xc07000e 0x52cfb4=0x20"
+        " 0x52cfa8=0xf81eb60 0x52cfac=0x1174\n"
+    )
+    assert scan_kernel_log(text) == KernelEvents(xid_events=2, oom_events=0, hung_task_events=0)
+
+
+def test_scan_ignores_non_gpu_xid_token() -> None:
+    text = "kernel: r8169 0000:02:00.0 eth0: RTL8125B, XID 641, IRQ 75\n"
+    assert scan_kernel_log(text).xid_events == 0
+
+
 def test_scan_counts_oom_kill_both_spellings() -> None:
     text = (
         "Out of memory: Killed process 1234 (python) total-vm:100kB\n"

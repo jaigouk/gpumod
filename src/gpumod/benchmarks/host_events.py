@@ -1,7 +1,8 @@
 """Host-event scanning for max-ctx probes (gpumod-n40t.5).
 
 During a ``stress_probe``-style max-ctx probe this counts the kernel signals
-(NVRM Xid, OOM kills, hung tasks) since a given instant, and reads the Strata
+(GPU Xid faults in either driver format, ``NVRM: Xid`` or nvidia_rs's
+``GSP-RM error log: Xid``; OOM kills; hung tasks) since a given instant, and reads the Strata
 engine log's pinned-host-memory figure (NVIDIA page-locking is invisible to
 ``VmPin``/``Mlocked``, so the engine-reported number is the honest one; llama.cpp
 under gpumod runs ``GGML_CUDA_NO_PINNED=1`` and reports 0 by construction).
@@ -53,12 +54,19 @@ class KernelEvents:
 
 
 def scan_kernel_log(text: str) -> KernelEvents:
-    """Count the kernel signals in ``text`` (one line counts at most once each)."""
+    """Count the kernel signals in ``text`` (one line counts at most once each).
+
+    An Xid is a line in either NVIDIA driver format: the proprietary/open module's
+    ``NVRM: Xid`` or the ``nvidia_rs`` module's ``GSP-RM error log: Xid``
+    (gpumod-64zl). A bare ``Xid`` token is not enough: NIC drivers log ``XID``.
+    The count is Xid *lines*, not faults (one fault can log several lines); the
+    only deciding consumer (``decision.py``) tests ``!= 0``, so that is safe.
+    """
     xid_events = 0
     oom_events = 0
     hung_task_events = 0
     for line in text.splitlines():
-        if "NVRM: Xid" in line:
+        if "NVRM: Xid" in line or "GSP-RM error log: Xid" in line:
             xid_events += 1
         if "Out of memory: Killed process" in line or "oom-kill:" in line:
             oom_events += 1
