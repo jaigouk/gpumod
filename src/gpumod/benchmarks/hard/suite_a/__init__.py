@@ -19,6 +19,7 @@ from gpumod.benchmarks.hard.suite_a.family import (
 )
 from gpumod.benchmarks.hard.suite_a.h2_parsing import H2Parsing
 from gpumod.benchmarks.hard.suite_a.h4_spec_edges import H4SpecEdges
+from gpumod.benchmarks.hard.suite_a.h5_refactor import H5Refactor
 from gpumod.benchmarks.hard.suite_a.run import (
     SUITE_A_GRADER_VERSION,
     grade_response,
@@ -30,7 +31,7 @@ from gpumod.benchmarks.hard.suite_a.run import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-FAMILIES: Mapping[str, TaskFamily] = build_registry((H2Parsing(), H4SpecEdges()))
+FAMILIES: Mapping[str, TaskFamily] = build_registry((H2Parsing(), H4SpecEdges(), H5Refactor()))
 
 __all__ = [
     "FAMILIES",
