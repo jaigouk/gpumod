@@ -6,7 +6,7 @@
 with the iGPU sidecars)
 
 **Status: MEASURED.** Q1, Q5 and Q6 are answered from source and docs. Q2, Q3 and Q4 were
-measured in window C on 2026-12-12 (loopback :7150, about 9 min of router time, prod blocked,
+measured in window C on 2026-12-12 (loopback :7150, about 9 min of window and 7.5 min of router time, prod blocked,
 0 new Xid lines, no contamination, :7140 restored to `/health` 200). Raw numbers are in
 [`artifacts/`](https://github.com/jaigouk/gpumod/tree/main/docs/research/20261212_router_mode_spike/artifacts).
 
@@ -16,7 +16,8 @@ still runs gpumod preflight. Window C confirmed that llama.cpp router mode (desi
 mechanically (NO_PINNED inherited, full argv parity, clean stop), but its children skip
 preflight and the router also serves models from the local cache that nobody configured
 (F14). The operator accepted the measured swap cost (61-69 s to first token per switch on
-the one 24 GB card) on 2026-12-12. Implementation is filed outside the epic (S6).
+the one 24 GB card) on 2026-12-12. Implementation is gpumod-no7z. It was first planned
+outside the epic (S6), and the operator moved it under gpumod-7ggy later that day.
 
 ## Why this spike
 
@@ -155,9 +156,18 @@ that `run_window.sh` puts on the prod unit today.
 - For reference, W1 ran gpumod's preflight for both members by hand before the router
   started: both passed (`artifacts/preflight_*.txt`; pi needs 23400 MB VRAM, 22599 MB RAM was
   available). In router mode nothing would have run them.
-- **Memory per load** (`artifacts/cgroup_mem.tsv`): the router cgroup's `MemoryPeak` reached
-  20.3 GB with pi loaded and 20.4 GB with code, because mmap page cache is charged to the
-  memcg. This is the figure to size a `MemoryHigh=` bound from (option iii).
+- **Memory per load** (`artifacts/cgroup_mem.tsv`, read with care):
+    - `MemoryPeak` is the unit's lifetime high-water mark, not a per-model figure. The
+      honest per-model reading is `MemoryCurrent`: 20.3 GB with pi loaded, 19.9 GB with
+      code after the pi → code swap (the 20.4 GB peak in that row may include the swap
+      overlap).
+    - The **first** code load registered only 1.08 GB. Code's GGUF pages were already in
+      the page cache from the prod unit, and memcg charges a page to the cgroup that
+      first faulted it. Code's reload after pi then charged about 20 GB to the router,
+      most likely because pi's load had evicted those pages (inferred, not traced).
+    - So a `MemoryHigh=` bound (option iii) cannot see a load whose files are cached and
+      charged elsewhere. It can bound the router's own growth, but it does not stand in
+      for a MemAvailable check.
 
 So a child load that a LAN request triggers can start a 20 GB mmap at any moment with no
 MemAvailable check. Today the same load needs `gpumod mode switch`, where preflight can
@@ -169,7 +179,7 @@ refuse.
 |---|---|---|
 | i. Router-unit preflight sized for the largest member | `ExecStartPre` checks `max(member file_size × factor) + 1024 MiB` once at router start | Necessary, not sufficient: it runs once, but loads happen at arbitrary later times |
 | ii. Wrapper binary as the child | Not possible without patching: the child is `/proc/self/exe` (F3) | Ruled out |
-| iii. cgroup bound on the router unit | `MemoryHigh=` (maybe `MemoryMax=`); mmap page cache counts toward memcg, so an over-budget child is throttled or OOM-killed inside its own cgroup | Promising substitute **only because** NO_PINNED removes the driver-hang class (page-locked driver memory is not charged to memcg). Size from window C's `MemoryPeak` |
+| iii. cgroup bound on the router unit | `MemoryHigh=` (maybe `MemoryMax=`); mmap page cache counts toward memcg, so an over-budget child is throttled or OOM-killed inside its own cgroup | Partial at best. It only helps **because** NO_PINNED removes the driver-hang class (page-locked driver memory is not charged to memcg), and it cannot see files already cached and charged to another cgroup (window C: first code load 1.08 GB). Size from `MemoryCurrent` (about 20.3 GB), not `MemoryPeak` |
 | iv. gpumod gates loads | Router with `--no-models-autoload`, and gpumod preflights then `POST /models/load` | Breaks the goal: a request for an unloaded model gets 400 "model is not loaded" (F11) |
 | v. Upstream hook | A pre-spawn hook in llama.cpp | Out of scope (no upstream patch) |
 | vi. Use design (b) | llama-swap runs `systemctl --user start <gpumod unit>`, so `ExecStartPre` preflight runs on **every** load | Closes the gap fully (Q6) |
@@ -180,17 +190,19 @@ Desk sizing for (i) and (iii), from file sizes on disk and each preset's factor:
   CPU) × 0.35 + 1024 ≈ 13.5 GB.
 - **pi:** 18452 MiB (base plus LoRA plus drafter) × 0.9 + 1024 ≈ 17.6 GB.
 
-This is arithmetic, not a RAMCheck run. W1 runs `gpumod preflight all --verbose` for both to
-get gpumod's own figures.
+This is arithmetic, not a RAMCheck run. W1 did run `gpumod preflight all --verbose` for both,
+and both passed, but the `[ram]` line prints only MemAvailable (22590 and 22599 MB), not
+the required figure. So these desk numbers remain the only sizing estimate.
 
 ## Q3 Swap cost on one 24 GB card
 
-**Measured (window C, gate S3; `artifacts/swap.jsonl`):**
+**Measured (window C, gate S3; `artifacts/swap.jsonl`, plus the W3 first load from the raw
+`first_load.json`):**
 
 | Switch | Time to first token | Notes |
 |---|---|---|
 | none → code (first load) | 53.8 s | page cache partly warm |
-| code → code (warm reference) | 0.21 s | already loaded |
+| code → code (warm reference) | 0.21 s | already loaded; labelled `"from": "none"` in `swap.jsonl` |
 | code → pi | **68.8 s** | pi files page-cold; peak 22932 MiB used |
 | pi → code | **60.8 s** | code files partly cached |
 
@@ -264,13 +276,13 @@ listed but not loaded (README "GET /models" note 1).
 **Bench arms stay outside.** They keep their loopback ports (7141-7144, 7128, ...) and are
 never members. A bench window blocks the router unit, as it blocks the prod unit today.
 
-**Watchdog (gpumod-4vcz).** 4vcz is in progress: `slot_progress.py` and `slot_watchdog.py`
-exist in the working tree, uncommitted. As built so far:
+**Watchdog (gpumod-4vcz, shipped in `9850d52` and `c305c5f`).** As shipped:
 
 - `LlamaCppDriver.probe_slots(service, *, model=None)` (`drivers/llamacpp.py`) sends
   `params={"model": model}` and nothing else. A 400 maps to `needs_model`.
 - `slot_watchdog.py` refuses opt-in for `models_dir` presets.
-- The design reserves the state key `<id>@<model>.state.json`.
+- State is keyed `<id>.state.json`. The 4vcz design reserved `<id>@<model>.state.json` for
+  router members, but no code implements it yet.
 
 To guard a router, the follow-up needs four changes:
 
@@ -336,7 +348,7 @@ Score: 2 = good, 1 = partial, 0 = weak.
 
 | Criterion | (a) router mode | (b) llama-swap over gpumod units | (c) name proxy over `gpumod mode switch` |
 |---|---|---|---|
-| Freeze class, defence 1: `GGML_CUDA_NO_PINNED=1` in the loading process | **2**: inherited from the router unit's env (F2); S2 measures | **2**: each member unit renders it | **2**: same units |
+| Freeze class, defence 1: `GGML_CUDA_NO_PINNED=1` in the loading process | **2**: inherited from the router unit's env (F2); S2 measured it | **2**: each member unit renders it | **2**: same units |
 | Freeze class, defence 2: preflight on **every** load | **0**: router start only (F10); quiesce gate skipped; mitigation (i)+(iii) | **2**: `ExecStartPre` runs on each `systemctl start`; a refusal fails the load cleanly | **2**: lifecycle preflight plus `ExecStartPre` plus the 10 s quiesce gate |
 | Swap latency (load dominates in all three) | **2**: old child exits (at most 10 s), then a cold spawn; no Python in the path | **1**: same cold load, plus systemd stop/start, a preflight CLI cold start (a few seconds) and `checkEndpoint` polling | **0**: as (b), plus a `gpumod` cold start, plus `_wait_out_quiesce` (up to 10 s) |
 | In-flight protection | **2**: built in; a busy model is never evicted (F7) | **2**: queues when the eviction victim is busy (documented for the matrix engine; group engine to verify) | **0**: we would write the queueing, streaming and cancellation |
@@ -363,12 +375,14 @@ Score: 2 = good, 1 = partial, 0 = weak.
 3. **S3 / Q3: measured.** 61-69 s per switch. **The operator accepted this.** Busy-queue
    behaviour is from source only (see Q3).
 4. **Stop and cgroup: passed.** After `systemctl --user stop`, 0 router-spawned
-   `llama-server` processes and 0 MiB used. `MemoryPeak` 20.3-20.4 GB per loaded model.
+   `llama-server` processes and 0 MiB used. `MemoryCurrent` was about 20 GB per loaded model
+   when the router itself faulted the files in, but only 1.08 GB when they were already
+   cached (Q2).
 
 Result: **GO-WITH-CHANGES, design (b) llama-swap over gpumod units.** Design (a) stays the
 fallback only if the operator explicitly accepts the preflight gap with mitigations (i) and
-(iii) and closes F14. The follow-up ticket (no parent, `discovered-from` gpumod-7ggy.1)
-carries the Q1/Q5 design points, the F14 restriction, an API-key decision, a client `model`
+(iii) and closes F14. The follow-up ticket, gpumod-no7z (child of gpumod-7ggy,
+`discovered-from` gpumod-7ggy.1), carries the Q1/Q5 design points, the F14 restriction, an API-key decision, a client `model`
 audit, and a busy-queue test with a long generation.
 
 ## Window C runbook
@@ -541,7 +555,7 @@ iso "INFLIGHT code=$(cat "$R/inflight_code.json") pi=$(cat "$R/inflight_pi.json"
 # in-flight 2: a queued request whose client gives up must not evict the busy model
 ( req $PI 2048 > /dev/null ) & L=$!; sleep 5
 timeout 20 bash -c "$(declare -f req); B=$B req $CODE 16" > "$R/cancel.json" 2>&1; wait $L
-iso "CANCEL after: $(curl -s $B/models | python3 -c 'import json,sys; print([(m["id"], m.get("status",{}).get("value")) for m in json.load(sys.stdin)["data"]])')"   # expected: pi still loaded
+iso "CANCEL after: $(curl -s $B/models | python3 -c 'import json,sys; print([(m["id"], m.get("status",{}).get("value")) for m in json.load(sys.stdin)["data"]])')"   # expected: pi still loaded (measured: pi evicted, because the short prompt left pi idle; see Q3)
 kill $SSE 2>/dev/null
 ```
 
@@ -591,9 +605,9 @@ for m in members:
 EOF
 ```
 
-The code prod unit is whatever `gpumod template install` last rendered. Once gpumod-7ggy.2
-has landed, it carries `--parallel 2 -kvu`, and the expected diff is empty apart from
-spelling and the ignored keys.
+The code prod unit is whatever `gpumod template install` last rendered. Since gpumod-7ggy.2
+it carries `--parallel 2 -kvu`, and the expected diff is empty apart from spelling and the
+ignored keys (measured: only `--temp`/`--temperature`).
 
 ### W6: stop semantics, then restore (trap)
 
@@ -607,11 +621,8 @@ sleep 2; iso "STOP_CHECK llama_server_procs=$(new_ls) used=$(nvidia-smi --query-
 **Any Xid:** stop, rename that step's artifacts to `*.xid`, and comment on gpumod-fibk. Do
 not retry blindly.
 
-**After the window:**
-
-- run the S7 PII scan on `artifacts/`;
-- fill in Q2, Q3 and Q4;
-- replace the provisional `Recommendation:` line.
+**After the window (done 2026-12-12 in `10893f4`):** the S7 PII scan on `artifacts/`, Q2-Q4
+filled in, and the provisional `Recommendation:` line replaced.
 
 ## References
 
