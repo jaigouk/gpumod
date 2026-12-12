@@ -3,8 +3,9 @@
 Operator decision 2026-12-12, after the gpumod-v1rx report: code mode serves the Swift
 Qwen4-35B-A3B GSQ-RCO IQ3_XXS model at reasoning effort xhigh with 262144 context.
 The preset is the measured S-x bench arm (``swift-qwen4-35b-gsq-iq3xxs-xhigh``) with only
-its identity and endpoint changed: id, name, alias, and its own port 7140, bound on
-all interfaces like pi for LAN clients.
+its identity and endpoint changed: id, name, alias, and its own port. gpumod-no7z.2
+(2026-12-12): it sits behind llama-swap, which owns LAN :7140 and routes by model name,
+so the preset binds loopback :7145 (above the bench arms 7141-7144).
 :7121 stays the pi preset's port (pinned unique by the pi bench tests), so the pi
 preset remains a one-line rollback; clients (pi agent provider, the shell pi() helper)
 move to :7140.
@@ -31,7 +32,8 @@ _CODE_ID = "swift-qwen4-35b-gsq-iq3xxs-xhigh-code"
 _BENCH_ID = "swift-qwen4-35b-gsq-iq3xxs-xhigh"
 _PI_ID = "qwen38-27b-pi-q4xl-mtp"
 _CODE_CTX = 262144
-_CODE_PORT = 7140
+_CODE_PORT = 7145  # gpumod-no7z.2: loopback member behind llama-swap on LAN :7140
+_LLAMA_SWAP_LISTEN_PORT = 7140
 _R1AV_KVU_PEAK_MIB = 20942
 
 
@@ -74,9 +76,14 @@ class TestCodeSwiftXhighPreset:
         others = (p for p in _LLM_DIR.parent.rglob("*.yaml") if p.stem != _CODE_ID)
         assert _CODE_PORT not in {yaml.safe_load(p.read_text()).get("port") for p in others}
 
-    def test_binds_all_interfaces_for_lan_clients(self) -> None:
-        # Other hosts' pi() helpers and the k3s chain reach this host over the LAN, like pi.
-        assert _raw(_CODE_ID)["unit_vars"]["host"] == _raw(_PI_ID)["unit_vars"]["host"]
+    def test_binds_loopback_behind_llama_swap(self) -> None:
+        # gpumod-no7z.2: only llama-swap listens on the LAN; the llamacpp template's
+        # default host is 127.0.0.1, so neither member sets one.
+        assert "host" not in _raw(_CODE_ID)["unit_vars"]
+        assert "host" not in _raw(_PI_ID)["unit_vars"]
+
+    def test_member_port_is_not_the_llama_swap_port(self) -> None:
+        assert _LLAMA_SWAP_LISTEN_PORT not in {_raw(_CODE_ID)["port"], _raw(_PI_ID)["port"]}
 
     def test_holds_256k_context(self) -> None:
         mine = _raw(_CODE_ID)
@@ -119,7 +126,7 @@ class TestCodeSwiftXhighPreset:
             service, {}, unit_vars=service.extra_config.get("unit_vars")
         )
         assert f"--port {_CODE_PORT}" in unit
-        assert "--host 0.0.0.0" in unit
+        assert "--host 127.0.0.1" in unit
         assert f"--ctx-size {_CODE_CTX}" in unit
         assert "--spec-type draft-mtp --spec-draft-n-max 1" in unit
         assert "GGML_CUDA_NO_PINNED=1" in unit

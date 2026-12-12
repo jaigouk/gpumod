@@ -69,7 +69,8 @@ def _strip(argv: list[str], *flags_with_value: str) -> list[str]:
 def test_parse_unit_reads_prod_execstart_and_env(unit_text: str) -> None:
     env, argv = arms.parse_unit(unit_text)
     assert argv[0].endswith("llama-server")
-    assert _opt(argv, "--port") == "7140"
+    # gpumod-no7z.2: the prod code unit is a loopback llama-swap member on :7145.
+    assert _opt(argv, "--port") == "7145"
     assert _opt(argv, "--alias") == _CODE_ID
     assert _opt(argv, "--parallel") == "2"
     assert "-kvu" in argv
