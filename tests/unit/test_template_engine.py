@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -1370,3 +1372,40 @@ class TestLlamacppStopBound:
 
         assert inspect.signature(systemd.stop).parameters["timeout_s"].default > 20
         assert service_section.index("TimeoutStopSec=20") > service_section.index("RestartSec=30")
+
+
+# ── Start limit must be able to trip (gpumod-8o25) ────────────────────
+
+
+_TEMPLATE_DIR = Path(__file__).resolve().parents[2] / "src" / "gpumod" / "templates" / "systemd"
+_RESTARTING_TEMPLATES = sorted(
+    p
+    for p in _TEMPLATE_DIR.glob("*.service.j2")
+    if re.search(r"^Restart=", p.read_text(), re.MULTILINE)
+)
+
+
+def _directive(text: str, key: str) -> int:
+    match = re.search(rf"^{key}=(\d+)\s*$", text, re.MULTILINE)
+    assert match is not None, f"{key}= missing or not a plain number of seconds"
+    return int(match.group(1))
+
+
+def test_restarting_templates_found() -> None:
+    names = {p.name for p in _RESTARTING_TEMPLATES}
+    assert {"llamacpp.service.j2", "vllm.service.j2", "fastapi.service.j2"} <= names
+
+
+@pytest.mark.parametrize("template", _RESTARTING_TEMPLATES, ids=lambda p: p.name)
+def test_start_limit_can_trip(template: Path) -> None:
+    # gpumod-8o25: at RestartSec spacing, Burst starts must fit inside the interval, or
+    # the limit never trips and a refused start (ExecStartPre preflight) loops forever.
+    # Observed in no7z.2 window D: RestartSec=30 x Burst 5 vs IntervalSec=60, 15 restarts.
+    text = template.read_text()
+    burst = _directive(text, "StartLimitBurst")
+    interval = _directive(text, "StartLimitIntervalSec")
+    restart_sec = _directive(text, "RestartSec")
+    assert interval > burst * restart_sec, (
+        f"{template.name}: StartLimitIntervalSec={interval} <= "
+        f"StartLimitBurst={burst} x RestartSec={restart_sec}"
+    )
