@@ -608,3 +608,36 @@ class TestExtraPresetDirs:
         monkeypatch.setenv("GPUMOD_EXTRA_PRESET_DIRS", "ladder-presets")
         with pytest.raises(ValidationError, match="absolute"):
             GpumodSettings()
+
+
+# ---------------------------------------------------------------------------
+# gpumod-4vcz: GPUMOD_SLOT_WATCHDOG_STATE_DIR
+# ---------------------------------------------------------------------------
+
+
+class TestSlotWatchdogStateDir:
+    @pytest.mark.usefixtures("_clean_env")
+    def test_slot_watchdog_state_dir_default_and_env(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pydantic import ValidationError
+
+        from gpumod.config import GpumodSettings
+
+        default = GpumodSettings().slot_watchdog_state_dir
+        assert default == Path.home() / ".local" / "state" / "gpumod" / "slot-watchdog"
+
+        monkeypatch.setenv("GPUMOD_SLOT_WATCHDOG_STATE_DIR", "/tmp/gpumod-wd-test/state")
+        assert GpumodSettings().slot_watchdog_state_dir == Path("/tmp/gpumod-wd-test/state")
+
+        for bad in ("/etc/gpumod", "/tmp/../etc/gpumod", "/var/lib/gpumod"):
+            monkeypatch.setenv("GPUMOD_SLOT_WATCHDOG_STATE_DIR", bad)
+            with pytest.raises(ValidationError):
+                GpumodSettings()
+
+    def test_shared_path_rule_helper(self) -> None:
+        from gpumod.config import validate_home_or_tmp_path
+
+        assert validate_home_or_tmp_path(Path("/tmp/x/y"), "state_dir") == Path("/tmp/x/y")
+        with pytest.raises(ValueError, match="state_dir must resolve under"):
+            validate_home_or_tmp_path(Path("/etc/x"), "state_dir")

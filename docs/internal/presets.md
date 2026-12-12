@@ -212,6 +212,33 @@ OOM signal fires (gpumod-x7rv root-cause; gpumod-56md fix).
 Cost: ~0.3% TPS regression measured 2026-05-26. **Do not remove without a
 fresh benchmark on the lower RAM floor.**
 
+### `unit_vars.slot_watchdog` (decode-wedge watchdog, gpumod-4vcz)
+
+Opt a llamacpp preset into the slot-progress watchdog
+(`gpumod-slot-watchdog.timer`, see `gpumod watchdog` in the
+[CLI reference](../getting-started/cli.md)):
+
+```yaml
+unit_vars:
+  slot_watchdog: restart              # off (default) | alert | restart
+  slot_watchdog_stall_seconds: 120    # optional, min 60
+```
+
+- `alert`: one WARNING + one evidence record per wedge;
+  `restart`: the same, then `systemctl --user try-restart` (900 s cooldown).
+- Absent or `off` = not watched. Any other value (`true`, typos) is a config
+  error: the service is skipped and the tick exits 1.
+- `slot_watchdog_stall_seconds` must exceed one prompt batch at the preset's
+  slowest prefill (`n_batch / t/s`); default 120 s.
+- Only single-model llamacpp presets with `/slots` enabled may opt in: no
+  `models_dir` (router mode) and no `--no-slots`. A unit test enforces this.
+  Do not opt in bench presets: a restart mid-run corrupts the benchmark.
+- After editing the preset, run any syncing gpumod command so the DB gets the
+  new `unit_vars` (the tick reads the DB without syncing).
+
+Every llamacpp unit also gets `TimeoutStopSec=20` + `SendSIGKILL=yes`
+(opt-in or not), so a wedged server is killed within gpumod's 30 s stop wait.
+
 ### `--slot-save-path <dir>` (multi-slot persistence)
 
 Enables the REST endpoints `POST /slots/{id}?action=save` and

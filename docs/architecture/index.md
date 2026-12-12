@@ -287,6 +287,45 @@ Provides continuous health checking for running services.
 - Debounce state transitions
 - Apply exponential backoff on failures
 
+#### SlotWatchdog
+
+Detects llama.cpp decode wedges that `/health` cannot see (gpumod-4vcz). It is
+not a long-running process: the systemd user timer `gpumod-slot-watchdog.timer`
+starts the oneshot `gpumod-slot-watchdog.service` every 30 s, which runs one
+`gpumod watchdog slots` tick over every **opted-in** (`unit_vars.slot_watchdog`),
+**active** llamacpp service. No new listening port: the tick is an HTTP client to
+each service's existing loopback port.
+
+| Module | Job |
+| ------ | --- |
+| `services/slot_progress.py` | Pure: `/slots` parsing (whitelisted fields), `WedgeDetector`, `ActionPolicy` |
+| `LlamaCppDriver.probe_slots` | GET `/slots`, mapped to a `ProbeOutcome` (timeout = `unresponsive`) |
+| `services/slot_watchdog.py` | One tick: state per service, evidence records, `try-restart` |
+| `services/watchdog_installer.py` | Renders/installs the timer + oneshot (`gpumod watchdog install`) |
+
+**Responsibilities:**
+
+- Track progress per processing slot (`n_prompt_tokens_processed + n_decoded`),
+  so a long prefill advances every batch and is never flagged
+- Flag `stalled` when **no** processing slot advanced for `stall_seconds`
+  (120 s) **and** `min_stalled_polls` (3) polls; flag `unresponsive` when
+  `/slots` times out the same way while `/health` may still be 200
+- Write one evidence record per wedge to
+  `~/.local/state/gpumod/slot-watchdog/wedges.jsonl` (slot snapshot, durations,
+  `/health` result, kernel Xid count since the task began; `null`, never 0, if
+  the kernel log is unreadable)
+- Per preset: `alert` (log + record) or `restart` (`systemctl --user
+  try-restart` after a fresh active check; 900 s cooldown downgrades a second
+  wedge to an alert)
+
+**Known limitation:** a wedge means the *whole server* froze. With
+`--parallel 2`, llama.cpp batches prompts in slot order, so one slot can sit
+at zero progress while another prefills a long prompt; any advancing slot
+therefore resets every slot's stall. The consequence: a single slot stuck
+while another keeps progressing is **not** detected. The watchdog catches a
+frozen server, not a stuck request (accepted, operator ruling R0). A restart
+kills every in-flight request on the service (both slots with `--parallel 2`).
+
 ### Level 3: Service Drivers
 
 Drivers implement the `ServiceDriver` ABC, abstracting runtime differences:
@@ -600,6 +639,15 @@ All services expose HTTP health endpoints. gpumod:
 - Requires consecutive failures before marking unhealthy
 - Uses exponential backoff with jitter
 - Tails journalctl logs on startup timeout
+
+**`/health` cannot see decode wedges.** llama-server answers `/health` from its
+HTTP handler, while `/slots` and all inference go through the main loop. A GPU
+fault that blocks the main loop mid-decode (2026-12-11: 47 minutes) leaves
+`/health` at 200 while every request queues. The [SlotWatchdog](#slotwatchdog)
+watches `/slots` progress for opted-in llama.cpp services instead. Every
+llamacpp unit also bounds its stop with `TimeoutStopSec=20` + `SendSIGKILL=yes`,
+so a wedged process that ignores SIGTERM is killed within gpumod's own 30 s
+stop wait.
 
 ### Knowledge Sources
 

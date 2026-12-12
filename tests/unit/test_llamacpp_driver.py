@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -9,6 +12,7 @@ import pytest
 
 from gpumod.models import DriverType, Service, ServiceState, SleepMode, VRAMUsage
 from gpumod.services.drivers.llamacpp import LlamaCppDriver
+from gpumod.services.slot_progress import ProbeOutcome, SlotProbeResult
 from gpumod.services.vram import InsufficientVRAMError
 
 # ---------------------------------------------------------------------------
@@ -808,3 +812,159 @@ class TestWakeVramPreflight:
         # Should raise because 20400 < 20000 + 512
         with pytest.raises(InsufficientVRAMError):
             await driver.wake(svc)
+
+
+# ---------------------------------------------------------------------------
+# probe_slots (gpumod-4vcz)
+# ---------------------------------------------------------------------------
+
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+Handler = Callable[[httpx.Request], httpx.Response]
+
+_V111_SLOTS = [
+    {
+        "id": 0,
+        "id_task": 42,
+        "n_ctx": 262144,
+        "speculative": False,
+        "is_processing": True,
+        "n_prompt_tokens": 5000,
+        "n_prompt_tokens_processed": 5000,
+        "params": {"temperature": 0.7},
+        "next_token": [{"has_next_token": True, "n_remain": -1, "n_decoded": 86}],
+    },
+    {"id": 1, "n_ctx": 262144, "speculative": False, "is_processing": False},
+]
+
+
+def _probe_with(
+    handler: Handler, *, model: str | None = None, port: int | None = 7070
+) -> tuple[SlotProbeResult, list[httpx.Request]]:
+    """Run probe_slots against an httpx.MockTransport; return (result, requests seen)."""
+    seen: list[httpx.Request] = []
+
+    def _wrapped(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return handler(request)
+
+    def _client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        return _REAL_ASYNC_CLIENT(transport=httpx.MockTransport(_wrapped), **kwargs)
+
+    service = make_llamacpp_service().model_copy(update={"port": port})
+    with patch("gpumod.services.drivers.llamacpp.httpx.AsyncClient", new=_client):
+        result = asyncio.run(LlamaCppDriver(http_timeout=1.0).probe_slots(service, model=model))
+    return result, seen
+
+
+def _raise(exc: Exception) -> Handler:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise exc
+
+    return handler
+
+
+def _status(code: int, body: object = None) -> Handler:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if body is None:
+            return httpx.Response(code, text="error")
+        return httpx.Response(code, json=body)
+
+    return handler
+
+
+class TestProbeSlots:
+    def test_probe_ok_returns_snapshots(self) -> None:
+        result, seen = _probe_with(_status(200, _V111_SLOTS))
+
+        assert result.outcome is ProbeOutcome.OK
+        assert result.http_status == 200
+        slots = result.slots
+        assert [s.id for s in slots] == [0, 1]
+        assert slots[0].n_decoded == 86
+        assert slots[0].id_task == 42
+        assert str(seen[0].url) == "http://localhost:7070/slots"
+
+    def test_probe_timeout_is_unresponsive(self) -> None:
+        result, _ = _probe_with(_raise(httpx.ReadTimeout("timed out")))
+
+        assert result.outcome is ProbeOutcome.UNRESPONSIVE
+
+    def test_probe_connect_error_is_down(self) -> None:
+        result, _ = _probe_with(_raise(httpx.ConnectError("refused")))
+
+        assert result.outcome is ProbeOutcome.DOWN
+
+    def test_probe_no_port_is_down(self) -> None:
+        result, seen = _probe_with(_status(200, _V111_SLOTS), port=None)
+
+        assert result.outcome is ProbeOutcome.DOWN
+        assert seen == []
+
+    @pytest.mark.parametrize("code", [501, 404])
+    def test_probe_501_is_unsupported(self, code: int) -> None:
+        result, _ = _probe_with(_status(code))
+
+        assert result.outcome is ProbeOutcome.UNSUPPORTED
+        assert result.http_status == code
+
+    def test_probe_400_is_needs_model(self) -> None:
+        result, _ = _probe_with(_status(400))
+
+        assert result.outcome is ProbeOutcome.NEEDS_MODEL
+
+    @pytest.mark.parametrize("code", [503, 500, 502])
+    def test_probe_503_is_not_ready(self, code: int) -> None:
+        result, _ = _probe_with(_status(code))
+
+        assert result.outcome is ProbeOutcome.NOT_READY
+
+    @pytest.mark.parametrize("body", [{"slots": []}, [{"id": "x"}]])
+    def test_probe_bad_json_is_malformed(self, body: object) -> None:
+        result, _ = _probe_with(_status(200, body))
+
+        assert result.outcome is ProbeOutcome.MALFORMED
+
+    def test_probe_non_json_body_is_malformed(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text="<html>")
+
+        result, _ = _probe_with(handler)
+
+        assert result.outcome is ProbeOutcome.MALFORMED
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            httpx.RemoteProtocolError("server disconnected"),
+            httpx.ReadError("reset"),
+            OSError("boom"),
+        ],
+    )
+    def test_probe_remote_protocol_error_is_down(self, exc: Exception) -> None:
+        result, _ = _probe_with(_raise(exc))
+
+        assert result.outcome is ProbeOutcome.DOWN
+
+    def test_probe_model_sets_query_param(self) -> None:
+        result, seen = _probe_with(_status(200, _V111_SLOTS), model="Qwen 4/35B&x")
+
+        assert result.outcome is ProbeOutcome.OK
+        assert result.model == "Qwen 4/35B&x"
+        assert seen[0].url.path == "/slots"
+        assert seen[0].url.params["model"] == "Qwen 4/35B&x"
+
+    def test_health_check_still_uses_health_endpoint(self) -> None:
+        seen: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request.url.path)
+            return httpx.Response(200, json={"status": "ok"})
+
+        def _client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+            return _REAL_ASYNC_CLIENT(transport=httpx.MockTransport(handler), **kwargs)
+
+        with patch("gpumod.services.drivers.llamacpp.httpx.AsyncClient", new=_client):
+            ok = asyncio.run(LlamaCppDriver().health_check(make_llamacpp_service()))
+
+        assert ok is True
+        assert seen == ["/health"]

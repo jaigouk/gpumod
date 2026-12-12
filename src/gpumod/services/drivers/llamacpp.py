@@ -14,6 +14,12 @@ import httpx
 from gpumod.models import ServiceState, ServiceStatus
 from gpumod.services import systemd
 from gpumod.services.base import ServiceDriver
+from gpumod.services.slot_progress import (
+    ProbeOutcome,
+    SlotPayloadError,
+    SlotProbeResult,
+    parse_slots,
+)
 from gpumod.services.vram import InsufficientVRAMError
 
 if TYPE_CHECKING:
@@ -87,6 +93,51 @@ class LlamaCppDriver(ServiceDriver):
                 return resp.status_code == 200
         except (httpx.ConnectError, httpx.TimeoutException, OSError):
             return False
+
+    async def probe_slots(self, service: Service, *, model: str | None = None) -> SlotProbeResult:
+        """Probe GET /slots for the slot-progress watchdog (gpumod-4vcz).
+
+        Unlike ``/health`` (answered by the HTTP handler), ``/slots`` goes
+        through llama-server's main loop, so a timeout here means the loop is
+        blocked. Never raises; every outcome maps to a :class:`ProbeOutcome`.
+        ``model`` adds ``?model=`` (router-mode extension point).
+        """
+        if service.port is None:
+            return SlotProbeResult(outcome=ProbeOutcome.DOWN, detail="no port", model=model)
+        params = {"model": model} if model is not None else None
+        try:
+            async with httpx.AsyncClient(timeout=self._http_timeout) as client:
+                resp = await client.get(f"http://localhost:{service.port}/slots", params=params)
+        except httpx.TimeoutException as exc:
+            # Checked first: TimeoutException subclasses TransportError.
+            return SlotProbeResult(
+                outcome=ProbeOutcome.UNRESPONSIVE, detail=type(exc).__name__, model=model
+            )
+        except (httpx.TransportError, OSError) as exc:
+            return SlotProbeResult(
+                outcome=ProbeOutcome.DOWN, detail=type(exc).__name__, model=model
+            )
+
+        code = resp.status_code
+        if code == 200:
+            try:
+                slots = parse_slots(resp.json())
+            except (SlotPayloadError, ValueError) as exc:
+                return SlotProbeResult(
+                    outcome=ProbeOutcome.MALFORMED, http_status=code, detail=str(exc), model=model
+                )
+            return SlotProbeResult(
+                outcome=ProbeOutcome.OK, slots=slots, http_status=code, model=model
+            )
+        if code in (501, 404):
+            outcome = ProbeOutcome.UNSUPPORTED
+        elif code == 400:
+            outcome = ProbeOutcome.NEEDS_MODEL
+        elif code >= 500:
+            outcome = ProbeOutcome.NOT_READY
+        else:
+            outcome = ProbeOutcome.MALFORMED
+        return SlotProbeResult(outcome=outcome, http_status=code, model=model)
 
     async def status(self, service: Service) -> ServiceStatus:
         """Determine current service state by combining systemd + loaded models."""

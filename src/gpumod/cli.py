@@ -32,6 +32,7 @@ from gpumod.cli_prune import prune as prune_command
 from gpumod.cli_service import service_app
 from gpumod.cli_simulate import simulate_app
 from gpumod.cli_template import template_app
+from gpumod.cli_watchdog import watchdog_app
 from gpumod.config import get_settings
 from gpumod.db import Database
 from gpumod.registry import ModelRegistry
@@ -393,6 +394,7 @@ app.add_typer(discover_app, name="discover")
 app.add_typer(preflight_app, name="preflight")
 app.add_typer(doctor_app, name="doctor")
 app.add_typer(compat_app, name="compat")
+app.add_typer(watchdog_app, name="watchdog")
 
 
 # ---------------------------------------------------------------------------

@@ -387,6 +387,65 @@ safety margin compared against free VRAM, for example:
 Exit codes: `0` all checks pass, `1` at least one check failed, `2` unknown
 service id.
 
+## gpumod watchdog
+
+Slot-progress watchdog for llama.cpp services: catches a server whose decode
+froze while `/health` still answers 200 (gpumod-4vcz). Services opt in with
+`unit_vars.slot_watchdog: alert | restart` (see the
+[presets reference](https://github.com/jaigouk/gpumod/blob/main/docs/internal/presets.md)).
+
+### watchdog slots
+
+Run one tick over every opted-in, active llamacpp service. The systemd timer
+runs this every 30 s; run it by hand for drills.
+
+```bash
+# One tick; silent when healthy. WARNING per wedge, ERROR per config error (stderr)
+gpumod watchdog slots
+
+# Tick results as JSON
+gpumod watchdog slots --json
+
+# Drill: watch a service that is not opted in, with a short stall window and
+# a throwaway state dir (never on the production code-mode service)
+gpumod watchdog slots --service-id <id> --action restart --stall-seconds 60 \
+    --state-dir /tmp/gpumod-drill
+```
+
+| Option | Meaning |
+| ------ | ------- |
+| `--json` | Print the per-service tick results as JSON |
+| `--state-dir PATH` | State + evidence dir (default `~/.local/state/gpumod/slot-watchdog`, env `GPUMOD_SLOT_WATCHDOG_STATE_DIR`); must be under `$HOME` or `/tmp` |
+| `--service-id ID` | Only these services (repeatable); watched even if not opted in |
+| `--action alert\|restart` | Override the action (default `alert` for a non-opted-in service) |
+| `--stall-seconds N` | Override `stall_seconds` (min 60) |
+
+A wedge is recorded once per episode in `<state-dir>/wedges.jsonl`; with
+`restart`, an `action_outcome` line with the same `record_id` follows. A
+restart kills every in-flight request on the service (both slots with
+`--parallel 2`). One stuck slot beside a progressing slot is not detected (the
+watchdog catches a frozen server, not a stuck request).
+
+Exit codes: `0` tick done, `1` a config error or a failed restart, `2` unknown
+`--service-id` or a bad option.
+
+### watchdog install
+
+Write `gpumod-slot-watchdog.service` (oneshot, `TimeoutStartSec=180`) and
+`gpumod-slot-watchdog.timer` to `~/.config/systemd/user/`, run
+`daemon-reload`, then enable and start the timer.
+
+```bash
+gpumod watchdog install --dry-run          # print both units, write nothing
+gpumod watchdog install                    # install, enable, start (30 s interval)
+gpumod watchdog install --interval 60 --no-enable
+```
+
+Options: `--interval N` (seconds, min 15), `--unit-dir PATH`, `--no-reload`,
+`--no-enable`, `--adopt` (take over existing unit files gpumod cannot prove it
+wrote; old files backed up to `*.gpumod-bak`). `gpumod doctor units` treats the
+installed service file as gpumod's own, not orphaned.
+
 ## gpumod model
 
 Manage the ML model registry for VRAM estimation.

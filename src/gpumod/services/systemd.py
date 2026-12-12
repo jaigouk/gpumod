@@ -43,6 +43,7 @@ ALLOWED_COMMANDS: frozenset[str] = frozenset(
         "start",
         "stop",
         "restart",
+        "try-restart",
         "is-active",
         "status",
         "enable",
@@ -255,3 +256,13 @@ async def stop(unit: str, *, timeout_s: float = 30.0) -> None:
 async def restart(unit: str, *, timeout_s: float = 30.0) -> None:
     """Restart a systemd unit."""
     await systemctl("restart", unit, timeout_s=timeout_s)
+
+
+async def try_restart(unit: str, *, timeout_s: float = 90.0) -> None:
+    """Restart *unit* only if it is running (``systemctl --user try-restart``).
+
+    Used by the slot-progress watchdog (gpumod-4vcz): a unit a mode switch
+    just stopped is never revived. The 90 s default covers a stop bounded by
+    ``TimeoutStopSec=20`` (then SIGKILL) plus the start.
+    """
+    await systemctl("try-restart", unit, timeout_s=timeout_s)

@@ -121,3 +121,29 @@ def test_crlf_variant_is_not_auto_adoptable(tmp_path: Path) -> None:
     (tmp_path / "svc-a.service").write_bytes(_BODY.replace("\n", "\r\n").encode())
     result = audit_units(tmp_path, {"svc-a.service": RegisteredUnit("svc-a", _marked("svc-a"))})
     assert result.needs_adopt == (UnitRef("svc-a", "svc-a.service"),)
+
+
+# gpumod-4vcz: gpumod's own infrastructure units (MCP server, slot watchdog)
+
+
+def test_infrastructure_marker_not_orphaned(tmp_path: Path) -> None:
+    (tmp_path / "gpumod-slot-watchdog.service").write_text(_marked("slot-watchdog"))
+    (tmp_path / "gpumod-mcp.service").write_text(_marked("mcp-server"))
+    result = audit_units(tmp_path, {})
+    assert result.ok
+    assert result.orphaned == ()
+    assert result.managed == ("gpumod-mcp.service", "gpumod-slot-watchdog.service")
+
+
+def test_infrastructure_marker_on_other_filename_still_orphaned(tmp_path: Path) -> None:
+    # Right marker, wrong file name.
+    (tmp_path / "slot-watchdog.service").write_text(_marked("slot-watchdog"))
+    # Right file name, wrong marker id.
+    (tmp_path / "gpumod-slot-watchdog.service").write_text(_marked("mcp-server"))
+    result = audit_units(tmp_path, {})
+    assert not result.ok
+    assert result.orphaned == (
+        UnitRef("mcp-server", "gpumod-slot-watchdog.service"),
+        UnitRef("slot-watchdog", "slot-watchdog.service"),
+    )
+    assert result.managed == ()

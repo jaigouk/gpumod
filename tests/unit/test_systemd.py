@@ -466,3 +466,41 @@ class TestUnitArgumentHardening:
             "--",
             "test.service",
         )
+
+
+class TestTryRestart:
+    """gpumod-4vcz: the watchdog restarts with try-restart (never revives a stopped unit)."""
+
+    @patch("gpumod.services.systemd.asyncio.create_subprocess_exec")
+    async def test_try_restart_allowed_and_invoked(self, mock_exec: MagicMock) -> None:
+        from gpumod.services import systemd
+
+        assert "try-restart" in ALLOWED_COMMANDS
+        mock_exec.return_value = _make_process_mock(returncode=0)
+
+        await systemd.try_restart("code.service")
+
+        assert mock_exec.call_args[0] == (
+            "systemctl",
+            "--user",
+            "try-restart",
+            "--",
+            "code.service",
+        )
+
+    async def test_try_restart_default_timeout_is_90s(self) -> None:
+        from gpumod.services import systemd
+
+        with patch("gpumod.services.systemd.systemctl", new=AsyncMock()) as mock_ctl:
+            await systemd.try_restart("code.service")
+
+        mock_ctl.assert_awaited_once_with("try-restart", "code.service", timeout_s=90.0)
+
+    @patch("gpumod.services.systemd.asyncio.create_subprocess_exec")
+    async def test_try_restart_failure_raises(self, mock_exec: MagicMock) -> None:
+        from gpumod.services import systemd
+
+        mock_exec.return_value = _make_process_mock(stderr="Job failed", returncode=1)
+
+        with pytest.raises(SystemdError):
+            await systemd.try_restart("code.service")

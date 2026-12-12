@@ -14,6 +14,11 @@ marker from :mod:`gpumod.services.unit_ownership`:
 - **ignored**: unmarked and unregistered (hand-written units, or pre-marker
   leftovers of removed presets). Only counted; gpumod does not own them.
 
+gpumod's own infrastructure units (:data:`INFRASTRUCTURE_UNITS`: the MCP
+server and the slot watchdog, gpumod-4vcz) are **managed** when unregistered,
+but only if both the file name and the marker id match; any other marked,
+unregistered file is still orphaned.
+
 Registered services with no unit file are reported as **missing** (finding).
 Nothing is ever modified or deleted here.
 """
@@ -28,6 +33,13 @@ from gpumod.services.unit_ownership import _read_exact, marker_service_id, strip
 if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
+
+
+#: Unit file name -> marker id of gpumod's own (non-preset) units.
+INFRASTRUCTURE_UNITS: Mapping[str, str] = {
+    "gpumod-mcp.service": "mcp-server",
+    "gpumod-slot-watchdog.service": "slot-watchdog",
+}
 
 
 @dataclass(frozen=True)
@@ -61,6 +73,19 @@ class UnitAuditResult:
         return not (self.orphaned or self.missing or self.needs_adopt)
 
 
+def _classify_unregistered(
+    name: str, marker_id: str | None, managed: list[str], orphaned: list[UnitRef]
+) -> int:
+    """File an unregistered unit; return 1 if it is only counted (unmarked), else 0."""
+    if marker_id is None:
+        return 1
+    if INFRASTRUCTURE_UNITS.get(name) == marker_id:
+        managed.append(name)
+    else:
+        orphaned.append(UnitRef(marker_id, name))
+    return 0
+
+
 def audit_units(unit_dir: Path, registered: Mapping[str, RegisteredUnit]) -> UnitAuditResult:
     """Classify unit files in *unit_dir*; *registered* maps file name -> service."""
     managed: list[str] = []
@@ -87,10 +112,7 @@ def audit_units(unit_dir: Path, registered: Mapping[str, RegisteredUnit]) -> Uni
         text = _read_exact(path)  # byte-exact (no newline translation)
         marker_id = marker_service_id(text)
         if reg is None:
-            if marker_id is not None:
-                orphaned.append(UnitRef(marker_id, name))
-            else:
-                ignored += 1
+            ignored += _classify_unregistered(name, marker_id, managed, orphaned)
         elif marker_id == reg.service_id:
             managed.append(name)
         elif marker_id is not None:
