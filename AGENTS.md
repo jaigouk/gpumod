@@ -39,7 +39,7 @@ cp -rf source dest          # NOT: cp -r source dest
 ## GPU Work & Benchmarks (eGPU host)
 
 The host runs one discrete GPU behind an external link that is **pinned to PCIe Gen1** —
-read `docs/x1/egpu.md` before any GPU work. The rules that have already been paid for:
+read the cluster-setup repo's eGPU guide before any GPU work. The rules that have already been paid for:
 
 - **One owner at a time.** Never start a llama-server, benchmark arm or other GPU client
   while another holds the card. Benchmark harnesses take exclusivity themselves (mode
@@ -56,7 +56,7 @@ read `docs/x1/egpu.md` before any GPU work. The rules that have already been pai
   committed result JSONs (all arms side by side, baseline included).
 - **Kernel module state:** the adopted kernel module is `nvidia_rs` (nvdriver), with
   stock `nvidia.ko` blacklisted and stubbed. Rollback/flip procedures:
-  `docs/research/20261211_nvdriver_x1_recovery_runbook.md`. Bench baselines live under
+  `docs/research/20261211_nvdriver_egpu_host_recovery_runbook.md`. Bench baselines live under
   `docs/benchmarks/<date>_<slug>/` — committed result dirs are read-only evidence, never
   edited.
 - **Machine-specific operational detail** (sudo steps, service ports, window prep,
