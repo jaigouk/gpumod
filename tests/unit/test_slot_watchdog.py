@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from gpumod.benchmarks.host_events import FileKernelLog, KernelLogError
 from gpumod.models import DriverType, Service
+from gpumod.services.kernel_log import FileKernelLog, KernelLogError
 from gpumod.services.slot_progress import (
     PlannedAction,
     ProbeOutcome,
