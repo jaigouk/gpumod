@@ -328,6 +328,50 @@ while another keeps progressing is **not** detected. The watchdog catches a
 frozen server, not a stuck request (accepted, operator ruling R0). A restart
 kills every in-flight request on the service (both slots with `--parallel 2`).
 
+#### llama-swap router
+
+One LAN port that routes by the request's `model` name (gpumod-no7z, design
+(b) of spike gpumod-7ggy.1, see
+[FINDINGS](../research/20261212_router_mode_spike/FINDINGS.md) Q1, Q5 and Q6).
+A pinned [llama-swap](https://github.com/mostlygeek/llama-swap) (v282) runs as
+the infrastructure unit `gpumod-llama-swap.service` **in front of** the
+existing gpumod units, which move to loopback ports:
+
+```
+LAN client ──model=X──► llama-swap :7140 (0.0.0.0)
+                            │ cmd:     systemctl --user start --wait <X unit>
+                            │ cmdStop: systemctl --user stop <X unit>
+                            └─proxy──► gpumod unit X on 127.0.0.1:<port>
+                                       (ExecStartPre preflight, GGML_CUDA_NO_PINNED=1)
+```
+
+| Module | Job |
+| ------ | --- |
+| `services/llama_swap.py` | Routing model (`extra="forbid"`), config renderer, unit render + installer |
+| `cli_llama_swap.py` | `gpumod llama-swap render / install / uninstall` |
+| `templates/systemd/llama-swap.service.j2` | The infrastructure unit |
+
+- **Members are gpumod units.** `start --wait` on an already-active unit is a
+  no-op that blocks until the unit stops, and survives a `systemctl restart`,
+  so a slot-watchdog `try-restart` does not look like a crash to llama-swap. A
+  refused start (preflight, a bench block) makes `start --wait` exit non-zero
+  at once.
+- **One swap group** holds every member (at most one resident on the one
+  card). `hooks.on_startup.preload` names the default member, so a member
+  gpumod already started is owned by llama-swap and is stopped before another
+  member loads (otherwise the second member's preflight would refuse on VRAM).
+- **Loopback only.** The renderer refuses a member not bound to loopback, so
+  members are reachable only through llama-swap.
+- **No literal API key.** The routing file can only name an env var
+  (`api_keys_env`), rendered as llama-swap's `${env.NAME}` macro.
+
+**Why not llama.cpp router mode** (`llama-server --models-preset`): its
+children are started by the router itself, so they skip gpumod's preflight
+(Defence 2 of the `cudaHostAlloc` freeze stack), and the router also offered
+models from the local download cache that no preset lists (FINDINGS F14).
+llama-swap serves only the configured models and leaves process start to
+systemd.
+
 ### Level 3: Service Drivers
 
 Drivers implement the `ServiceDriver` ABC, abstracting runtime differences:

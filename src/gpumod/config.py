@@ -26,6 +26,17 @@ GPUMOD_SLOT_WATCHDOG_STATE_DIR : str
     Slot-progress watchdog state and evidence (``wedges.jsonl``) directory
     (gpumod-4vcz). Default: ``~/.local/state/gpumod/slot-watchdog``. Must
     resolve under ``$HOME`` or ``/tmp``.
+GPUMOD_LLAMA_SWAP_BIN : str
+    The pinned llama-swap binary (gpumod-no7z.1, release v282).
+    Default: ``~/bin/llama-swap/llama-swap``
+GPUMOD_LLAMA_SWAP_CONFIG : str
+    Where ``gpumod llama-swap install`` writes the rendered llama-swap config.
+    Default: ``~/.config/gpumod/llama-swap.yaml``. Must resolve under
+    ``$HOME`` or ``/tmp``.
+GPUMOD_LLAMA_SWAP_ROUTING : str
+    The tracked routing file the config is rendered from. Default:
+    ``routing/llama-swap.yaml`` beside the built-in ``presets/`` dir (outside
+    it, so the preset loader never reads it).
 GPUMOD_LOG_LEVEL : str
     Logging level. One of: DEBUG, INFO, WARNING, ERROR, CRITICAL.
     Default: ``INFO``
@@ -101,6 +112,11 @@ def _resolve_default_modes_dir() -> Path:
     return _resolve_default_dir("modes")
 
 
+def _resolve_default_llama_swap_routing() -> Path:
+    """Resolve ``routing/llama-swap.yaml`` beside the built-in presets dir."""
+    return _resolve_default_dir("routing") / "llama-swap.yaml"
+
+
 def validate_home_or_tmp_path(path: Path, name: str) -> Path:
     """Return *path* if it resolves under ``$HOME`` or ``/tmp``, else raise ValueError.
 
@@ -148,6 +164,15 @@ class GpumodSettings(BaseSettings):
     slot_watchdog_state_dir: Path = Field(
         default_factory=lambda: Path.home() / ".local" / "state" / "gpumod" / "slot-watchdog"
     )
+
+    # gpumod-no7z.1: llama-swap router in front of gpumod units.
+    llama_swap_bin: Path = Field(
+        default_factory=lambda: Path.home() / "bin" / "llama-swap" / "llama-swap"
+    )
+    llama_swap_config: Path = Field(
+        default_factory=lambda: Path.home() / ".config" / "gpumod" / "llama-swap.yaml"
+    )
+    llama_swap_routing: Path = Field(default_factory=_resolve_default_llama_swap_routing)
 
     # Logging
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
@@ -244,6 +269,18 @@ class GpumodSettings(BaseSettings):
     def _validate_db_path(cls, v: Path) -> Path:
         """Validate db_path resolves under $HOME or /tmp (SEC-V4)."""
         return validate_home_or_tmp_path(v, "db_path")
+
+    @field_validator("llama_swap_bin", "llama_swap_routing", mode="after")
+    @classmethod
+    def _expand_llama_swap_paths(cls, v: Path) -> Path:
+        """Expand a leading ``~`` (gpumod-no7z.1)."""
+        return v.expanduser()
+
+    @field_validator("llama_swap_config", mode="after")
+    @classmethod
+    def _validate_llama_swap_config(cls, v: Path) -> Path:
+        """Same rule as db_path (gpumod-no7z.1); a leading ``~`` is expanded."""
+        return validate_home_or_tmp_path(v.expanduser(), "llama_swap_config")
 
     @field_validator("slot_watchdog_state_dir", mode="after")
     @classmethod

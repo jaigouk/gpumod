@@ -15,9 +15,10 @@ marker from :mod:`gpumod.services.unit_ownership`:
   leftovers of removed presets). Only counted; gpumod does not own them.
 
 gpumod's own infrastructure units (:data:`INFRASTRUCTURE_UNITS`: the MCP
-server and the slot watchdog, gpumod-4vcz) are **managed** when unregistered,
-but only if both the file name and the marker id match; any other marked,
-unregistered file is still orphaned.
+server, the slot watchdog (gpumod-4vcz) and the llama-swap router
+(gpumod-no7z.1)) are **managed** when unregistered, but only if both the file
+name and the marker id match; any other marked, unregistered file is still
+orphaned.
 
 Registered services with no unit file are reported as **missing** (finding).
 Nothing is ever modified or deleted here.
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
 INFRASTRUCTURE_UNITS: Mapping[str, str] = {
     "gpumod-mcp.service": "mcp-server",
     "gpumod-slot-watchdog.service": "slot-watchdog",
+    "gpumod-llama-swap.service": "llama-swap",
 }
 
 

@@ -31,18 +31,23 @@ UNIT_NAME_RE = re.compile(_NO_DOUBLE_DOT + r"[a-zA-Z0-9](?:[a-zA-Z0-9_.\-]{0,243
 # - gpumod-ht3l: `gpumod watchdog install` (gpumod-slot-watchdog.{service,timer},
 #   marker "slot-watchdog"); `cli_template._get_unit_name` defaults to gpumod-<id>,
 #   so the id and the stem collide if either is left open.
+# - gpumod-no7z.1: `gpumod llama-swap install` (gpumod-llama-swap.service,
+#   marker "llama-swap").
 _MCP_OWNER = "gpumod's MCP server unit"
 _SLOT_WATCHDOG_OWNER = "gpumod's slot watchdog unit"
+_LLAMA_SWAP_OWNER = "gpumod's llama-swap router unit"
 RESERVED_SERVICE_ID_OWNERS: MappingProxyType[str, str] = MappingProxyType(
     {
         "mcp-server": _MCP_OWNER,
         "slot-watchdog": _SLOT_WATCHDOG_OWNER,
+        "llama-swap": _LLAMA_SWAP_OWNER,
     }
 )
 RESERVED_UNIT_STEM_OWNERS: MappingProxyType[str, str] = MappingProxyType(
     {
         "gpumod-mcp": _MCP_OWNER,
         "gpumod-slot-watchdog": _SLOT_WATCHDOG_OWNER,
+        "gpumod-llama-swap": _LLAMA_SWAP_OWNER,
     }
 )
 RESERVED_SERVICE_IDS: frozenset[str] = frozenset(RESERVED_SERVICE_ID_OWNERS)

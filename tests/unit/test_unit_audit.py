@@ -147,3 +147,19 @@ def test_infrastructure_marker_on_other_filename_still_orphaned(tmp_path: Path) 
         UnitRef("slot-watchdog", "slot-watchdog.service"),
     )
     assert result.managed == ()
+
+
+# gpumod-no7z.1: the llama-swap router unit is infrastructure too.
+
+
+def test_llama_swap_infrastructure_unit_managed(tmp_path: Path) -> None:
+    (tmp_path / "gpumod-llama-swap.service").write_text(_marked("llama-swap"))
+    result = audit_units(tmp_path, {})
+    assert result.ok
+    assert result.managed == ("gpumod-llama-swap.service",)
+
+
+def test_llama_swap_marker_on_other_filename_still_orphaned(tmp_path: Path) -> None:
+    (tmp_path / "llama-swap.service").write_text(_marked("llama-swap"))
+    result = audit_units(tmp_path, {})
+    assert result.orphaned == (UnitRef("llama-swap", "llama-swap.service"),)

@@ -23,6 +23,7 @@ from rich.table import Table
 from gpumod.cli_compat import compat_app
 from gpumod.cli_discover import discover_app
 from gpumod.cli_doctor import doctor_app
+from gpumod.cli_llama_swap import llama_swap_app
 from gpumod.cli_mode import mode_app
 from gpumod.cli_model import model_app
 from gpumod.cli_plan import plan_app
@@ -395,6 +396,7 @@ app.add_typer(preflight_app, name="preflight")
 app.add_typer(doctor_app, name="doctor")
 app.add_typer(compat_app, name="compat")
 app.add_typer(watchdog_app, name="watchdog")
+app.add_typer(llama_swap_app, name="llama-swap")
 
 
 # ---------------------------------------------------------------------------
