@@ -182,11 +182,12 @@ class TestModeVramFit:
         )
 
     EXPECTED_VRAM: dict[str, int] = {
-        # Declared sum: swift-qwen4-35b-gsq-iq3xxs-xhigh-code (20750) + iGPU
-        # sidecars gguf-embedding-code-igpu (1400) + bge-reranker-v2-m3 (700) =
-        # 22850 (gpumod-oic2). The 4090 only sees the 20750 Swift; test_fits_rtx_4090
-        # excludes the iGPU sidecars. Was 25500 with the pi preset (gpumod-4us0).
-        "code": 22850,
+        # Declared sum: swift-qwen4-35b-gsq-iq3xxs-xhigh-code (21250, 2 slots -kvu,
+        # gpumod-7ggy.2) + iGPU sidecars gguf-embedding-code-igpu (1400) +
+        # bge-reranker-v2-m3 (700) = 23350 (22850 at 1 slot, gpumod-oic2). The 4090
+        # only sees the 21250 Swift; test_fits_rtx_4090 excludes the iGPU sidecars.
+        # Was 25500 with the pi preset (gpumod-4us0).
+        "code": 23350,
         "rag": 7500,
         "hacker": 22500,
         "speak": 22000,
