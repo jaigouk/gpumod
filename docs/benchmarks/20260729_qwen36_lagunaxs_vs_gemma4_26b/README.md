@@ -62,6 +62,14 @@ Per-level pass counts (of N iterations) and mean score.
 | laguna-xs-2.1-q4km | 12/15 | 6/15 | 12/15 | 15/15 | 9/15 | 71.0 |
 | gemma4-26b-a4b-qat-q4 | 15/15 | 15/15 | 14/15 | 15/15 | 15/15 | 98.3 |
 
+> **Erratum (gpumod-ckpk, fence-v2, 2026-12-12):** `qwen36-27b-mtp-q4/iter_10/L4` was graded on
+> an earlier draft fence. The fence-v2 rule (last self-contained answer fence, gpumod-n40t.4)
+> grades the final answer, which passes. Under fence-v2: L4 13/15 → 14/15. Under the current
+> grader other levels of this arm may also differ, so no arm total is restated here. Stored
+> results are not re-scored: `result_qwen36-27b-mtp-q4.json`, the artifacts and every number on
+> this page are as first graded. Verdict unchanged: qwen36-27b-mtp-q4 stays near-parity with gemma
+> on coding but loses on TPS and AgentWorld, so it is not a daily-driver replacement.
+
 ## AgentWorldBench (world-modeling)
 
 Five-dimensional reference-grounded judge, 0-100 per domain.

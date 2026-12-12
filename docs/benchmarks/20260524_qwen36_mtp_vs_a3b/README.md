@@ -87,6 +87,16 @@ Both MTP variants now sit firmly at the 90 ceiling. Enable has one 65 outlier an
 
 **L5 cracked once on the enable run** — 1/15 iterations passed (a partial). This is the first non-zero L5 in this suite for the strong MoE models. With 128K context the model can finally hold the full multi-file refactor in its thinking budget. n=15 is too few to call this a stable improvement, but it suggests L5 is no longer an absolute ceiling — just an extremely tight one.
 
+> **Erratum (gpumod-ckpk, fence-v2, 2026-12-12):** `qwen36-27b-mtp-q4/iter_12/L4` was graded on
+> an earlier draft fence. The fence-v2 rule (last self-contained answer fence, gpumod-n40t.4)
+> grades the final answer, which passes. Under fence-v2: L4 14/15 → 15/15, so the 27B-MTP L4 rate
+> in the table above would read 100% instead of 93%, and iteration 12 (the **75** in the
+> per-iteration table) would have failed L5 only. Under the current grader other levels of this
+> arm may also differ, so no arm total is restated here. Stored results are not re-scored:
+> `result_qwen36-27b-mtp-q4.json`, the artifacts and every number on this page are as first
+> graded. Verdict unchanged: 27B-MTP still loses to 35B-A3B-MTP on TPS and variance, and the
+> recommendation does not change.
+
 ### MTP-Specific Metrics
 
 | Model                            | n_max | Mean draft acceptance | Total drafts | Drafts accepted |

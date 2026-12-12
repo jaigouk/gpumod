@@ -128,6 +128,16 @@ Every failure was re-run against its level's tests (artifacts in `artifacts/<arm
 | qwen4 thinking | L4 it 1, 3, 4, 5, 15 (now pass) | **grader artefact, re-scored:** the response opens with a 88–181-char fence that quotes the bug, then gives the full fix in a later fence. `extract_code` graded the first fence; it now grades the longest fence that parses, and the fix passes 2/2 in all five |
 | qwen4 thinking | L3 it 8; L5 it 8, 10 | real: L3 wrong priority order; L5 it 10 decorated a class with an undefined `@dataclass_placeholder` |
 
+> **Erratum (gpumod-ckpk, fence-v2, 2026-12-12):** `qwen38-27b-pi-q4xl-mtp-nb/iter_09/L4` was
+> graded on an earlier draft fence. The fence-v2 rule (last self-contained answer fence,
+> gpumod-n40t.4) grades the final answer, which passes. The "real" cause in the pi-nb row above,
+> and "graded correctly" in the build-delta note below, are superseded. Under fence-v2:
+> L4 14/15 → 15/15, levels 74/75 → 75/75, coding 99.0 → 100.0, min 85 → 100, PASS no → yes, so
+> rule 1 → rule 2 (pi holds PASS and no Qwen4 arm does). Stored results are not re-scored:
+> `result_qwen38-27b-pi-q4xl-mtp-nb.json`, the artifacts, `REPORT.md`, `verdict.md` and every
+> number above are as first graded. Verdict unchanged: KEEP `qwen38-27b-pi-q4xl-mtp`, as the
+> Verdict section already shows rule 2 picks pi.
+
 ### Build delta: pi on v1.1.1 vs the 2026-12-03 pi on v1.1.0
 
 | | 2026-12-03 pi (v1.1.0, port 7121) | pi-nb (v1.1.1, port 7128) |

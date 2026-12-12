@@ -22,6 +22,20 @@ agent-style tasks. See [Verdict](#verdict). Tables and charts: [REPORT.md](REPOR
 | GSQ IQ3_XXS (low) | 14.5 GB | on, effort low | 98.0, 24/25 | 42.1 | 13.6 s | not eligible |
 | GSQ IQ3_XXS (xhigh) — added after the fact | 14.5 GB | on, effort xhigh | **100.0, 25/25** | 38.2 | 31.9 s | not eligible |
 
+> **Erratum (gpumod-ckpk, fence-v2, 2026-12-12):** Two of the three failed levels in this screen
+> were graded on an earlier draft fence: `qwen38-27b-pi-q4xl-mtp-nb/iter_03/L4` and
+> `qwen4-35b-gsq-iq3xxs/iter_04/L2`. The fence-v2 rule (last self-contained answer fence,
+> gpumod-n40t.4) grades the final answer, which passes. Under fence-v2: pi L4 4/5 → 5/5,
+> levels 24/25 → 25/25, coding 97.0 → 100.0; GSQ high L2 4/5 → 5/5, levels 24/25 → 25/25,
+> coding 95.0 → 100.0. pi then holds PASS, so case 2 → case 1 of the verdict rule. The Caveats
+> line that calls three of the four failed levels "partial test credit scored as 0" is wrong for
+> these two: they were fence-selection errors. The third miss,
+> `qwen4-35b-gsq-iq3xxs-low/iter_04/L5` (4/5 tests), stays a real failure. Stored results are
+> not re-scored: the `screen/` result JSONs, the artifacts, `REPORT.md`, `screen/promotion.json`,
+> `verdict-section.md`, `verdict.json` and every number on this page are as first graded.
+> Verdict unchanged: KEEP pi; GSQ high still misses the world-modeling bar (46.4 < 48.93), and no
+> Qwen4 arm meets it.
+
 ## What happened
 
 - **The card-fidelity arm is the best coder and the worst world-modeler.** The xhigh arm —

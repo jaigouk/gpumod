@@ -60,6 +60,14 @@ Per-level pass counts (of N iterations) and mean score.
 | gemma4-12b-qat-mtp-q4 | 15/15 | 15/15 | 15/15 | 15/15 | 15/15 | 100.0 |
 | gemma4-26b-a4b-qat-mtp-q4 | 15/15 | 15/15 | 15/15 | 15/15 | 14/15 | 99.3 |
 
+> **Erratum (gpumod-ckpk, fence-v2, 2026-12-12):** `ornith1-9b-q8/iter_05/L5` was graded on an
+> earlier draft fence. The fence-v2 rule (last self-contained answer fence, gpumod-n40t.4) grades
+> the final answer, which passes. Under fence-v2: L5 12/15 → 13/15. Under the current grader other
+> levels of this arm may also differ, so no arm total is restated here. Stored results are
+> not re-scored: `result_ornith1-9b-q8.json`, the artifacts and every number on this page are as
+> first graded. Verdict unchanged: ornith1-9b-q8 still trails both Gemma arms on coding and
+> world-modeling and is not a daily-driver upgrade.
+
 ## AgentWorldBench (world-modeling)
 
 Five-dimensional reference-grounded judge, 0-100 per domain.

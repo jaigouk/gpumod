@@ -61,6 +61,15 @@ Failed levels (iteration, level):
 - S3: (1, L1), (4, L5)
 - S4: (4, L5)
 
+> **Erratum (gpumod-ckpk, fence-v2, 2026-12-12):** `qwen38-27b-pi-q4xl-mtp-nb/iter_04/L4`
+> (screen) was graded on an earlier draft fence. The fence-v2 rule (last self-contained answer
+> fence, gpumod-n40t.4) grades the final answer, which passes. Under fence-v2: pi L4 4/5 → 5/5,
+> levels 24/25 → 25/25, coding 97 → 100, min 85 → 100, so pi holds PASS and case 2 → case 1 of the
+> verdict rule. Stored results are not re-scored: `screen/result_qwen38-27b-pi-q4xl-mtp-nb.json`,
+> the artifacts, `REPORT.md`, `screen/promotion.json`, `verdict.md`, `verdict.json` and every
+> number on this page are as first graded. Verdict unchanged: KEEP pi; S1 `-low` still fails E1
+> (37.14 < 47.50) and no other challenger passes PASS.
+
 Tc is the mean coding-level duration and Ta the mean AgentWorld `gen_seconds`, as
 `gpumod.benchmarks.verdict` computes them. Charts and the per-arm performance table are in [REPORT.md](REPORT.md).
 
