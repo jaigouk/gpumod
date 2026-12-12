@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from gpumod.models import ServiceState, SleepMode
-from gpumod.services.systemd import get_unit_state, journal_logs, reset_failed
+from gpumod.services.systemd import SystemdError, get_unit_state, journal_logs, reset_failed
 
 if TYPE_CHECKING:
     from gpumod.db import Database
@@ -274,7 +274,12 @@ class LifecycleManager:
             # failed unit is reset; an activating one (auto-restart) keeps its counter.
             if svc.unit_name is not None and await get_unit_state(svc.unit_name) == "failed":
                 logger.info("Resetting failed unit %r before start", svc.unit_name)
-                await reset_failed(svc.unit_name)
+                try:
+                    await reset_failed(svc.unit_name)
+                except SystemdError as exc:
+                    # Best effort: if the start limit really is tripped, driver.start
+                    # below fails with the actual error.
+                    logger.warning("reset-failed of %r failed: %s", svc.unit_name, exc)
 
             logger.info("Starting service %r", svc.id)
             await driver.start(svc)

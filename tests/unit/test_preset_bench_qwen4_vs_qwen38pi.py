@@ -32,9 +32,10 @@ import yaml
 
 from gpumod.benchmarks.coding.sampler_config import get_config
 from gpumod.benchmarks.model_registry import REGISTRY
-from gpumod.preflight.vram_check import DEFAULT_SAFETY_MARGIN_MB, VRAMCheck
+from gpumod.preflight.vram_check import VRAMCheck
 from gpumod.templates.engine import TemplateEngine
 from gpumod.templates.presets import PresetLoader
+from tests.unit.egpu_vram_budget import IDLE_FREE_MB_CURRENT_DRIVER, prod_preflight_required_mb
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PRESETS_ROOT = _REPO_ROOT / "presets"
@@ -52,8 +53,6 @@ _QWEN4_IDS = (_Q4_THINK, _Q4_NOTHINK)
 
 # Explicit full offload (> any arm's layer count); "-1" is AUTO (--fit) in v1.1.x.
 _FULL_OFFLOAD = 999
-# Free VRAM on the idle 24 GB card of the eGPU host (VRAMCheck compares against free).
-_IDLE_FREE_MB = 24080
 
 # Unsloth Qwen4 recipe (https://unsloth.ai/docs/models/qwen4).
 _ENGRAM_ON_CPU = ["--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"]
@@ -202,7 +201,8 @@ class TestQwen4BenchArmCommonBlock:
         service = _service(preset_id)
         overhead = VRAMCheck()._compute_mtp_overhead(service)
         assert overhead == 0  # pi twin: -md declares the drafter; Qwen4: no MTP at all
-        assert service.vram_mb + overhead + DEFAULT_SAFETY_MARGIN_MB <= _IDLE_FREE_MB
+        # Real prod preflight on the current driver (tests/unit/egpu_vram_budget.py).
+        assert prod_preflight_required_mb(service) <= IDLE_FREE_MB_CURRENT_DRIVER
 
     def test_registry_entry_matches_preset(self, preset_id: str) -> None:
         spec = REGISTRY[preset_id]
