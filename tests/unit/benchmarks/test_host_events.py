@@ -327,6 +327,8 @@ def test_journalctl_kernel_log_uses_list_argv(
     assert captured["argv"] == [
         "journalctl",
         "-k",
+        "-b",
+        "all",
         "--since",
         "2026-01-01T00:00:00+00:00",
         "-o",

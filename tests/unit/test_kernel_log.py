@@ -54,6 +54,8 @@ class TestJournalctl:
             [
                 "journalctl",
                 "-k",
+                "-b",
+                "all",
                 "--since",
                 "2026-12-12T00:00:00+01:00",
                 "-o",
@@ -71,6 +73,20 @@ class TestJournalctl:
         monkeypatch.setattr("gpumod.services.kernel_log.subprocess.run", fake_run)
         with pytest.raises(KernelLogError, match="rc=1"):
             JournalctlKernelLog().since("2026-12-12T00:00:00+01:00")
+
+    def test_journalctl_scans_all_boots(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``-k`` implies ``--boot=0``; ``-b all`` must follow it (gpumod-t90k item 6)."""
+        seen: list[list[str]] = []
+
+        def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            seen.append(argv)
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        monkeypatch.setattr("gpumod.services.kernel_log.subprocess.run", fake_run)
+        JournalctlKernelLog().since("2026-12-11T16:00:00+01:00")
+        argv = seen[0]
+        k = argv.index("-k")
+        assert argv[k + 1 : k + 3] == ["-b", "all"]
 
 
 class TestFileKernelLog:
