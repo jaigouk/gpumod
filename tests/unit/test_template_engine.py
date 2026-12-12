@@ -1319,7 +1319,7 @@ class TestOwnershipMarker:
 
         tpl_dir = Path(__file__).resolve().parents[2] / "src" / "gpumod" / "templates" / "systemd"
         templates = sorted(tpl_dir.glob("*.j2"))
-        assert len(templates) == 5
+        assert len(templates) == 7  # + slot-watchdog.{service,timer}.j2 (gpumod-4vcz)
         for tpl in templates:
             assert tpl.read_text().startswith(MARKER_PREFIX), tpl.name
 
@@ -1342,3 +1342,30 @@ class TestOwnershipMarker:
 
         out = render_mcp_unit(python_bin="/usr/bin/python3", venv_bin="/opt/v", working_dir="/opt")
         assert is_gpumod_managed(out)
+
+
+# ── gpumod-4vcz: bounded stop for llama.cpp units ───────────────────────
+
+
+class TestLlamacppStopBound:
+    def test_llamacpp_unit_bounds_stop_then_sigkill(
+        self, llamacpp_service: Service, default_settings: dict[str, str]
+    ) -> None:
+        from gpumod.templates.engine import TemplateEngine
+
+        result = TemplateEngine().render_service_unit(
+            llamacpp_service, default_settings, unit_vars={"model_path": "/models/code.gguf"}
+        )
+        lines = [line.strip() for line in result.splitlines()]
+        service_section = lines[lines.index("[Service]") : lines.index("[Install]")]
+
+        assert "TimeoutStopSec=20" in service_section
+        assert "SendSIGKILL=yes" in service_section
+        assert sum(line.startswith("TimeoutStopSec=") for line in lines) == 1
+        # Below gpumod's own stop wait, so `gpumod service stop` can finish.
+        import inspect
+
+        from gpumod.services import systemd
+
+        assert inspect.signature(systemd.stop).parameters["timeout_s"].default > 20
+        assert service_section.index("TimeoutStopSec=20") > service_section.index("RestartSec=30")

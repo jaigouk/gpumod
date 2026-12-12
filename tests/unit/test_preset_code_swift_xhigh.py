@@ -103,7 +103,7 @@ class TestCodeSwiftXhighPreset:
         assert _as_one_slot(_without_alias(_tokens(_CODE_ID))) == _without_alias(
             _tokens(_BENCH_ID)
         )
-        skip = {"extra_args", "host"}
+        skip = {"extra_args", "host", "slot_watchdog"}  # slot_watchdog: gpumod-4vcz
         assert {k: v for k, v in mine["unit_vars"].items() if k not in skip} == {
             k: v for k, v in bench["unit_vars"].items() if k not in skip
         }

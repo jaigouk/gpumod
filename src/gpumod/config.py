@@ -22,6 +22,10 @@ GPUMOD_EXTRA_PRESET_DIRS : str
     server, so presets from them persist across syncs. Preset ids must be
     unique across all directories.
     Default: empty
+GPUMOD_SLOT_WATCHDOG_STATE_DIR : str
+    Slot-progress watchdog state and evidence (``wedges.jsonl``) directory
+    (gpumod-4vcz). Default: ``~/.local/state/gpumod/slot-watchdog``. Must
+    resolve under ``$HOME`` or ``/tmp``.
 GPUMOD_LOG_LEVEL : str
     Logging level. One of: DEBUG, INFO, WARNING, ERROR, CRITICAL.
     Default: ``INFO``
@@ -97,6 +101,21 @@ def _resolve_default_modes_dir() -> Path:
     return _resolve_default_dir("modes")
 
 
+def validate_home_or_tmp_path(path: Path, name: str) -> Path:
+    """Return *path* if it resolves under ``$HOME`` or ``/tmp``, else raise ValueError.
+
+    Shared by ``db_path``, ``slot_watchdog_state_dir`` and the
+    ``gpumod watchdog slots --state-dir`` option (SEC-V4).
+    """
+    resolved = path.resolve()
+    home = Path.home().resolve()
+    tmp = Path("/tmp").resolve()  # noqa: S108 -- validating paths under /tmp is intentional
+    if not (str(resolved).startswith(str(home) + "/") or str(resolved).startswith(str(tmp) + "/")):
+        msg = f"{name} must resolve under $HOME or /tmp, got {resolved}"
+        raise ValueError(msg)
+    return path
+
+
 # ---------------------------------------------------------------------------
 # Settings model
 # ---------------------------------------------------------------------------
@@ -124,6 +143,11 @@ class GpumodSettings(BaseSettings):
     extra_preset_dirs: Annotated[list[Path], NoDecode] = Field(default_factory=list)
     # gpumod-hs69.18: same mechanism for mode dirs (GPUMOD_EXTRA_MODE_DIRS).
     extra_mode_dirs: Annotated[list[Path], NoDecode] = Field(default_factory=list)
+
+    # gpumod-4vcz: slot-progress watchdog state + evidence (outside the repo).
+    slot_watchdog_state_dir: Path = Field(
+        default_factory=lambda: Path.home() / ".local" / "state" / "gpumod" / "slot-watchdog"
+    )
 
     # Logging
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
@@ -219,15 +243,13 @@ class GpumodSettings(BaseSettings):
     @classmethod
     def _validate_db_path(cls, v: Path) -> Path:
         """Validate db_path resolves under $HOME or /tmp (SEC-V4)."""
-        resolved = v.resolve()
-        home = Path.home().resolve()
-        tmp = Path("/tmp").resolve()  # noqa: S108 -- validating paths under /tmp is intentional
-        if not (
-            str(resolved).startswith(str(home) + "/") or str(resolved).startswith(str(tmp) + "/")
-        ):
-            msg = f"db_path must resolve under $HOME or /tmp, got {resolved}"
-            raise ValueError(msg)
-        return v
+        return validate_home_or_tmp_path(v, "db_path")
+
+    @field_validator("slot_watchdog_state_dir", mode="after")
+    @classmethod
+    def _validate_slot_watchdog_state_dir(cls, v: Path) -> Path:
+        """Same rule as db_path (gpumod-4vcz); a leading ``~`` is expanded."""
+        return validate_home_or_tmp_path(v.expanduser(), "slot_watchdog_state_dir")
 
 
 # ---------------------------------------------------------------------------
