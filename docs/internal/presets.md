@@ -1,9 +1,19 @@
+---
+title: Presets Reference
+description: gpumod preset YAML schema, defense flags, MTP accounting and preflight factors.
+last_reviewed: 2026-12-12
+---
+
 # Presets Reference
 
 Presets are YAML files that define service configurations for repeatable
 deployments. They are loaded into the database via `gpumod init` or
 `gpumod preset sync`, and rendered into systemd unit files by
 `gpumod template install`.
+
+This page is the reference. To create or change a preset or mode (sizing
+`vram_mb` from a measured peak, the fit test, llama-swap routing, going live),
+follow [Create or change a preset or mode](presets-workflow.md).
 
 ## Preset directory structure
 
@@ -46,7 +56,7 @@ unit_template: custom.j2               # override the default driver template
 unit_vars:                             # variables passed to the Jinja2 template
   model_path: $HOME/bin/gemma-4-26B-A4B-it-UD-IQ4_XS.gguf
   context_size: 393216                 # multi-slot: per_slot × parallel
-  n_gpu_layers: -1
+  n_gpu_layers: 999
   jinja: true
   flash_attn: true
   extra_args: "--parallel 3 --cont-batching ..."   # raw driver-specific flags
@@ -115,22 +125,18 @@ gpumod ships 40+ presets in `presets/llm/`, `presets/vllm/`, and
 
 ## Creating custom presets
 
+The full procedure is [Create or change a preset or mode](presets-workflow.md).
+In short:
+
 1. Create a YAML file following the schema above.
-2. Place it in a directory (e.g., `~/gpumod-presets/llm/my-model.yaml`).
-3. Initialize with the custom directory:
-
-```bash
-gpumod init --preset-dir ~/gpumod-presets
-```
-
-Or set the environment variable:
-
-```bash
-export GPUMOD_PRESETS_DIR=~/gpumod-presets
-gpumod init
-```
-
-Re-sync after editing existing presets:
+2. Put it in `presets/llm/`, or in your own directory (for example
+   `~/gpumod-presets/llm/my-model.yaml`) listed in `GPUMOD_EXTRA_PRESET_DIRS`
+   (`:`-separated). Every gpumod process (CLI, `gpumod watch`, TUI, MCP server)
+   must see that variable; a directory that is not listed is dropped by the
+   next sync. `gpumod init --preset-dir <dir>` only checks that the directory
+   is already listed. Do not use `GPUMOD_PRESETS_DIR` for this: it replaces
+   the built-in presets directory instead of adding to it.
+3. Sync it into the database and render the unit:
 
 ```bash
 gpumod preset sync
@@ -168,7 +174,7 @@ preflight_required: true
 unit_vars:
   model_path: $HOME/bin/gemma-4-26B-A4B-it-UD-IQ4_XS.gguf
   context_size: 393216         # total context (per_slot × parallel)
-  n_gpu_layers: -1
+  n_gpu_layers: 999
   jinja: true
   flash_attn: true
   extra_args: >-
@@ -342,9 +348,10 @@ demand-paged and reclaimable, so the 0.9 full-residency premise does not hold:
 ### Preflight VRAMCheck and MTP accounting
 
 The same `gpumod preflight all` also runs a VRAM check. It compares
-`vram_mb + MTP overhead + safety margin` (`GPUMOD_VRAM_SAFETY_MARGIN_MB`, default
-512 MB; the mode-switch VRAM wait uses the same value) against **free** VRAM (not the
-card total). iGPU/Vulkan presets (`unit_vars.backend: vulkan`) skip it, because they use
+`vram_mb + MTP overhead + safety margin` (`GPUMOD_VRAM_SAFETY_MARGIN_MB`, code default
+512 MB; production on the eGPU host uses 256, set in `~/.config/environment.d/` so the
+unit's `ExecStartPre` sees it; the mode-switch VRAM wait uses the same value) against
+**free** VRAM (not the card total). iGPU/Vulkan presets (`unit_vars.backend: vulkan`) skip it, because they use
 GTT, not discrete VRAM. The MTP overhead (default 1500 MB, for the draft head and draft KV
 cache) is charged only when a preset uses MTP and its `vram_mb` cannot already
 include the drafter.
@@ -516,7 +523,7 @@ and environment variable sanitization.
 
 ## See Also
 
-- [Preset Modification Workflow](presets-workflow.md) — VRAM validation checklist
+- [Create or change a preset or mode](presets-workflow.md) — the canonical how-to
 - [Architecture](../architecture/index.md) — system overview
 - [gpumod-8xaq research](../research/20260604_multi_agent_hermes_capacity/README.md) — multi-slot capacity findings
 - [gpumod-8viu research](../research/20260605_slot_persistence/README.md) — slot save/restore validation

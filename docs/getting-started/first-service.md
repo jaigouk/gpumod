@@ -1,6 +1,7 @@
 ---
 title: Run Your First Service
 description: Boot a small embedding service end-to-end in five minutes — install the unit, start it, hit the health endpoint, and send a first request.
+last_reviewed: 2026-12-12
 ---
 
 # Run Your First Service
@@ -179,3 +180,5 @@ accounting.
   commands
 - [Configuration](configuration.md) — environment variables and preflight
   thresholds
+- [Create or change a preset or mode](https://github.com/jaigouk/gpumod/blob/main/docs/internal/presets-workflow.md)
+  — write your own preset: measured VRAM sizing, the fit test, routing

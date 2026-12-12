@@ -1,6 +1,7 @@
 ---
 title: MCP Workflows Guide
 description: Common workflows for using gpumod MCP tools with AI assistants.
+last_reviewed: 2026-12-12
 ---
 
 # MCP Workflows Guide
@@ -229,12 +230,16 @@ unit_vars:
   max_model_len: 32768
 ```
 
+The generated `vram_mb` is an **estimate**. Before the preset goes into a mode,
+replace it with a measured peak (`vram_mb = ceil10(peak + 300)`) as described in
+[Create or change a preset or mode](https://github.com/jaigouk/gpumod/blob/main/docs/internal/presets-workflow.md#5-measure-the-peak-then-size-vram_mb).
+
 **3. Save and register**
 
 ```bash
-# Save the YAML under your preset directory, then sync to the DB:
+# Save the YAML under presets/ or a directory listed in
+# GPUMOD_EXTRA_PRESET_DIRS (every gpumod process must see it), then sync:
 gpumod preset sync
-# (or: gpumod init --preset-dir <dir> for an alternate preset root)
 ```
 
 **4. Verify**
@@ -292,6 +297,10 @@ Tool: `list_modes`
 ### Outcome
 
 New mode ready for `switch_mode("research")`.
+
+`gpumod mode create` stores the mode in the database only. To keep a mode in
+the repo (or a directory in `GPUMOD_EXTRA_MODE_DIRS`), write it as YAML instead:
+see [Create or change a preset or mode, Create a mode](https://github.com/jaigouk/gpumod/blob/main/docs/internal/presets-workflow.md#9-create-a-mode).
 
 ---
 

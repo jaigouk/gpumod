@@ -1,6 +1,7 @@
 ---
 title: Configuration
 description: Configure gpumod via environment variables — database path, LLM backends, VRAM settings, and MCP server options.
+last_reviewed: 2026-12-12
 ---
 
 # Configuration
@@ -25,7 +26,7 @@ prefix. Settings are managed by [pydantic-settings](https://docs.pydantic.dev/la
 | `GPUMOD_MCP_RATE_LIMIT` | `int` | `10` | Maximum MCP requests per minute (must be >= 1) |
 | `GPUMOD_RAM_MIN_FREE_MB` | `int` | `1024` | Minimum free RAM (MB) — blocks service start below this |
 | `GPUMOD_RAM_WARN_FREE_MB` | `int` | `4096` | Warn threshold (MB) — logs warning below this |
-| `GPUMOD_VRAM_SAFETY_MARGIN_MB` | `int` | `512` | Extra VRAM buffer (MB) required beyond service allocation |
+| `GPUMOD_VRAM_SAFETY_MARGIN_MB` | `int` | `512` | Extra VRAM buffer (MB) required beyond service allocation. The eGPU host runs production with 256, set in `~/.config/environment.d/` (see [Setting the VRAM margin for units](#setting-the-vram-margin-for-units)) |
 | `GPUMOD_QUIESCE_SECONDS` | `float` | `10.0` | Seconds to wait after heavy stop before allowing new heavy start (range 0-300). Helps the kernel consolidate freed pages so the next CUDA-pinned allocation doesn't hit a fragmentation hang. |
 
 ## Example: Using Ollama locally
@@ -55,11 +56,24 @@ export GPUMOD_RAM_WARN_FREE_MB=2048
 gpumod service start my-model
 ```
 
-To give large models extra VRAM headroom:
+### Setting the VRAM margin for units
+
+The VRAM preflight that guards a real start runs from the unit's
+`ExecStartPre`, inside the systemd user manager. A shell `export` does not
+reach it. Set `GPUMOD_VRAM_SAFETY_MARGIN_MB` in a file under
+`~/.config/environment.d/`, which the user manager reads when it starts:
 
 ```bash
-export GPUMOD_VRAM_SAFETY_MARGIN_MB=1024
+# ~/.config/environment.d/gpumod-vram-margin.conf
+GPUMOD_VRAM_SAFETY_MARGIN_MB=256
 ```
+
+The eGPU host uses 256 in production; the code default is 512. Log in again
+(or restart the user manager), then check the live value with
+`systemctl --user show-environment`. Give the shell you run `gpumod` from the
+same value, so the mode-switch VRAM wait and the unit agree. A preset that
+does not fit is re-measured and re-sized, not fitted by lowering the margin:
+see [Create or change a preset or mode](https://github.com/jaigouk/gpumod/blob/main/docs/internal/presets-workflow.md).
 
 A `.env.example` file is included in the repository root — copy it to `.env`
 and uncomment the variables you want to override.
