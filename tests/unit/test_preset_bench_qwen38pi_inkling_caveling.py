@@ -113,7 +113,9 @@ _LAN_BOUND: frozenset[str] = frozenset()
 # hs69.30 max over the screen and full probes; hs69.8 for the arms that kept 98304.
 _MEASURED_PEAK_MB = {
     "qwen36-27b-mtp-q4-b96k": 23102,
-    "qwen38-27b-pi-q4xl-mtp": 23022,
+    # gpumod-ubji: re-measured 2026-12-12 on driver 580.196.07 through the pi unit
+    # (44.6K-token prompt + 1024 generated); 23022 on 2026-12-03 (previous driver).
+    "qwen38-27b-pi-q4xl-mtp": 22966,
     "inkling2-mini-q4xl-dspark": 22600,
     "inkling2-mini-nvfp4-dspark": 22396,
     "caveling2-mini-nvfp4-dspark": 22876,
@@ -338,3 +340,17 @@ class TestBenchArmSpecificFlags:
         assert _flag(tokens, "--spec-type") == "draft-dspark"
         assert _flag(tokens, "--spec-draft-n-max") == _DSPARK_N_MAX[preset_id]
         assert _flag(tokens, "--n-gpu-layers-draft") == str(_FULL_OFFLOAD)
+
+
+# gpumod-ubji: driver 580.196.07 reserves 902 MiB, so an idle 4090 shows 23649 MiB free
+# (24080 above was the previous driver). The prod preflight margin is 256
+# (GPUMOD_VRAM_SAFETY_MARGIN_MB in the user manager environment).
+_IDLE_FREE_MB_CURRENT_DRIVER = 23649
+_PROD_VRAM_MARGIN_MB = 256
+
+
+def test_pi_passes_prod_preflight_on_current_driver() -> None:
+    # Window D of gpumod-no7z.2: 23400 + 256 = 23656 > 23649, every llama-swap pi request
+    # got a 500 from the refused ExecStartPre preflight.
+    vram_mb = _raw("qwen38-27b-pi-q4xl-mtp")["vram_mb"]
+    assert vram_mb + _PROD_VRAM_MARGIN_MB <= _IDLE_FREE_MB_CURRENT_DRIVER
