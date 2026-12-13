@@ -754,6 +754,44 @@ class TestGeneratePreset:
         assert "unsloth/Qwen3-Coder-Next-GGUF" in result["preset"]
         assert "model-Q4_K_M.gguf" in result["preset"]
 
+    async def test_generated_llamacpp_preset_offloads_all_layers_explicitly(self) -> None:
+        """Generated llamacpp preset writes n_gpu_layers: 999 (explicit full offload).
+
+        In llama.cpp v1.1.x -1 means AUTO (--fit); the how-to says write 999.
+        gpumod-4fl0.
+        """
+        import yaml
+
+        from gpumod.mcp_tools import generate_preset
+
+        result = await generate_preset(
+            repo_id="unsloth/Qwen3-Coder-Next-GGUF",
+            gguf_file="model-Q4_K_M.gguf",
+            ctx=_make_mock_ctx(),
+        )
+
+        parsed = yaml.safe_load(result["preset"])
+        assert parsed["unit_vars"]["n_gpu_layers"] == 999
+
+    async def test_generated_preset_paths_use_home_bin_models(self) -> None:
+        """Generated preset paths use $HOME/bin/models (how-to 'Model paths' rule).
+
+        gpumod-4fl0.
+        """
+        import yaml
+
+        from gpumod.mcp_tools import generate_preset
+
+        result = await generate_preset(
+            repo_id="unsloth/Qwen3-Coder-Next-GGUF",
+            gguf_file="model-Q4_K_M.gguf",
+            ctx=_make_mock_ctx(),
+        )
+
+        parsed = yaml.safe_load(result["preset"])
+        assert parsed["model_path"] == "$HOME/bin/models/model-Q4_K_M.gguf"
+        assert parsed["unit_vars"]["models_dir"] == "$HOME/bin/models"
+
 
 # ---------------------------------------------------------------------------
 # TestDiscoveryToolsIntegration - cross-tool scenarios
