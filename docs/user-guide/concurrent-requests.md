@@ -149,6 +149,16 @@ limit), and `max_busy_slots=2` when both slots worked at the same time. It refus
 code 2, instead of swapping, if the model is not loaded. See the
 [CLI reference](../getting-started/cli.md).
 
+One detail: llama-swap can list the member as `unloaded` even while its unit is running.
+`gpumod service restart` (and `gpumod mode switch`) stop and start the unit outside
+llama-swap, which ends the `start --wait` process llama-swap tracks and marks the member
+unloaded in `/v1/models`. The next request through the port re-adopts it — llama-swap runs
+that start again and lists the member `loaded` again — and `check-concurrency` does the
+same on its own: it re-adopts the member with one one-token request when the unit is
+`active`, the member's own `/health` answers 200, and no other member is resident. A
+slot-watchdog restart does **not** cause this: it uses `systemctl try-restart`, which the
+tracked process survives.
+
 ## Where the numbers come from
 
 - [Code mode, two clients on one port (`--parallel 2` spike)](../benchmarks/20261212_swift_parallel2/README.md):

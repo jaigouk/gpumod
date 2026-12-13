@@ -14,10 +14,15 @@ write, a declined prompt, or a failed systemctl call. ``check-concurrency``
 from __future__ import annotations
 
 import subprocess
+import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 import typer
+
+if TYPE_CHECKING:
+    from gpumod.models import Service
 
 llama_swap_app = typer.Typer(
     name="llama-swap",
@@ -120,14 +125,14 @@ def install_command(
     typer.echo(f"Enabled and started {LLAMA_SWAP_UNIT} on {listen}")
 
 
-async def _endpoint_model_status(base_url: str, model: str) -> str | None:
-    """llama-swap's load status for ``model`` (read-only ``/v1/models``)."""
+async def _endpoint_model_statuses(base_url: str) -> dict[str, str]:
+    """llama-swap's load status for every ``/v1/models`` entry (read-only)."""
     import httpx
 
-    from gpumod.services.concurrency_check import model_status
+    from gpumod.services.concurrency_check import model_statuses
 
     async with httpx.AsyncClient(timeout=10.0) as client:
-        return await model_status(client, base_url, model)
+        return await model_statuses(client, base_url)
 
 
 def _usage(message: str) -> typer.Exit:
@@ -138,10 +143,9 @@ def _usage(message: str) -> typer.Exit:
 _LOOPBACK_URL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
-def _member_expectations(target: str) -> tuple[int | None, str | None]:
-    """``(expected_slots, slots_url)`` from the member preset; ``(None, None)`` if none."""
+def _member_service(target: str) -> Service | None:
+    """The member's ``Service`` from the presets, or None for an unknown preset."""
     from gpumod.config import get_settings
-    from gpumod.services.llama_swap import member_probe
     from gpumod.templates.presets import PresetLoader, build_preset_dirs
 
     settings = get_settings()
@@ -151,29 +155,148 @@ def _member_expectations(target: str) -> tuple[int | None, str | None]:
         services = {p.id: loader.to_service(p) for p in loader.discover_presets()}
     except ValueError as exc:
         raise _usage(str(exc)) from exc
-    service = services.get(target)
+    return services.get(target)
+
+
+def _member_expectations(target: str) -> tuple[int | None, str | None]:
+    """``(expected_slots, slots_url)`` from the member preset; ``(None, None)`` if none."""
+    from gpumod.services.llama_swap import member_probe
+
+    service = _member_service(target)
     if service is None:
         return None, None
     return member_probe(service)
 
 
-def _refuse_unless_loaded(base_url: str, target: str, *, allow_swap: bool) -> None:
-    """Exit 2 unless ``target`` is resident (or ``allow_swap``); never sends load."""
+async def _member_live(service: Service) -> bool:
+    """True when the member's unit is ``active`` and its own /health answers 200."""
+    import httpx
+
+    from gpumod.services.llama_swap import _bound_host, member_unit
+    from gpumod.services.systemd import get_unit_state
+
+    if await get_unit_state(member_unit(service)) != "active" or service.port is None:
+        return False
+    host = "[::1]" if _bound_host(service) == "::1" else "127.0.0.1"
+    url = f"http://{host}:{service.port}{service.health_endpoint}"
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(url)
+    except httpx.HTTPError:
+        return False
+    return resp.status_code == 200
+
+
+async def _readopt(base_url: str, target: str, timeout_s: float) -> float:
+    """One non-stream ``max_tokens: 1`` request through llama-swap, in seconds.
+
+    The request makes llama-swap re-run the member's ``start --wait`` cmd, which
+    on an already-active unit is a no-op that re-registers the member as loaded
+    (gpumod-c5k1).
+    """
+    import httpx
+
+    body = {
+        "model": target,
+        "max_tokens": 1,
+        "stream": False,
+        "messages": [{"role": "user", "content": "one token to re-adopt the member."}],
+    }
+    t0 = time.perf_counter()
+    async with httpx.AsyncClient(timeout=timeout_s) as client:
+        await client.post(f"{base_url.rstrip('/')}/v1/chat/completions", json=body)
+    return time.perf_counter() - t0
+
+
+def _read_statuses(base_url: str) -> dict[str, str]:
+    """llama-swap's ``/v1/models`` status map; exit 2 when it cannot be read."""
     import asyncio
 
     import httpx
 
     try:
-        status = asyncio.run(_endpoint_model_status(base_url, target))
+        return asyncio.run(_endpoint_model_statuses(base_url))
     except (httpx.HTTPError, ValueError) as exc:
         raise _usage(f"cannot read {base_url}/v1/models: {exc!r}") from exc
+
+
+def _readopt_member(
+    base_url: str,
+    target: str,
+    member: Service,
+    others: list[str],
+    statuses: dict[str, str],
+    status: str,
+) -> None:
+    """Re-adopt ``target`` (gpumod-c5k1) or exit 2; returns only once it is loaded.
+
+    Re-adoption is refused (an unknown other-member status such as ``starting``
+    refuses too) unless the member's unit is ``active`` and its own /health
+    answers 200, so the one ``max_tokens: 1`` request can never evict a
+    resident model.
+    """
+    import asyncio
+
+    import httpx
+
+    for other in others:
+        other_status = statuses.get(other)
+        if other_status is not None and other_status != "unloaded":
+            raise _usage(
+                f"model {target!r} is {status}, not loaded; member {other!r} is "
+                f"{other_status!r}, resident, so a re-adopting request would evict it. "
+                "Re-run with --allow-swap to accept that."
+            )
+    if not asyncio.run(_member_live(member)):
+        raise _usage(
+            f"model {target!r} is {status}, not loaded; its unit is not active or its own "
+            "/health is not 200, so re-adoption was not tried. Re-run with --allow-swap "
+            "to accept that."
+        )
+    try:
+        elapsed = asyncio.run(_readopt(base_url, target, float(member.startup_timeout)))
+    except (httpx.HTTPError, ValueError) as exc:
+        raise _usage(f"re-adopt request failed: {exc!r}") from exc
+    new_status = _read_statuses(base_url).get(target)
+    if new_status == "loaded":
+        typer.echo(
+            f"note: re-adopted {target} (unit active, /health 200; llama-swap showed "
+            f"{status}) in {elapsed:.1f} s"
+        )
+        return
+    raise _usage(
+        f"model {target!r} is {new_status!r}, not loaded, even after a re-adopting "
+        "request. Re-run with --allow-swap to accept that."
+    )
+
+
+def _refuse_unless_loaded(
+    base_url: str,
+    target: str,
+    *,
+    allow_swap: bool,
+    member: Service | None,
+    others: list[str],
+) -> None:
+    """Exit 2 unless ``target`` is resident (or ``allow_swap``); never sends a swap.
+
+    A routing member that llama-swap shows as not ``loaded`` (after
+    ``gpumod service restart`` or a mode switch stopped and started its unit
+    outside llama-swap) is re-adopted with one ``max_tokens: 1`` request (see
+    ``_readopt_member``); any other model gets today's refusal.
+    """
+    statuses = _read_statuses(base_url)
+    status = statuses.get(target)
     if status is None:
         raise _usage(f"model {target!r} is not served at {base_url} (see /v1/models)")
-    if status != "loaded" and not allow_swap:
+    if status == "loaded" or allow_swap:
+        return
+    if member is None:
         raise _usage(
             f"model {target!r} is {status}, not loaded; sending load would make llama-swap "
             "swap it in and evict the resident model. Re-run with --allow-swap to accept that."
         )
+    _readopt_member(base_url, target, member, others, statuses, status)
 
 
 @llama_swap_app.command("check-concurrency")
@@ -224,10 +347,13 @@ def check_concurrency_command(  # noqa: PLR0913 — one option per CLI flag
     aliases = {a: m.preset for m in routes.members for a in m.aliases}
     target = aliases.get(model, model) if model else routes.preload
     base_url = url or f"http://127.0.0.1:{routes.listen_port}"
+    member_ids = {m.preset for m in routes.members}
+    member: Service | None = None
     expected_slots: int | None = None
     slots_url: str | None = None
-    if target in {m.preset for m in routes.members}:
+    if target in member_ids:
         expected_slots, slots_url = _member_expectations(target)
+        member = _member_service(target)
     if slots_url is not None and urlparse(base_url).hostname not in _LOOPBACK_URL_HOSTS:
         # Members bind loopback only: from here their /slots belongs to another host.
         typer.echo(f"note: {base_url} is not this host; slot parallelism is not checked")
@@ -251,7 +377,13 @@ def check_concurrency_command(  # noqa: PLR0913 — one option per CLI flag
     except ValidationError as exc:
         raise _usage(str(exc)) from exc
 
-    _refuse_unless_loaded(base_url, target, allow_swap=allow_swap)
+    _refuse_unless_loaded(
+        base_url,
+        target,
+        allow_swap=allow_swap,
+        member=member,
+        others=[m.preset for m in routes.members if m.preset != target],
+    )
 
     typer.echo(
         f"Sending {plan.clients} concurrent requests to {target} at {base_url} "
