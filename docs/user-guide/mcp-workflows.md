@@ -232,7 +232,7 @@ unit_vars:
 
 The generated `vram_mb` is an **estimate**. Before the preset goes into a mode,
 replace it with a measured peak (`vram_mb = ceil10(peak + 300)`) as described in
-[Create or change a preset or mode](https://github.com/jaigouk/gpumod/blob/main/docs/internal/presets-workflow.md#5-measure-the-peak-then-size-vram_mb).
+[Create or change a preset or mode](../internal/presets-workflow.md#5-measure-the-peak-then-size-vram_mb).
 
 **3. Save and register**
 
@@ -300,7 +300,7 @@ New mode ready for `switch_mode("research")`.
 
 `gpumod mode create` stores the mode in the database only. To keep a mode in
 the repo (or a directory in `GPUMOD_EXTRA_MODE_DIRS`), write it as YAML instead:
-see [Create or change a preset or mode, Create a mode](https://github.com/jaigouk/gpumod/blob/main/docs/internal/presets-workflow.md#9-create-a-mode).
+see [Create or change a preset or mode, Create a mode](../internal/presets-workflow.md#9-create-a-mode).
 
 ---
 

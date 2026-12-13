@@ -73,7 +73,7 @@ The eGPU host uses 256 in production; the code default is 512. Log in again
 `systemctl --user show-environment`. Give the shell you run `gpumod` from the
 same value, so the mode-switch VRAM wait and the unit agree. A preset that
 does not fit is re-measured and re-sized, not fitted by lowering the margin:
-see [Create or change a preset or mode](https://github.com/jaigouk/gpumod/blob/main/docs/internal/presets-workflow.md).
+see [Create or change a preset or mode](../internal/presets-workflow.md).
 
 A `.env.example` file is included in the repository root — copy it to `.env`
 and uncomment the variables you want to override.

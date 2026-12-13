@@ -180,5 +180,5 @@ accounting.
   commands
 - [Configuration](configuration.md) — environment variables and preflight
   thresholds
-- [Create or change a preset or mode](https://github.com/jaigouk/gpumod/blob/main/docs/internal/presets-workflow.md)
+- [Create or change a preset or mode](../internal/presets-workflow.md)
   — write your own preset: measured VRAM sizing, the fit test, routing
