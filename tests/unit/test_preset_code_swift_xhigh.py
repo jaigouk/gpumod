@@ -28,6 +28,7 @@ import yaml
 
 from gpumod.templates.engine import TemplateEngine
 from gpumod.templates.presets import PresetLoader
+from tests.unit.egpu_vram_budget import IDLE_FREE_MB_CURRENT_DRIVER, prod_preflight_required_mb
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _LLM_DIR = _REPO_ROOT / "presets" / "llm"
@@ -147,9 +148,15 @@ class TestCodeSwiftXhighPreset:
             k: v for k, v in bench["unit_vars"].items() if k not in skip
         }
 
-    def test_vram_mb_covers_r1av_kvu_peak(self) -> None:
-        # r1av arm b (-kvu) peaked at 20942 MiB; 20750 would under-budget the mode.
-        assert _raw(_CODE_ID)["vram_mb"] >= _R1AV_KVU_PEAK_MIB
+    def test_vram_mb_matches_r1av_kvu_peak_band(self) -> None:
+        # _R1AV_KVU_PEAK_MIB is the measured -kvu peak from the gpumod-r1av report;
+        # sizing rule: peak + 300 .. peak + 400 (docs/internal/presets-workflow.md).
+        assert _R1AV_KVU_PEAK_MIB + 300 <= _raw(_CODE_ID)["vram_mb"] <= _R1AV_KVU_PEAK_MIB + 400
+
+    def test_vram_fits_current_driver_prod_margin(self) -> None:
+        loader = PresetLoader()
+        service = loader.to_service(loader.load_file(_LLM_DIR / f"{_CODE_ID}.yaml"))
+        assert prod_preflight_required_mb(service) <= IDLE_FREE_MB_CURRENT_DRIVER
 
     def test_rendered_unit_port_ctx_mtp_and_no_pinned(self) -> None:
         loader = PresetLoader()
