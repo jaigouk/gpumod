@@ -49,6 +49,11 @@ def _systemctl(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _read_if_exists(*paths: Path) -> tuple[bytes | None, ...]:
+    """Read each file's bytes, or None where it does not exist (gpumod-hrtf)."""
+    return tuple(path.read_bytes() if path.exists() else None for path in paths)
+
+
 def _fail(message: str) -> typer.Exit:
     typer.echo(f"Error: {message}", err=True)
     return typer.Exit(1)
@@ -94,12 +99,18 @@ def install_command(
         False, "--adopt", help="Take over an existing unit file gpumod cannot prove it wrote."
     ),
 ) -> None:
-    """Write the config and gpumod-llama-swap.service, then enable --now it."""
+    """Write the config and gpumod-llama-swap.service, then enable/start it.
+
+    Changed config or unit bytes (gpumod-hrtf): enable + restart, which
+    restarts a running router. Unchanged: enable --now only (never restarts).
+    """
     from gpumod.config import get_settings
     from gpumod.services.llama_swap import LLAMA_SWAP_UNIT, install_llama_swap
-    from gpumod.services.unit_ownership import UnitOwnershipError, UnitShadowError
+    from gpumod.services.unit_ownership import UnitOwnershipError, UnitShadowError, user_unit_dir
 
     settings = get_settings()
+    unit_path = (Path(unit_dir) if unit_dir else user_unit_dir()) / LLAMA_SWAP_UNIT
+    before = _read_if_exists(settings.llama_swap_config, unit_path)
     text, listen = _render(routing)
     if not yes and not typer.confirm(
         f"Install {LLAMA_SWAP_UNIT} on {listen} and start it now?", default=False
@@ -121,10 +132,22 @@ def install_command(
         typer.echo(f"Installed: {path}")
 
     _systemctl("daemon-reload")
-    result = _systemctl("enable", "--now", "--", LLAMA_SWAP_UNIT)
-    if result.returncode != 0:
-        raise _fail(f"enabling {LLAMA_SWAP_UNIT} failed: {result.stderr.strip()}")
-    typer.echo(f"Enabled and started {LLAMA_SWAP_UNIT} on {listen}")
+    changed = _read_if_exists(settings.llama_swap_config, unit_path) != before
+    if changed:
+        result = _systemctl("enable", "--", LLAMA_SWAP_UNIT)
+        if result.returncode != 0:
+            raise _fail(f"enabling {LLAMA_SWAP_UNIT} failed: {result.stderr.strip()}")
+        result = _systemctl("restart", "--", LLAMA_SWAP_UNIT)
+        if result.returncode != 0:
+            raise _fail(f"restarting {LLAMA_SWAP_UNIT} failed: {result.stderr.strip()}")
+        typer.echo(f"Restarted {LLAMA_SWAP_UNIT} on {listen} (config changed)")
+    else:
+        result = _systemctl("enable", "--now", "--", LLAMA_SWAP_UNIT)
+        if result.returncode != 0:
+            raise _fail(f"enabling {LLAMA_SWAP_UNIT} failed: {result.stderr.strip()}")
+        typer.echo(
+            f"Enabled and started {LLAMA_SWAP_UNIT} on {listen} (config unchanged; not restarted)"
+        )
 
 
 async def _endpoint_model_statuses(base_url: str) -> dict[str, str]:

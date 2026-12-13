@@ -228,7 +228,6 @@ otherwise `mode switch` may target the stale service set.**
 
 ```bash
 gpumod mode sync
-gpumod mode sync --json
 ```
 
 ### mode create
@@ -512,9 +511,23 @@ gpumod llama-swap render --routing ./other.yaml
 Write the rendered config to `~/.config/gpumod/llama-swap.yaml` (env
 `GPUMOD_LLAMA_SWAP_CONFIG`, must be under `$HOME` or `/tmp`) and
 `gpumod-llama-swap.service` to `~/.config/systemd/user/`, run `daemon-reload`,
-then `enable --now` the unit. The unit runs
+then enable and start the unit. The unit runs
 `<llama-swap bin> --config <config> --listen <listen>`; the binary defaults to
 `~/bin/llama-swap/llama-swap` (env `GPUMOD_LLAMA_SWAP_BIN`).
+
+**It restarts a running router when the install changed it.** After writing,
+install compares the config and unit bytes against what was on disk before:
+if either file is new or different it runs `enable` and `restart` — that
+restarts a running router — and prints
+`Restarted gpumod-llama-swap.service on <listen> (config changed)`. If both
+files are unchanged it only runs `enable --now` (a no-op on an active unit,
+and it starts a stopped one) and prints `... (config unchanged; not restarted)`.
+
+**Cost of the restart:** each member's `cmdStop` is `systemctl --user stop
+<unit>`, so on shutdown llama-swap stops the members it has loaded; on startup
+llama-swap starts the routing preload member again. A changed install
+therefore reloads the code member, which can take minutes. An unchanged
+install never restarts.
 
 ```bash
 gpumod llama-swap install                 # asks first

@@ -134,8 +134,89 @@ def test_install_writes_unit_and_config_and_enables(env: dict[str, Path]) -> Non
     assert f"ExecStart={_BIN} --config {env['config']} --listen 0.0.0.0:7140" in unit
     assert _argv(run) == [
         ["/usr/bin/systemctl", "--user", "daemon-reload"],
+        ["/usr/bin/systemctl", "--user", "enable", "--", LLAMA_SWAP_UNIT],
+        ["/usr/bin/systemctl", "--user", "restart", "--", LLAMA_SWAP_UNIT],
+    ]
+    assert "Restarted" in result.output
+
+
+def test_install_restarts_when_changed(env: dict[str, Path]) -> None:
+    """A fresh install (files are new) runs enable + restart (gpumod-hrtf)."""
+    run = MagicMock(return_value=_ok())
+    with patch("gpumod.cli_llama_swap.subprocess.run", run):
+        result = runner.invoke(
+            app, ["llama-swap", "install", "--yes", "--unit-dir", str(env["units"])]
+        )
+
+    assert result.exit_code == 0, result.output
+    assert _argv(run) == [
+        ["/usr/bin/systemctl", "--user", "daemon-reload"],
+        ["/usr/bin/systemctl", "--user", "enable", "--", LLAMA_SWAP_UNIT],
+        ["/usr/bin/systemctl", "--user", "restart", "--", LLAMA_SWAP_UNIT],
+    ]
+    assert "Restarted" in result.output
+
+
+def test_install_restarts_running_router_on_config_change(env: dict[str, Path]) -> None:
+    """Second install with changed routing restarts the running router."""
+    run = MagicMock(return_value=_ok())
+    with patch("gpumod.cli_llama_swap.subprocess.run", run):
+        first = runner.invoke(
+            app, ["llama-swap", "install", "--yes", "--unit-dir", str(env["units"])]
+        )
+    assert first.exit_code == 0, first.output
+    run.reset_mock()
+    env["routing"].write_text(
+        "listen: 0.0.0.0:7140\nmembers:\n  - preset: code-a\npreload: code-a\n"
+    )
+    with patch("gpumod.cli_llama_swap.subprocess.run", run):
+        result = runner.invoke(
+            app, ["llama-swap", "install", "--yes", "--unit-dir", str(env["units"])]
+        )
+
+    assert result.exit_code == 0, result.output
+    assert _argv(run) == [
+        ["/usr/bin/systemctl", "--user", "daemon-reload"],
+        ["/usr/bin/systemctl", "--user", "enable", "--", LLAMA_SWAP_UNIT],
+        ["/usr/bin/systemctl", "--user", "restart", "--", LLAMA_SWAP_UNIT],
+    ]
+    assert "pi-b" not in env["config"].read_text()
+
+
+def test_install_unchanged_does_not_restart(env: dict[str, Path]) -> None:
+    """Second install with identical routing keeps enable --now, no restart."""
+    run = MagicMock(return_value=_ok())
+    with patch("gpumod.cli_llama_swap.subprocess.run", run):
+        first = runner.invoke(
+            app, ["llama-swap", "install", "--yes", "--unit-dir", str(env["units"])]
+        )
+    assert first.exit_code == 0, first.output
+    run.reset_mock()
+    with patch("gpumod.cli_llama_swap.subprocess.run", run):
+        result = runner.invoke(
+            app, ["llama-swap", "install", "--yes", "--unit-dir", str(env["units"])]
+        )
+
+    assert result.exit_code == 0, result.output
+    assert _argv(run) == [
+        ["/usr/bin/systemctl", "--user", "daemon-reload"],
         ["/usr/bin/systemctl", "--user", "enable", "--now", "--", LLAMA_SWAP_UNIT],
     ]
+    assert "not restarted" in result.output
+
+
+def test_install_restart_failure_exits_1(env: dict[str, Path]) -> None:
+    def fake_run(argv: list[str], **_: Any) -> MagicMock:
+        if "restart" in argv:
+            return MagicMock(returncode=1, stdout="", stderr="boom")
+        return _ok()
+
+    with patch("gpumod.cli_llama_swap.subprocess.run", side_effect=fake_run):
+        result = runner.invoke(
+            app, ["llama-swap", "install", "--yes", "--unit-dir", str(env["units"])]
+        )
+    assert result.exit_code == 1
+    assert "boom" in result.output
 
 
 def test_install_without_yes_asks_and_aborts(env: dict[str, Path]) -> None:
@@ -166,6 +247,8 @@ def test_install_refuses_foreign_unit(env: dict[str, Path]) -> None:
 
 
 def test_install_enable_failure_exits_1(env: dict[str, Path]) -> None:
+    """A failed enable still exits 1 on the changed path (gpumod-hrtf)."""
+
     def fake_run(argv: list[str], **_: Any) -> MagicMock:
         if "enable" in argv:
             return MagicMock(returncode=1, stdout="", stderr="boom")
