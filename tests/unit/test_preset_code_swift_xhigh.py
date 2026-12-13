@@ -12,15 +12,19 @@ move to :7140.
 Every measured value (ctx, K/V, MTP n1, --ple, sampler) stays the bench arm's.
 gpumod-7ggy.2 (2026-12-12, after the gpumod-r1av report): two slots on one unified KV
 pool (``--parallel 2 -kvu``) and vram_mb raised to cover the measured -kvu peak.
+gpumod-m8gu (2026-12-13): an explicit ``--cache-ram`` (host-RAM prompt cache), measured in
+docs/benchmarks/*_code_cache_ram/ and pinned to that README's ``Decision:`` line.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shlex
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 from gpumod.templates.engine import TemplateEngine
@@ -55,11 +59,28 @@ def _without_alias(tokens: list[str]) -> list[str]:
     return tokens[:i] + tokens[i + 2 :]
 
 
-def _as_one_slot(tokens: list[str]) -> list[str]:
-    """The prod tokens with the gpumod-7ggy.2 slot change undone (1 slot, no -kvu)."""
+def _as_bench_twin(tokens: list[str]) -> list[str]:
+    """The prod tokens with the prod-only changes undone, i.e. the bench twin's tokens.
+
+    gpumod-7ggy.2: 1 slot, no -kvu. gpumod-m8gu: no ``--cache-ram N`` (the bench twin keeps
+    llama.cpp's default prompt cache; only the serving member pins it).
+    """
     out = [t for t in tokens if t != "-kvu"]
     out[out.index("--parallel") + 1] = "1"
+    if "--cache-ram" in out:
+        i = out.index("--cache-ram")
+        out = out[:i] + out[i + 2 :]
     return out
+
+
+def _decision_cache_ram() -> int | None:
+    """The ``Decision: --cache-ram N`` value of the gpumod-m8gu README, if written."""
+    readmes = sorted(_REPO_ROOT.glob("docs/benchmarks/*_code_cache_ram/README.md"))
+    for readme in readmes:
+        match = re.search(r"^Decision: --cache-ram (-?\d+)", readme.read_text(), re.MULTILINE)
+        if match:
+            return int(match.group(1))
+    return None
 
 
 class TestCodeSwiftXhighPreset:
@@ -103,11 +124,27 @@ class TestCodeSwiftXhighPreset:
         assert tokens.count("-kvu") == 1
         assert "--kv-unified-per-slot" not in tokens
 
+    @pytest.mark.xfail(
+        strict=True,
+        reason="gpumod-m8gu RED: no explicit --cache-ram until the GPU window decides N",
+    )
+    def test_cache_ram_is_explicit_and_matches_decision(self) -> None:
+        cache_ram = _flag(_tokens(_CODE_ID), "--cache-ram")
+        assert cache_ram is not None, "code preset sets no explicit --cache-ram (gpumod-m8gu)"
+        assert "-cram" not in _tokens(_CODE_ID)
+        decision = _decision_cache_ram()
+        assert decision is not None, "no 'Decision: --cache-ram N' line in the m8gu README"
+        assert int(cache_ram) == decision
+
+    def test_bench_twin_keeps_default_cache_ram(self) -> None:
+        # gpumod-m8gu: the bench twin is frozen; only the serving member pins --cache-ram.
+        assert "--cache-ram" not in _tokens(_BENCH_ID)
+
     def test_differs_from_bench_arm_only_in_identity_endpoint_slots_and_vram(self) -> None:
         mine, bench = _raw(_CODE_ID), _raw(_BENCH_ID)
         differ = {k for k in mine.keys() | bench.keys() if mine.get(k) != bench.get(k)}
         assert differ <= {"id", "name", "port", "vram_mb", "unit_vars"}
-        assert _as_one_slot(_without_alias(_tokens(_CODE_ID))) == _without_alias(
+        assert _as_bench_twin(_without_alias(_tokens(_CODE_ID))) == _without_alias(
             _tokens(_BENCH_ID)
         )
         skip = {"extra_args", "host", "slot_watchdog"}  # slot_watchdog: gpumod-4vcz
