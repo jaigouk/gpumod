@@ -102,9 +102,12 @@ _PROSE_PLACEHOLDER = "<!-- write interpretation here -->\n"
 _DASH = "—"
 
 # Dotted version strings (llama.cpp v1.1.1) are dropped before scanning; then
-# decimals and percents are tokens, bare integers are exempt.
+# decimals and percents are tokens, bare integers are exempt. A token ends at
+# anything but a word char or a "."+digit, so a sentence-final period
+# ("averaged 0.717.") is punctuation, not part of the number (gpumod-t9zu).
 _VERSION_RE = re.compile(r"\d+\.\d+\.\d+(?:\.\d+)*")
-_NUMBER_RE = re.compile(r"(?<![\w.])-?\d+\.\d+%?(?![\w.])|(?<![\w.])-?\d+%")
+_NUM_END = r"(?!\w|\.\d)"
+_NUMBER_RE = re.compile(rf"(?<![\w.])-?\d+\.\d+%?{_NUM_END}|(?<![\w.])-?\d+%")
 
 
 def prose_numbers(prose: str) -> set[str]:
@@ -114,7 +117,7 @@ def prose_numbers(prose: str) -> set[str]:
 
 def backed(num: str, gen_text: str) -> bool:
     """Is ``num`` present in ``gen_text`` as a whole token?"""
-    return re.search(rf"(?<![\w.]){re.escape(num)}(?![\w.])", gen_text) is not None
+    return re.search(rf"(?<![\w.]){re.escape(num)}{_NUM_END}", gen_text) is not None
 
 
 # ---------------------------------------------------------------------------
