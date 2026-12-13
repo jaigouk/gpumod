@@ -1,6 +1,7 @@
 ---
 title: Host Stability and gpumod doctor
 description: Understand the cudaHostAlloc freeze class, what GGML_CUDA_NO_PINNED prevents, and how to verify host protection with gpumod doctor.
+last_reviewed: 2026-12-13
 ---
 
 # Host Stability and `gpumod doctor`
@@ -78,6 +79,57 @@ Installer: `scripts/install-gpumod-sysctl.sh` (in the repository).
 A systemd drop-in gives code-server a guaranteed memory floor so your
 editor stays responsive while a model load pushes the host into expected
 memory pressure. Installer: `scripts/oom-protection/install.sh`.
+
+## Slot watchdog (frozen llama.cpp servers)
+
+`/health` cannot see a decode wedge: a llama-server whose decode loop is
+frozen (GPU fault, hung allocator) can still answer `/health` with 200. The
+slot watchdog polls `/slots` instead and flags three kinds of wedge:
+
+- `stalled` — no processing slot advanced for 120 s and 3 consecutive polls;
+- `unresponsive` — `/slots` timed out the same way, while `/health` may
+  still be 200;
+- `not_ready_timeout` — `/slots` kept answering 5xx during model load or
+  warmup for longer than the preset's `startup_timeout` + 300 s.
+
+The watchdog is opt-in per preset: set `unit_vars.slot_watchdog: restart` on
+a serving preset (or `alert` for log-and-record only; never on a bench
+preset), then run `gpumod watchdog install` to install the systemd user
+timer that runs one tick every 30 s. `gpumod watchdog slots` runs a single
+tick by hand. See [Architecture: SlotWatchdog](../architecture/index.md#slotwatchdog)
+for the design, and [Several clients on one port](concurrent-requests.md)
+for what a wedge looks like from a client's side.
+
+With `restart`, the tick runs `systemctl --user try-restart`. The stop is
+bounded: the rendered unit sets `TimeoutStopSec=20`, so a wedged
+llama-server that ignores SIGTERM gets SIGKILL after 20 s. There is at most
+one restart per 900 s (cooldown), and a restart kills every in-flight
+request on the service.
+
+**Known limitation:** the watchdog catches a frozen server, not a stuck request
+— one slot stuck at zero progress while another slot keeps advancing is not
+detected. llama-swap is also unaffected: a watchdog
+`try-restart` does not make llama-swap mark the member unloaded (the
+member's `cmd` treats the already-active unit as a no-op).
+
+**Reading the records.** Each wedge writes one `wedge` line to
+`~/.local/state/gpumod/slot-watchdog/wedges.jsonl`; a restart appends an
+`action_outcome` line with the same `record_id`. Pair them with `jq`:
+
+```bash
+jq -s '
+  [ .[] | select(.record_type == "wedge") ] as $wedges
+  | [ .[] | select(.record_type == "action_outcome") ] as $outcomes
+  | $wedges[]
+  | . as $r
+  | . + { result: ($outcomes[] | select(.record_id == $r.record_id) | .result) }
+' ~/.local/state/gpumod/slot-watchdog/wedges.jsonl
+```
+
+In the `wedge` line, read first: `kind` (which wedge fired), `health_ok`,
+`in_flight_requests` (the requests a restart killed), and `xid` (kernel Xid
+events since the task began; `null`, never 0, when the kernel log is
+unreadable).
 
 ## Prerequisites
 
