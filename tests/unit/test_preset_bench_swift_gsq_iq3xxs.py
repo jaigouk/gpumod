@@ -32,9 +32,10 @@ import yaml
 
 from gpumod.benchmarks.coding.sampler_config import QWEN4_THINKING
 from gpumod.benchmarks.model_registry import REGISTRY
-from gpumod.preflight.vram_check import DEFAULT_SAFETY_MARGIN_MB, VRAMCheck
+from gpumod.preflight.vram_check import VRAMCheck
 from gpumod.templates.engine import TemplateEngine
 from gpumod.templates.presets import PresetLoader
+from tests.unit.egpu_vram_budget import IDLE_FREE_MB_CURRENT_DRIVER, prod_preflight_required_mb
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PRESETS_ROOT = _REPO_ROOT / "presets"
@@ -163,11 +164,6 @@ def _adopted_rows() -> dict[str, dict[str, Any]]:
     return {r["arm_id"]: r for r in adopted}
 
 
-def _r0_row() -> dict[str, Any]:
-    (row,) = [r for r in _rows() if r["label"] == "r0_load_524288"]
-    return row
-
-
 def _idle_memavail_min_mb() -> int:
     """Lowest MemAvailable measured before any probe on the blank host (this smoke)."""
     return min(r["memavail_before_mb"] for r in _rows())
@@ -229,16 +225,14 @@ class TestSwiftCommonBlock:
         peak = ARMS[preset_id].peak_mb
         assert peak + 300 <= _raw(preset_id)["vram_mb"] <= peak + 400
 
-    def test_vram_fits_with_margin_and_no_mtp_overhead(self, preset_id: str) -> None:
+    def test_vram_fits_current_driver_prod_margin(self, preset_id: str) -> None:
         # The embedded MTP head is inside the measured peak (mtp_vram_included), so no
-        # flat MTP overhead is charged on top. Usable VRAM on this driver = used + free on
-        # the r0 row (nvidia_rs 580.196.07 exposes ~400 MiB less than 580.159.03 did).
+        # flat MTP overhead is charged on top. The idle-free budget and prod margin live
+        # in tests/unit/egpu_vram_budget.py (shared with the other fit tests).
         service = _service(preset_id)
         assert _raw(preset_id)["unit_vars"]["mtp_vram_included"] is True
         assert VRAMCheck()._compute_mtp_overhead(service) == 0
-        r0 = _r0_row()
-        usable = r0["vram_peak_mb"] + r0["vram_free_mb"]
-        assert service.vram_mb + DEFAULT_SAFETY_MARGIN_MB <= usable
+        assert prod_preflight_required_mb(service) <= IDLE_FREE_MB_CURRENT_DRIVER
 
     def test_registry_entry_matches_preset(self, preset_id: str) -> None:
         spec = REGISTRY[preset_id]
