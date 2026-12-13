@@ -32,6 +32,14 @@ client sending requests to the same endpoint:
   fast anyway because the radix-tree **prefix cache** matches the new
   request against a slot's existing KV.
 
+!!! note "Separate or shared context per slot (`-kvu`)"
+    Without `-kvu`, llama-server splits the total context evenly: `--parallel 3`
+    with 393216 tokens gives each slot a fixed 131072. With `-kvu` (unified KV)
+    the slots share one pool, so one request can use all of it, but two long
+    requests that are both still generating can together overflow it, and both
+    then fail. Code mode uses `-kvu`; see
+    [Several clients on one port](concurrent-requests.md).
+
 ## When to use the multi-slot preset
 
 | Situation | Preset |

@@ -24,6 +24,9 @@ assistant integration.
 - **AI Planning** -- LLM-assisted VRAM allocation suggestions (advisory only)
 - **Interactive TUI** -- Terminal dashboard with live GPU status
 - **Rich CLI** -- Beautiful output with tables, VRAM bar charts, and JSON mode
+- **Several clients, one port** -- llama-swap serves an OpenAI-compatible API
+  on one LAN port; code mode answers 2 requests at once and queues up to 32
+  (see [Several clients on one port](docs/user-guide/concurrent-requests.md))
 - **Host-Stability Doctor** -- Preflight checks (`gpumod doctor sysctl`,
   `gpumod doctor oom-protection`, `gpumod doctor venv`) that catch
   fragmentation-class freezes and operator-disconnect failures BEFORE
@@ -133,6 +136,28 @@ prefix. A `.env.example` file is included in the repository root — copy it to
 Key settings include preflight thresholds (RAM/VRAM), LLM backend
 configuration, database path, and MCP rate limits. See
 [Configuration](docs/getting-started/configuration.md) for the full list.
+
+## Several Clients, One Port
+
+Apps and agents all send OpenAI-style requests (`/v1/chat/completions`) to **one
+port**, 7140, where llama-swap routes them by `model` name to the right
+llama.cpp server. In code mode:
+
+- **2 requests run at the same time** (`--parallel 2`); requests 3-32 queue,
+  and request 33+ gets HTTP 429.
+- **Both slots share one context pool of 262144 tokens** (`-kvu`). One request
+  can use all of it while the other slot is free; two requests split it.
+- **One caution:** two *long* sessions that are both still generating and
+  together exceed 262144 tokens are **both** stopped with "Context size has been
+  exceeded." Run very long jobs (over ~130K tokens each) one at a time.
+- A paused conversation is kept in a 4 GiB RAM cache (`--cache-ram 4096`), so
+  it resumes in ~4 s instead of re-reading its whole prompt.
+- Only one model is loaded at a time; asking for another model swaps it in
+  (~60-70 s).
+
+Prove it on demand with `gpumod llama-swap check-concurrency` (16 clients by
+default). The plain-language guide, with the measured numbers, is
+[docs/user-guide/concurrent-requests.md](docs/user-guide/concurrent-requests.md).
 
 ## Host Stability
 

@@ -334,6 +334,17 @@ while another keeps progressing is **not** detected. The watchdog catches a
 frozen server, not a stuck request (accepted, operator ruling R0). A restart
 kills every in-flight request on the service (both slots with `--parallel 2`).
 
+**Context per slot (`-kvu`).** The code member runs `--parallel 2 -kvu`: both
+slots share one 262144-token KV pool instead of a fixed 131072 each. A single
+request can use the whole pool; the cost is that two requests both still
+processing whose live contexts together exceed 262144 are both failed by
+llama.cpp ("Context size has been exceeded.", `server-context.cpp:4678-4728`).
+An idle slot is cleared when the other needs room and survives in the RAM
+prompt cache (`--cache-ram 4096`, gpumod-m8gu). The split layout (2 × 131072)
+was measured (gpumod-r1av arm a) and declined by the operator on 2026-12-13
+(gpumod-l25a). Plain-language guide:
+[Several clients on one port](../user-guide/concurrent-requests.md).
+
 #### llama-swap router
 
 One LAN port that routes by the request's `model` name (gpumod-no7z, design
@@ -731,7 +742,7 @@ stop wait.
 ### Knowledge Sources
 
 The discovery and consulting layers draw from a 4-tier source hierarchy.
-See `research/knowledge_sources.md` in the repository for the full catalog.
+See `docs/internal/research/knowledge_sources.md` in the repository for the full catalog.
 
 | Tier | Source Type | TTL | Examples |
 | ---- | ----------- | --- | -------- |
@@ -845,7 +856,7 @@ whitelisted read-only MCP tools.
 - (-) Multiple LLM calls per query (cost, latency)
 - (-) Requires LLM API access (not offline-capable)
 
-**Reference:** See `research/rlm_langextract.md` in the repository.
+**Reference:** See `docs/internal/research/rlm_langextract.md` in the repository.
 
 ### ADR-6: Function Whitelisting over Full Sandboxing
 

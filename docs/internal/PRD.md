@@ -169,7 +169,7 @@ async def fetch_driver_docs(
 
 ## 4. Knowledge Sources
 
-See `docs/research/knowledge_sources.md` for the full catalog.
+See `docs/internal/research/knowledge_sources.md` for the full catalog.
 
 | Tier | Source                     | Fetch Strategy | TTL    |
 | ---- | -------------------------- | -------------- | ------ |
@@ -233,6 +233,6 @@ See `docs/research/knowledge_sources.md` for the full catalog.
 - [RLM Library](https://github.com/alexzhang13/rlm) - alexzhang13/rlm
 - [RLM Blog](https://alexzhang13.github.io/blog/2025/rlm/) - Alex Zhang
 - [sandbox-runtime](https://github.com/anthropic-experimental/sandbox-runtime) - Anthropic
-- [Research: RLM Architecture](docs/research/rlm_langextract.md) - Spike findings
-- [Research: Knowledge Sources](docs/research/knowledge_sources.md) - Validated sources
+- [Research: RLM Architecture](research/rlm_langextract.md) - Spike findings
+- [Research: Knowledge Sources](research/knowledge_sources.md) - Validated sources
 - [Research: RLM Experiment](docs/research/rlm_experiment.py) - Function injection tests
