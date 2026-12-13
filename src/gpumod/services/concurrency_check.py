@@ -188,21 +188,33 @@ def evaluate(
     )
 
 
+async def model_statuses(client: httpx.AsyncClient, base_url: str) -> dict[str, str]:
+    """llama-swap's ``status.value`` for every ``/v1/models`` entry.
+
+    An entry with no status value maps to ``"" (unknown state: callers must
+    treat it as not ``unloaded``). Raises ``httpx.HTTPError`` when the endpoint
+    cannot be read.
+    """
+    resp = await client.get(f"{base_url.rstrip('/')}/v1/models")
+    resp.raise_for_status()
+    statuses: dict[str, str] = {}
+    for entry in resp.json().get("data", []):
+        model_id = entry.get("id")
+        if model_id is None:
+            continue
+        status = entry.get("status")
+        value = status.get("value") if isinstance(status, dict) else None
+        statuses[str(model_id)] = str(value) if value is not None else ""
+    return statuses
+
+
 async def model_status(client: httpx.AsyncClient, base_url: str, model: str) -> str | None:
     """llama-swap's ``status.value`` for ``model`` from ``/v1/models``; None if absent.
 
     Raises ``httpx.HTTPError`` when the endpoint cannot be read.
     """
-    resp = await client.get(f"{base_url.rstrip('/')}/v1/models")
-    resp.raise_for_status()
-    for entry in resp.json().get("data", []):
-        if entry.get("id") == model:
-            status = entry.get("status")
-            if isinstance(status, dict):
-                value = status.get("value")
-                return str(value) if value is not None else None
-            return None
-    return None
+    value = (await model_statuses(client, base_url)).get(model)
+    return value or None
 
 
 def _prompt(index: int) -> str:

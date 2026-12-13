@@ -1,7 +1,8 @@
 """Tests for ``gpumod llama-swap check-concurrency`` (gpumod-cfxs.1).
 
-No network: the CLI's endpoint helpers (``_endpoint_model_status``,
-``run_check``) are patched. Presets and the routing file live in tmp dirs.
+No network: the CLI's endpoint helpers (``_endpoint_model_statuses``,
+``_member_live``, ``_readopt``, ``run_check``) are patched. Presets and the
+routing file live in tmp dirs; no test touches real systemctl.
 """
 
 from __future__ import annotations
@@ -72,17 +73,42 @@ def _report_for(plan: CheckPlan, *, fail: bool = False) -> Any:
 
 
 def _patches(status: str | None = "loaded", *, fail: bool = False) -> tuple[Any, Any, list]:
+    """Patch the CLI's endpoint helpers; the /v1/models read returns a status map.
+
+    ``_member_live`` defaults to False so a refusal test never reaches systemctl;
+    the re-adopt tests patch it themselves (gpumod-c5k1).
+    """
     plans: list[CheckPlan] = []
 
     async def fake_run(plan: CheckPlan, **_: object) -> Any:
         plans.append(plan)
         return _report_for(plan, fail=fail)
 
-    status_patch = patch(
-        "gpumod.cli_llama_swap._endpoint_model_status", AsyncMock(return_value=status)
+    statuses: dict[str, str] = {} if status is None else {"code-a": status, "pi-b": status}
+    status_patch = patch.multiple(
+        "gpumod.cli_llama_swap",
+        _endpoint_model_statuses=AsyncMock(return_value=statuses),
+        _member_live=AsyncMock(return_value=False),
+        _readopt=AsyncMock(return_value=2.9),
     )
     run_patch = patch("gpumod.services.concurrency_check.run_check", side_effect=fake_run)
     return status_patch, run_patch, plans
+
+
+def _readopt_patches(
+    statuses: list[dict[str, str]], *, live: bool = True, elapsed: float = 2.9
+) -> tuple[Any, AsyncMock, AsyncMock, AsyncMock]:
+    """Patcher + mocks for the re-adopt path: one /v1/models read per call."""
+    statuses_mock = AsyncMock(side_effect=statuses)
+    live_mock = AsyncMock(return_value=live)
+    readopt_mock = AsyncMock(return_value=elapsed)
+    patcher = patch.multiple(
+        "gpumod.cli_llama_swap",
+        _endpoint_model_statuses=statuses_mock,
+        _member_live=live_mock,
+        _readopt=readopt_mock,
+    )
+    return patcher, statuses_mock, live_mock, readopt_mock
 
 
 def test_defaults_come_from_routing_and_member_preset(env: dict[str, Path]) -> None:
@@ -150,13 +176,27 @@ def test_ipv6_loopback_member_slots_url(env: dict[str, Path]) -> None:
 
 
 def test_alias_resolves_to_member_preset(env: dict[str, Path]) -> None:
-    status_patch, run_patch, plans = _patches()
-    with status_patch as status_mock, run_patch:
+    plans: list[CheckPlan] = []
+
+    async def fake_run(plan: CheckPlan, **_: object) -> Any:
+        plans.append(plan)
+        return _report_for(plan)
+
+    statuses_mock = AsyncMock(return_value={"code-a": "loaded"})
+    with (
+        patch.multiple(
+            "gpumod.cli_llama_swap",
+            _endpoint_model_statuses=statuses_mock,
+            _member_live=AsyncMock(return_value=False),
+            _readopt=AsyncMock(return_value=2.9),
+        ),
+        patch("gpumod.services.concurrency_check.run_check", side_effect=fake_run),
+    ):
         result = runner.invoke(app, [*_CMD, "--model", "coder"])
     assert result.exit_code == 0, result.output
     assert plans[0].model == "code-a"
     assert plans[0].expected_slots == 2
-    assert status_mock.await_args.args[1] == "code-a"
+    assert statuses_mock.await_args.args[0] == "http://127.0.0.1:7140"
 
 
 def test_json_out_in_missing_dir_is_refused_before_load(env: dict[str, Path]) -> None:
@@ -194,15 +234,100 @@ def test_allow_swap_sends_load_to_unloaded_model(env: dict[str, Path]) -> None:
 
 
 def test_endpoint_down_exits_2(env: dict[str, Path]) -> None:
-    status_patch = patch(
-        "gpumod.cli_llama_swap._endpoint_model_status",
-        AsyncMock(side_effect=httpx.ConnectError("refused")),
-    )
-    _, run_patch, plans = _patches()
-    with status_patch, run_patch:
+    plans: list[CheckPlan] = []
+
+    async def fake_run(plan: CheckPlan, **_: object) -> Any:
+        plans.append(plan)
+        return _report_for(plan)
+
+    with (
+        patch.multiple(
+            "gpumod.cli_llama_swap",
+            _endpoint_model_statuses=AsyncMock(side_effect=httpx.ConnectError("refused")),
+            _member_live=AsyncMock(return_value=False),
+            _readopt=AsyncMock(return_value=2.9),
+        ),
+        patch("gpumod.services.concurrency_check.run_check", side_effect=fake_run),
+    ):
         result = runner.invoke(app, _CMD)
     assert result.exit_code == 2
     assert plans == []
+
+
+def test_readopt_active_healthy_member_then_runs_check(env: dict[str, Path]) -> None:
+    # gpumod-c5k1: the target is a routing member llama-swap shows as unloaded
+    # while its unit is active and its own /health answers; one max_tokens:1
+    # request re-adopts it, then the check runs.
+    patcher, _, _, readopt_mock = _readopt_patches(
+        [
+            {"code-a": "unloaded", "pi-b": "unloaded"},
+            {"code-a": "loaded", "pi-b": "unloaded"},
+        ]
+    )
+    _, run_patch, plans = _patches()
+    with patcher, run_patch:
+        result = runner.invoke(app, _CMD)
+    assert result.exit_code == 0, result.output
+    assert (
+        "note: re-adopted code-a (unit active, /health 200; llama-swap showed unloaded) "
+        "in 2.9 s" in result.output
+    )
+    assert readopt_mock.await_count == 1
+    assert len(plans) == 1
+
+
+def test_readopt_refused_when_unit_or_health_not_live(env: dict[str, Path]) -> None:
+    patcher, _, _, readopt_mock = _readopt_patches(
+        [{"code-a": "unloaded", "pi-b": "unloaded"}], live=False
+    )
+    _, run_patch, plans = _patches()
+    with patcher, run_patch:
+        result = runner.invoke(app, _CMD)
+    assert result.exit_code == 2
+    assert plans == []
+    assert readopt_mock.await_count == 0
+    assert "re-adoption was not tried" in result.output
+    assert "--allow-swap" in result.output
+
+
+def test_readopt_refused_when_another_member_loaded(env: dict[str, Path]) -> None:
+    patcher, _, _, readopt_mock = _readopt_patches([{"code-a": "unloaded", "pi-b": "loaded"}])
+    _, run_patch, plans = _patches()
+    with patcher, run_patch:
+        result = runner.invoke(app, _CMD)
+    assert result.exit_code == 2
+    assert plans == []
+    assert readopt_mock.await_count == 0
+    assert "pi-b" in result.output
+
+
+def test_readopt_refused_when_still_not_loaded_after_request(env: dict[str, Path]) -> None:
+    patcher, _, _, readopt_mock = _readopt_patches(
+        [
+            {"code-a": "unloaded", "pi-b": "unloaded"},
+            {"code-a": "unloaded", "pi-b": "unloaded"},
+        ]
+    )
+    _, run_patch, plans = _patches()
+    with patcher, run_patch:
+        result = runner.invoke(app, _CMD)
+    assert result.exit_code == 2
+    assert plans == []
+    assert readopt_mock.await_count == 1
+
+
+def test_readopt_not_tried_for_non_member_model(env: dict[str, Path]) -> None:
+    patcher, _, live_mock, readopt_mock = _readopt_patches(
+        [{"code-a": "loaded", "pi-b": "unloaded", "ghost": "unloaded"}]
+    )
+    _, run_patch, plans = _patches()
+    with patcher, run_patch:
+        result = runner.invoke(app, [*_CMD, "--model", "ghost"])
+    assert result.exit_code == 2
+    assert plans == []
+    assert live_mock.await_count == 0
+    assert readopt_mock.await_count == 0
+    assert "--allow-swap" in result.output
 
 
 def test_fail_verdict_exits_1(env: dict[str, Path]) -> None:

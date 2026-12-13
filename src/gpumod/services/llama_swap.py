@@ -244,6 +244,11 @@ def member_probe(service: Service) -> tuple[int, str | None]:
     return expected_slots_from_args(extra), f"http://{host}:{service.port}/slots"
 
 
+def member_unit(service: Service) -> str:
+    """The member's systemd unit name, as llama-swap's ``cmd`` starts it."""
+    return safe_unit_stem(service.unit_name or f"{service.id}.service") + ".service"
+
+
 def _model_entry(
     service: Service, member: LlamaSwapMember, listen_port: int, concurrency_limit: int
 ) -> dict[str, Any]:
@@ -261,7 +266,7 @@ def _model_entry(
     if service.port == listen_port:
         msg = f"member {service.id!r} port {service.port} equals the listen port {listen_port}"
         raise LlamaSwapConfigError(msg)
-    unit = safe_unit_stem(service.unit_name or f"{service.id}.service") + ".service"
+    unit = member_unit(service)
     proxy_host = "[::1]" if host == "::1" else "127.0.0.1"
     entry: dict[str, Any] = {
         # gpumod-l3i4: clear a unit that tripped its start limit, then start --wait.

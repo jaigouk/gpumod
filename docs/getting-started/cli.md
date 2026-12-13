@@ -379,9 +379,10 @@ gpumod preflight all --service-id qwen36-27b-mtp-q4 --verbose
 
 With `--verbose` (`-v`), each check prints one `[check] PASS|FAIL: message`
 line to stdout. The VRAM line shows the declared MiB, any MTP overhead and the
-safety margin compared against free VRAM. For example, on the eGPU host's
-current driver (idle card 23649 MiB free, production margin 256 from
-`~/.config/environment.d/`):
+safety margin compared against free VRAM, measured on your host at run time.
+How the free-VRAM baseline and margin are derived: [Add a model: preset or
+mode](../internal/presets-workflow.md#5-measure-the-peak-then-size-vram_mb).
+Illustrative output:
 
 ```text
 [vram] PASS: VRAM OK: 19000 MB required +256 MB margin fits in 23649 MB free
@@ -573,6 +574,18 @@ a non-resident member makes llama-swap swap it in (about 60-70 s) and evicts
 the model other clients are using. Pass `--allow-swap` to accept that. The
 check and the load are not atomic: if another client asks for the other member
 in between, this run's load swaps the model back.
+
+One case it handles itself: after `gpumod service restart` or a mode switch, llama-swap
+may list the member `unloaded` even though its unit is running, because the restart
+stopped and started the unit outside llama-swap and ended the `start --wait` process
+llama-swap tracks. `check-concurrency` then re-adopts the member — it sends one
+`max_tokens: 1` request, which makes llama-swap re-run the member's start and list it
+`loaded` again — but only when the member's unit is `active`, its own `/health` returns
+200, and every other member is `unloaded` or absent from `/v1/models`, so re-adoption
+cannot evict a resident model. If any of that fails, or the member is still not `loaded`
+afterwards, it exits 2 as usual and the message says why re-adoption was not tried. A
+slot-watchdog restart does not cause this (it uses `systemctl try-restart`, which the
+tracked process survives).
 
 Load is bounded: at most 128 clients and 512 `max_tokens`. A run above
 `concurrency_limit` briefly answers other LAN clients with 429 too, so run it

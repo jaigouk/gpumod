@@ -18,6 +18,7 @@ from gpumod.services.concurrency_check import (
     evaluate,
     expected_slots_from_args,
     model_status,
+    model_statuses,
     run_check,
 )
 
@@ -298,6 +299,28 @@ async def test_idle_or_broken_slots_endpoint() -> None:
     assert report.max_busy_slots is None
     assert report.verdict == "PASS"
     assert any("/slots" in n for n in report.notes)
+
+
+async def test_model_statuses_maps_every_entry() -> None:
+    # gpumod-c5k1: every /v1/models entry is mapped, so a member with no status
+    # (unknown state) is visible to the refusal guard instead of looking absent.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            data = [
+                {"id": "code-a", "status": {"value": "loaded"}},
+                {"id": "pi-b", "status": {"value": "unloaded"}},
+                {"id": "no-status"},
+            ]
+            return httpx.Response(200, json={"data": data})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        statuses = await model_statuses(client, "http://127.0.0.1:7140")
+    assert statuses == {
+        "code-a": "loaded",
+        "pi-b": "unloaded",
+        "no-status": "",
+    }
 
 
 async def test_model_status_reads_llama_swap_status() -> None:
