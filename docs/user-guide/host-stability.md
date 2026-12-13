@@ -63,7 +63,7 @@ llama-server also keeps a host-RAM prompt cache of up to `--cache-ram N` MiB
 anonymous memory, so it is not in the start-time check. Under multi-client
 use the code member's cache fills to its cap: about 8 GiB on a host with
 about 28 GiB of usable RAM. Serving presets therefore pin `--cache-ram`
-explicitly. The code member uses `--cache-ram CACHE_RAM_TBD`; see the
+explicitly. The code member uses `--cache-ram 4096`; see the
 [cache-ram measurement](../benchmarks/20261213_code_cache_ram/README.md).
 `--cache-ram 0` disables the cache, at the cost of re-reading the whole
 prompt each time a conversation resumes on another slot.
