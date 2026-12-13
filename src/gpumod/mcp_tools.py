@@ -801,17 +801,17 @@ port: 8080
 vram_mb: 8192
 context_size: {context_size}
 model_id: {repo_id}
-model_path: $HOME/models/{gguf_file}
+model_path: $HOME/bin/models/{gguf_file}
 health_endpoint: /health
 startup_timeout: 120
 supports_sleep: true
 sleep_mode: router
 unit_vars:
-  models_dir: $HOME/models
+  models_dir: $HOME/bin/models
   models_max: 1
   no_models_autoload: true
   default_model: {default_model}
-  n_gpu_layers: -1
+  n_gpu_layers: 999
   ctx_size: {context_size}
   threads: {threads}
   jinja: true
