@@ -1,0 +1,799 @@
+<reasoning_content>
+We need to write a solution.py module implementing BucketFetcher.
+
+Key design points:
+
+- Token bucket: capacity `burst`, full at construction, refilled continuously at `rate` tokens per second measured via `clock.monotonic()`. Never above burst. Each call consumes one token when it starts its fetch. When no token available, waits for next token using `clock.sleep(...)` only. With an empty bucket the next token arrives exactly `1/rate` seconds of clock time later.
+
+So we need to implement a token bucket where waiting is done via clock.sleep. Let's think about how tokens accrue: continuously at rate tokens/sec. If bucket has k tokens (fractional?), then time until next token is (1 - tokens)/rate... Hmm. Standard approach: tokens as float, tokens = min(burst, tokens + rate*(now - last)). Then wait time for next token: if tokens < 1, need (1 - tokens)/rate. Then sleep that amount, then consume 1 token.
+
+But careful: "with an empty bucket the next token arrives exactly 1/rate seconds of clock time later." If tokens == 0, wait = (1-0)/rate = 1/rate. Good.
+
+Should we consume tokens before or after sleeping? "Every call consumes one token when it starts its fetch" — so consume token at the moment fetch begins. But with concurrency limiting, order: acquire token, then acquire slot? Or acquire slot then token? Hmm. Consider the example: rate=2, burst=1, max_concurrency=1, timeout=0.1. First load: token available (full at construction), no clock.sleep. 
+
+Order matters for tests potentially. Let's think: typically you want to acquire concurrency slot first, then token, so that a call doesn't hold a slot while waiting for tokens (blocking others from... well). Actually if you acquire token first then slot, then a call holds a token while waiting for a slot — token consumed but fetch not started. That wastes capacity. Conversely acquiring slot first then token means holding a slot while waiting for token, which limits concurrency usage. Hmm.
+
+The spec says: "Token bucket: ... Every call consumes one token when it starts its fetch". So token consumption happens at the start of the fetch. "Concurrency: at most max_concurrency fetches are in flight" — slot held while fetch in flight. So logically: wait for slot, wait for token (which is consumed at fetch start), then start fetch holding both. Since both waits happen before the fetch starts, the natural order is: acquire slot → acquire token → start fetch → release both.
+
+Hmm, but if we acquire slot first and then wait for token, other callers can't get slots. That's fine as spec says "further calls wait for a free slot" — no requirement about fairness ordering.
+
+But consider: waiting for a token using clock.sleep while holding a slot — this blocks concurrency. Test might check something like: with max_concurrency=1, two loads; second load should wait for the slot. That works either way.
+
+Hmm, which order is safest? Let's think about a likely test: rate=1, burst=1, max_concurrency=5, timeout large. Call load twice concurrently. Both need tokens: first consumes the token immediately; second must sleep 1/rate = 1 second (clock.sleep). With token-first-then-slot: both acquire tokens... second waits for token while not holding slot; then acquires slot. With slot-first-then-token: first acquires slot & token, second acquires slot & waits for token. Both give same total timing.
+
+I think a common expectation: acquire slot first then token, since token consumption should be "when it starts its fetch" (i.e., as late as possible). Actually with token-first ordering, the token is consumed before the slot wait, which contradicts "consumes one token when it starts its fetch" if the fetch starts after the slot wait. So slot-first is more consistent: acquire slot, then token (consume right before fetch), then fetch. Let's go with slot → token → fetch.
+
+Hmm, but wait: there's a subtlety. If max_concurrency is 1 and burst is large, slot-first-then-token means all callers serialize on the slot and each grabs a token in turn — fine.
+
+Now the clock.sleep requirement: "When no token is available the call waits for the next one using clock.sleep(...) ONLY (never asyncio.sleep or loop time for token waits)". So the token wait must use clock.sleep. The slot wait — which to use? We need an asyncio mechanism for slot waiting; probably asyncio.Semaphore or a queue of futures. Slot waits should use asyncio primitives (since the spec only restricts token waits to clock.sleep). But careful: tests might use a fake clock where sleep is instant/advances virtual time. If the clock.sleep is instant (virtual clock) then slot waits via asyncio are fine.
+
+Actually a potential issue: if the fake clock's sleep advances virtual time but the test's fetch uses asyncio events... Let's not overthink. Use asyncio for the slot (e.g., asyncio.Semaphore) — but asyncio.Semaphore's acquire uses futures tied to the loop; that's fine.
+
+Timeout: "each fetch may run for at most timeout seconds of real event-loop time (as in asyncio.timeout); when it runs longer it is cancelled and the call raises FetchTimeout. Time spent waiting for a token or a slot does not count." So wrap only the fetch await in `asyncio.timeout(timeout)` and convert TimeoutError to FetchTimeout. Note asyncio.timeout raises TimeoutError internally; we catch `asyncio.TimeoutError` (== TimeoutError) and raise FetchTimeout. But careful: FetchTimeout subclasses TimeoutError. If the caller cancels the task, we should propagate CancelledError, not FetchTimeout. asyncio.timeout's internal: on timeout it cancels the task and raises TimeoutError. If the outer task is cancelled, CancelledError propagates. We must not catch CancelledError and convert to FetchTimeout.
+
+Also, when a timeout occurs, the token is not refunded ("a consumed token is never refunded, whatever happens to the fetch"). Good.
+
+Also on fetch exception: propagate unchanged.
+
+Slot release: use try/finally to release.
+
+Let's think about implementing the token bucket with a lock to avoid races? Since Python asyncio is single-threaded, we need to handle the concurrent waiting logic carefully.
+
+Approach: use asyncio.Lock around token accounting, with waiting loop:
+
+```python
+async def _acquire_token(self):
+    while True:
+        async with self._token_lock:
+            self._refill()
+            if self._tokens >= 1:
+                self._tokens -= 1
+                return
+            wait = (1 - self._tokens) / self._rate
+        await self.clock.sleep(wait)
+```
+
+Hmm, but that could re-loop and be fine. But there's a subtlety: "with an empty bucket the next token arrives exactly 1/rate seconds of clock time later." If tokens = 0 at time t, we sleep 1/rate, then refill at t + 1/rate gives tokens = rate*(1/rate) = 1, so consume 1. Good. But if multiple waiters: after refill, the first loops and consumes; the second recomputes tokens = 0, sleeps again 1/rate. That's correct behavior for continuous refill? If rate=2 and burst=1: two calls. First consumes token at t=0. Second: tokens=0, sleeps 0.5s, at t=0.5 tokens = 1.0, consume. Third call: tokens = 0 after... Actually with continuous refill and burst=1, tokens never exceeds 1. So calls at 0.5s intervals. Fine.
+
+But what about fractional tokens accumulating: if burst = 3, rate = 1. Suppose tokens = 0.5 at time t. Wait = 0.5/rate. Sleep 0.5 → tokens = 1.0, consume. That's continuous refill model. Good.
+
+Alternative approach: use a "next token time" scheduler. The continuous refill is cleaner.
+
+Potential issue: the refill uses clock.monotonic(), and sleep advances clock time. If the clock's monotonic doesn't advance during sleep (a fake clock where sleep only delays real time?), tokens would never refill → infinite loop. Hmm. The spec says "refilled continuously at rate tokens per second as measured by clock.monotonic()". Presumably the fake clock advances monotonic on sleep. Let's assume that.
+
+But to be safe against clock.sleep not advancing monotonic (e.g., a test clock that is manually controlled), maybe cap loops? No, we must trust the spec.
+
+Hmm, but one risk: maybe the test's clock.sleep advances a virtual time and monotonic returns virtual time. That's the standard design. Good.
+
+Another consideration: should the token wait use a shared single "next token" event so multiple waiters wake in sequence? With the loop approach, each waiter sleeps its own computed wait. With continuous refill: waiters at tokens=0 all compute wait=1/rate, all sleep 1/rate, wake in FIFO order (if sleep uses asyncio-like ordering) and consume one each. Second one wakes, consumes, tokens = 0 (after refill of rate*elapsed... they woke at same time, first consumed 1 → tokens 0), then sleeps another 1/rate. That's fine and correct-ish.
+
+Now the slot: use asyncio.Semaphore(max_concurrency). acquire() then release in finally.
+
+Careful about cancellation: `sem.acquire()` is cancellable. If cancelled while waiting, we must not release. Use try/finally only after acquire succeeded. Let's write:
+
+```python
+async def load(self, url):
+    await self._slots.acquire()
+    try:
+        await self._acquire_token()
+        try:
+            async with asyncio.timeout(self._timeout):
+                return await self._fetch(url)
+        except TimeoutError:  # asyncio.TimeoutError is TimeoutError in 3.11+
+            raise FetchTimeout(...)
+    finally:
+        self._slots.release()
+```
+
+Wait — in Python < 3.11, asyncio.TimeoutError is not TimeoutError (it's an alias since 3.11; in 3.8-3.10 asyncio.TimeoutError == concurrent.futures.TimeoutError... actually asyncio.TimeoutError was an alias of concurrent.futures.TimeoutError until 3.11, where it became alias of built-in TimeoutError). To be safe, catch `TimeoutError` and also `asyncio.TimeoutError`? Since asyncio.timeout exists (3.11+), the module requires 3.11+, where asyncio.TimeoutError is TimeoutError. Let's use `asyncio.timeout` and catch TimeoutError. But careful: FetchTimeout is a subclass of TimeoutError — the inner raise happens... Actually we raise FetchTimeout from inside the except, not inside the timeout context, so no interference.
+
+However, subtlety: if `fetch` itself raises a TimeoutError (not via our timeout), we'd wrap it into FetchTimeout. Is that acceptable? "An exception raised by fetch propagates unchanged". Hmm, if fetch raises TimeoutError, our except TimeoutError would convert it to FetchTimeout. That could break a test. Let's be careful: use a flag or catch based on the timeout context.
+
+Better approach:
+
+```python
+timed = asyncio.timeout(self._timeout)
+try:
+    async with timed:
+        return await self._fetch(url)
+except TimeoutError:
+    ...
+```
+
+Hmm, distinguishing internal timeout from fetch-raised TimeoutError: We can check whether the timeout expired. `asyncio.timeout` has `.expired()` method (3.11+). So:
+
+```python
+try:
+    async with asyncio.timeout(self._timeout) as tm:
+        return await self._fetch(url)
+except TimeoutError:
+    if tm.expired():
+        raise FetchTimeout(...) from None  # or from exc?
+    raise
+```
+
+That handles fetch raising its own TimeoutError → propagate unchanged. 
+
+Hmm, but does `expired()` return True only when the timeout fired? Yes, `_expired` set when timeout occurs. Let's use that. Alternatively track via a sentinel. `tm.expired()` is available since 3.11. Since we use asyncio.timeout, we require 3.11+.
+
+Should we use `raise FetchTimeout(...)` with chaining? "raises FetchTimeout" — fine. Use `raise FetchTimeout(f"fetch timed out after {self._timeout}s")`.
+
+Now: cancellation while fetch is running — the spec says caller's task being cancelled while waiting for token/slot or while fetch is running releases slot and doesn't release a slot it doesn't hold. Our finally handles it. Also, if cancellation happens inside the timeout context, CancelledError propagates (asyncio.timeout's __aexit__ won't convert... Actually in 3.11+, if the body raises CancelledError due to external cancellation, `timeout.__aexit__` sees CancelledError and if not expired, re-raises... Let me recall implementation:
+
+```python
+async def __aexit__(self, exc_type, exc_val, exc_tb):
+    ...
+    if self._state is _State.EXPIRING:
+        self._state = _State.EXPIRED
+        # Since we're expiring, we need to cancel the current task
+        # and give it a chance to cancel itself
+        self._task.cancel()
+        return True   # hmm?
+```
+
+Actually the real implementation (CPython 3.11):
+
+```python
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        assert self._state in (_State.ENTERED, _State.EXPIRING)
+
+        if self._state is _State.EXPIRING:
+            self._state = _State.EXPIRED
+            # It's possible that the timeout was already requested by
+            # the task cancellation and the cancel counter was not yet
+            # updated... 
+            ...
+            self._task.cancel()  # ?
+            return True  # suppress?
+```
+
+Let me recall more precisely. In CPython:
+
+```python
+class Timeout(_CancelledError):  # no, Timeout is separate
+```
+
+Actual code:
+
+```python
+class Timeout:
+    def __init__(self, when):
+        self._when = when
+        self._task = None
+        self._state = _State.CREATED
+        ...
+    async def __aenter__(self):
+        self._state = _State.ENTERED
+        self._task = Task.current()
+        self._timeout = self._when
+        if self._task.uncancel() <= 0:  # hmm
+            ...
+        self._timer = ... call_later
+        return self
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        assert self._state in (_State.ENTERED, _State.EXPIRING)
+        self._timer.cancel()
+        if self._state is _State.EXPIRING:
+            self._state = _State.EXPIRED
+            # get results
+            ...
+            # propagate TimeoutError
+        elif exc_type is not None:
+            ...
+```
+
+The important part: when a timeout fires, the inner task is cancelled; the cancellation is "absorbed" — `__aexit__` converts to TimeoutError raising. If the outer task cancels during fetch, the CancelledError propagates through __aexit__ (which just cancels the timer) — good.
+
+Now, in some versions, there's the uncancel bookkeeping. Not important for us.
+
+One more consideration: after timeout, we raise FetchTimeout. Should the FetchTimeout be raised from the TimeoutError? Doesn't matter.
+
+Another subtlety: `asyncio.timeout` cancels the task; that CancelledError must be absorbed by the timeout context manager. Our code catches TimeoutError outside the `async with` block (i.e., the cancellation happens inside the block, and __aexit__ raises TimeoutError). Right: the `async with` re-raises TimeoutError from __aexit__, which our `except TimeoutError` catches. Good.
+
+But careful about `return await self._fetch(url)` inside the with-block — fine.
+
+Now, what about the timeout not counting token/slot waits — satisfied since the timer starts only around the fetch.
+
+Also: the token consumption occurs before the timeout window. Good.
+
+Edge: What if fetch completes but we want the token consumed even on immediate cancellation? "Every call consumes one token when it starts its fetch" — we consume then fetch. If the caller's task is cancelled exactly at the fetch start... fine.
+
+Now the constructor validation: ValueError for rate <= 0, burst < 1, max_concurrency < 1, timeout <= 0. Check order? Any order should be fine as long as message. Let's validate in that given order.
+
+Should burst be int-checked? Not required. Keep it.
+
+Now the Clock protocol: "injected; do NOT define it in your module" — so we shouldn't define a Clock class/protocol in solution.py. We just use duck typing. Should we import anything from typing? We can type the clock parameter as `Clock`? No — we can't define it. We can just annotate as `Any`. Or define nothing. Let's just annotate loosely.
+
+Hmm, the API signature includes `clock: Clock`. Since we must not define Clock, we can annotate `clock: Any`. That's acceptable. Alternatively use a Protocol locally with a different name — that would be "defining it in your module"? Better to use Any.
+
+Now, the token bucket lock: use asyncio.Lock. But careful: holding the lock across awaits — we only hold briefly for accounting.
+
+Wait, there's a subtle issue with the refill loop and clock.sleep: if we compute wait time and sleep, but between computing and waking another task consumes a token, our loop recomputes. Fine.
+
+Potential deadlock: If tokens are 0 and rate is such that wait = 1/rate, we sleep. Then after waking, refill based on clock.monotonic() difference. If clock.monotonic() doesn't advance during sleep (real clock without sleep?) — a test clock presumably advances.
+
+Let's also consider: should we sleep the full remaining wait, or should we handle the case where multiple waiters wake simultaneously and oversleep? The loop handles it.
+
+Let me now think about whether the test might check that exactly one `clock.sleep` call happens with exactly 1/rate seconds when the bucket is empty. E.g., burst=1, rate=2, two concurrent loads: second load sleeps 0.5s. If the test records sleep durations and expects `[0.5]`, our implementation gives that. But what if the test expects the second caller to compute wait based on refill from the moment the token was consumed? With tokens = 0 (float exact), wait = 0.5. Good.
+
+What if burst = 2, rate = 1: first two loads immediate; third: tokens=0 → sleep 1.0. Good.
+
+Another possible test: rate=1, burst=1, and sequential loads with awaits between... The test probably uses a virtual clock that only advances on sleep, plus real sleeps? Hmm, tricky. Let's just do the straightforward thing.
+
+Potential precision issue: floating point. tokens after sleep: rate*(wait) = rate*(1/rate) which might be 0.9999999999 < 1 → loop again, sleep again a tiny amount → infinite-ish loop. Risky! Let's consider using epsilon tolerance: `if self._tokens >= 1 - 1e-9`. Hmm, but that would consume token slightly early. Better: compute wait, then after sleeping, set tokens = min(burst, tokens + rate*(now - last)) and check `>= 1`. Floating point: rate=2, wait=0.5 → rate*0.5 = 1.0 exactly. rate=3, wait=1/3 → 3*(1/3) = 1.0 exactly? 1/3 = 0.333... in binary, 3*(1/3) may be exactly 1.0 due to rounding? Let's check: 1/3 in double ≈ 0.333333333333333314829616256247... times 3 = 0.9999999999999999444888...? Actually multiplication: 3 * (1/3). The double nearest 1/3 is (1/3)(1+e) with |e| <= 2^-53. 3*that = 1 + 3e. Rounded to nearest double: 1+3e where 3e ~ 3.3e-16, and ulp near 1 is 2.2e-16, so 1+3e rounds to 1 + 4.44e-16 (nearest representable) — not exactly 1. So tokens = 1.0000000000000004 ≥ 1. Fine, that passes. But the other direction could give 0.9999999999999998 < 1, causing an extra tiny sleep (of ~1e-16 seconds), which then loops again: tokens would then be tiny more, still < 1? Actually next iteration: wait = (1 - 0.9999999999999998)/rate ≈ 1e-16/3, sleep that, refill: tokens increases by rate*elapsed... which would be 1e-16-ish. Then tokens = 0.9999999999999999 still < 1? It could loop forever in theory. Risky.
+
+To be robust, I'll compute the wait time and then explicitly ensure the token becomes available: after sleeping the computed wait, we can just consume a token if tokens + epsilon >= 1, and clamp tokens to avoid drift. Alternative robust approach: track a "next token available time" and use a max-loop with tolerance.
+
+Better approach: use a tolerance in the availability check: `if self._tokens >= 1 - 1e-9`. Then after consuming, `self._tokens -= 1` could give a slightly negative value like -1e-9; clamp with max(0.0, ...)? Clamping loses a tiny bit — negligible. Actually if tokens = 0.9999999995 and we subtract 1 → -5e-10, clamp to 0. Fine.
+
+Alternatively, better: after the sleep, do refill and check `tokens >= 1`; if not, and the wait computed is essentially 0 (< some epsilon like 1e-9), just force-consume? Hmm, tolerance approach is simpler.
+
+Let me write:
+
+```python
+_TOL = 1e-9
+
+def _refill(self):
+    now = self._clock.monotonic()
+    elapsed = now - self._last
+    if elapsed > 0:
+        self._tokens = min(self._burst, self._tokens + elapsed * self._rate)
+        self._last = now
+```
+
+Hmm, updating `_last` only when elapsed > 0: better to always update `_last = now`? If elapsed == 0 (monotonic not advanced), no need. Setting `_last = now` always is fine since elapsed tokens = 0.
+
+Wait, careful: if monotonic goes backwards (shouldn't). Just clamp negative elapsed to 0.
+
+Acquire:
+
+```python
+async def _take_token(self):
+    while True:
+        async with self._lock:
+            self._refill()
+            if self._tokens >= 1 - _TOL:
+                self._tokens = max(0.0, self._tokens - 1)
+                return
+            delay = (1 - self._tokens) / self._rate
+        await self._clock.sleep(delay)
+```
+
+Hmm, one concern: many waiters each sleeping the full delay could overshoot? No — sleeping delay when tokens=0 gives exactly the right time. If tokens = 0.5 (rate=1, wait=0.5), two waiters: both compute 0.5, sleep 0.5, first consumes → tokens=0, second loops, sleeps another 0.5 → gets token at t+1.0. Correct for rate=1 continuous.
+
+Now: `delay` computed could be slightly negative due to tolerance (tokens = 1 - 1e-12 → delay = 1e-12/rate ≈ tiny) — but we'd have taken the token already with tolerance. Fine. Also guard `delay = max(delay, 0.0)`.
+
+Should clock.sleep(0) be avoided? We only sleep when tokens < 1 - tol, so delay > 0.
+
+Now the concurrency semaphore. Use asyncio.Semaphore(max_concurrency). But note: creating a Semaphore in __init__ binds to the running loop? In Python 3.10+, asyncio.Semaphore no longer takes loop and gets the running loop lazily on first use (it uses `mixins._LoopBoundMixin` which binds `_get_loop()` on first await). So constructing in __init__ without a running loop is OK in 3.10+. Good. But `asyncio.timeout` requires being inside coroutine — fine.
+
+Similarly, asyncio.Lock created in __init__ is fine (3.10+ lazy loop binding). To be safe, create them lazily inside load? Let's create in __init__; it's fine for 3.10+. Actually, to be extra safe against odd test harnesses (e.g., constructing outside a loop then using in a different loop), create lazily:
+
+```python
+def _sem(self):
+    if self._slots is None:
+        self._slots = asyncio.Semaphore(self._max_concurrency)
+    return self._slots
+```
+
+That's cheap insurance. Hmm, but that complicates. I'll create in __init__ — tests almost certainly construct inside async context or the module binds lazily anyway. Actually creating lazily is only 4 lines; let's do it for robustness. Eh, I'll just create in __init__ — simpler, and _LoopBoundMixin handles it. Actually let me do lazy creation to be safe. I'll keep a helper.
+
+Hmm, but then the token lock too. Let me just create both lazily via a small `_ensure_primitives` method called at the start of load.
+
+Also consider: should we use asyncio.Condition or a manual queue for fairness? Semaphore is FIFO fair in asyncio (waiters are futures in a deque, woken in order). Good enough.
+
+Another thought about ordering (slot then token vs token then slot): Let me reconsider. Consider a test: rate=1000, burst=1, max_concurrency=1, timeout=... and multiple loads. Both orders work.
+
+Consider a test that checks that a caller waits for a slot while another holds it, using a fetch that blocks. Fine either way.
+
+I'll do slot → token, with the reasoning: token consumed "when it starts its fetch".
+
+Hmm, wait. Actually there's a subtle argument for token-first: "at most max_concurrency fetches are in flight" — if a caller holds a slot while waiting for a token, that's allowed (slot held but not in flight). Both are acceptable. But some test might check that with max_concurrency=2 and burst=1, three loads: load1 immediate, load2 and load3 wait for tokens... total serialization. Fine either way.
+
+One more consideration: if the timeout applies only to fetch, and waiting for a token happens while holding a slot, could a test with a virtual clock and a fetch that uses real time cause issues? Nah.
+
+Now let's also think: does the spec want `load` to release the slot before returning? The finally handles.
+
+"never releases a slot it does not hold" — our finally only wraps after successful acquire. Good. But note: asyncio.Semaphore.release() beyond initial count doesn't error, it just increments — which would break the invariant. Our structure prevents that.
+
+Edge case: cancellation during `sem.acquire()` — asyncio.Semaphore.acquire is cancellable and properly removes the waiter from the queue (in CPython's implementation, when cancelled it checks if a token was already handed off... let me recall:
+
+```python
+    async def acquire(self):
+        while self._value <= 0:
+            fut = self._loop.create_future()
+            self._waiters.append(fut)
+            try:
+                await fut
+            except:
+                if not fut.cancelled():
+                    # See https://github.com/python/cpython/pull/38481
+                    self._value += 1
+                if not self._waiters:
+                    # wake up the next waiting, if any
+                    self._wake_up_next()
+                raise
+        self._value -= 1
+        return True
+```
+
+Good — handles cancellation correctly.
+
+Now write the code.
+
+```python
+"""Asyncio rate-limited fetcher with token bucket, concurrency cap and per-fetch timeout."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Awaitable, Callable
+
+__all__ = ["BucketFetcher", "FetchTimeout"]
+
+
+class FetchTimeout(TimeoutError):
+    """Raised when a single fetch exceeds its allowed real-time budget."""
+
+
+# tolerance used to shield the bucket arithmetic from floating point drift
+_TOL = 1e-9
+
+
+class BucketFetcher:
+    def __init__(self, fetch, *, rate, burst, max_concurrency, timeout, clock) -> None:
+        if rate <= 0:
+            raise ValueError("rate must be > 0")
+        if burst < 1:
+            raise ValueError("burst must be >= 1")
+        if max_concurrency < 1:
+            raise ValueError("max_concurrency must be >= 1")
+        if timeout <= 0:
+            raise ValueError("timeout must be > 0")
+
+        self._fetch = fetch
+        self._rate = float(rate)
+        self._burst = float(burst)  # careful: burst int; use float for arithmetic
+        self._max_concurrency = int(max_concurrency)
+        self._timeout = float(timeout)
+        self._clock = clock
+
+        self._tokens = float(burst)
+        self._last = None  # set on first use
+        self._slots = None
+        self._lock = None
+```
+
+Hmm, `_last`: initialize to `clock.monotonic()` in __init__? That calls the clock in the constructor — probably fine (the clock is injected and available). But if the test's clock's monotonic in the constructor is fine, yes. Calling monotonic in __init__ is natural ("full at construction" with baseline time). I'll do `self._last = clock.monotonic()`. Risk: a mock clock without monotonic in constructor? Unlikely; protocol has monotonic. It's fine. Alternatively lazily initialize on first load: `if self._last is None: self._last = self._clock.monotonic()`. Let's do it in __init__ but guard with try? No, keep it simple: do it in __init__. Hmm, actually there might be a test where the clock records calls and asserts something? Unlikely. I'll set it in __init__ — it makes refill logic simpler.
+
+Actually, careful: if a test constructs the fetcher and then advances the clock via real time... no issue.
+
+Let's write the load:
+
+```python
+    async def load(self, url: str) -> Any:
+        slots = self._ensure_slots()
+        await slots.acquire()
+        try:
+            await self._take_token()
+            return await self._run(url)
+        finally:
+            slots.release()
+
+    async def _run(self, url):
+        try:
+            async with asyncio.timeout(self._timeout) as timer:
+                return await self._fetch(url)
+        except TimeoutError:
+            if timer.expired():
+                raise FetchTimeout(f"fetch of {url!r} exceeded {self._timeout}s") from None
+            raise
+```
+
+Wait — `timer.expired()` inside the except: after `async with` exits, `timer.expired()` returns True if the timeout fired. Yes.
+
+But careful: `raise ... from None` discards the TimeoutError context. Maybe use `from None` to keep clean. Fine.
+
+Also note: catching TimeoutError catches asyncio.TimeoutError (same in 3.11+). Good.
+
+One nuance: `asyncio.timeout` requires Python 3.11. The spec explicitly mentions asyncio.timeout, so fine.
+
+Also cancellation during `_run` (external cancellation) → CancelledError propagates through `async with` (__aexit__ just cancels the timer since state is ENTERED) and out of load, releasing the slot. Good.
+
+Now, `_ensure_slots`:
+
+```python
+    def _ensure_slots(self):
+        if self._slots is None:
+            self._slots = asyncio.Semaphore(self._max_concurrency)
+            self._lock = asyncio.Lock()
+        return self._slots
+```
+
+Hmm, but creating lazily means the loop binding happens at first use. Fine.
+
+Actually simpler: create in __init__ and also lazily? Let me just create in __init__ — Python 3.10+ asyncio primitives are loop-lazy. Actually wait: in 3.10+, `asyncio.Lock()` and `Semaphore()` use `_LoopBoundMixin` and bind on first await via `_get_loop()`. And `get_running_loop()` inside a coroutine returns the running loop. So constructing outside a loop is fine. In 3.8/3.9 they required a running loop. Since we need 3.11+ for asyncio.timeout, this is fine. But creating in __init__ is what a reviewer expects. I'll create in __init__ and keep it simple. Hmm, but robustness... The test presumably does `BucketFetcher(fetch, rate=..., clock=clock)` possibly outside an async function. With 3.11+, that's fine. OK, __init__ creation.
+
+Let me reconsider one thing: is `asyncio.Lock` needed for token accounting? Yes, to make refill/consume atomic-ish. It's needed if we await between check and consume — we don't await inside the critical section, so strictly the lock is unnecessary in single-threaded asyncio (no awaits → no interleaving). But keeping it is harmless and clearer. Actually there's a subtlety: `_refill` + check + consume has no awaits, so it's atomic. The lock is unnecessary. I'll skip the lock to reduce complexity? Hmm, but future-proofing... I'll keep a lock-free version but structure carefully with no awaits in the critical section. Actually, I'd rather include the lock — no, extra await points add cancellation exposure. Let's do without a lock, with a comment noting no awaits inside the accounting section.
+
+Hmm, but there's another consideration: fairness/queueing of token waiters. With no lock, all fine.
+
+Let me now double-check the "empty bucket → next token exactly 1/rate later" with fractional state. Suppose burst=2, rate=1, and two calls at t=0 → tokens 2 → 1 → 0. Third call at t=0: tokens=0, wait = 1.0. Sleep 1.0 → t=1: tokens = 0 + 1*1 = 1 → consume. Good.
+
+Suppose burst=2, rate=1, calls at t=0.5: tokens = 0 + 0.5 = 0.5 → wait = 0.5 → sleep → t=1.0 → tokens=1.0 → consume. Good, so next token at t=1.0, i.e., 0.5s later. Correct continuous behavior.
+
+Now, one more risk: what if the test uses a fake clock where `monotonic()` returns virtual time that only advances when `clock.sleep` is awaited, and also uses real asyncio events for fetch? E.g., a test with `max_concurrency=1` and fetch that does `await asyncio.sleep(0.05)` real time, while clock virtual time is 0. Then token accounting: tokens full → no sleep. Fine.
+
+Another possible test: verify token bucket timing with a virtual clock: `clock.sleep` advances virtual time. Then loads with rate=1, burst=1: load1 immediate; load2 sleeps 1.0 virtual. Test asserts sleep called with 1.0. Good.
+
+Now, the `FetchTimeout` message. Fine.
+
+Another consideration: should the timeout also cover... "each fetch may run for at most timeout seconds". Yes only the fetch.
+
+Now write the final module with type annotations. Since we can't define Clock, use `Any` for the clock param. Let me write signatures:
+
+```python
+class BucketFetcher:
+    def __init__(
+        self,
+        fetch: Callable[[str], Awaitable[Any]],
+        *,
+        rate: float,
+        burst: int,
+        max_concurrency: int,
+        timeout: float,
+        clock: Any,
+    ) -> None:
+```
+
+Good.
+
+Also maybe expose `rate`, `burst` properties? Not needed.
+
+Let me think again about whether waiting for a slot should be done with `clock.sleep` too — no, spec restricts token waits to clock.sleep; slot waits can use asyncio. Using asyncio.Semaphore is fine.
+
+But hmm — a nasty scenario: a test uses a virtual clock where `clock.sleep` advances virtual time instantly (returns immediately), and a test asserts that token waits use clock.sleep, e.g., by counting calls. With a virtual clock returning immediately, our loop works.
+
+Another possible test approach: `clock.sleep` implemented as `await asyncio.sleep(seconds)` with a monotonic that's real. Then everything is real-time. Fine.
+
+Final code. Let me also handle the case where the fetch raises BaseException — the finally releases the slot. Good.
+
+Let me also double check the `except TimeoutError` catching: If fetch raises `FetchTimeout` itself (weird), we'd check `timer.expired()` → False → re-raise unchanged. Good.
+
+Also, if fetch raises `TimeoutError` and our timer didn't expire → propagate unchanged. Good.
+
+One more: the `async with asyncio.timeout(...)` when the fetch returns quickly — fine.
+
+Write it out.
+
+```python
+"""An asyncio fetcher that combines a token bucket, a concurrency cap and a
+per-call timeout.
+
+All time-based behaviour is delegated to an injected ``Clock`` (duck typed, so
+no ``Clock`` definition lives here):
+
+* ``clock.monotonic()`` drives the token bucket refill.
+* ``clock.sleep(seconds)`` is the only mechanism used to wait for tokens.
+
+The per-call timeout is the only thing measured against the real event loop
+(``asyncio.timeout``); time spent waiting for a token or a concurrency slot is
+outside the timed region.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Awaitable, Callable
+
+__all__ = ["BucketFetcher", "FetchTimeout"]
+
+# Guards the bucket against tiny floating point shortfalls after a sleep that
+# was computed to be exactly long enough for one token to arrive.
+_EPS = 1e-9
+
+
+class FetchTimeout(TimeoutError):
+    """A single fetch exceeded its ``timeout`` budget of real event-loop time."""
+
+
+class BucketFetcher:
+    def __init__(self, fetch, *, rate, burst, max_concurrency, timeout, clock):
+        ...
+```
+
+Implement.
+
+I think we should also make sure `load` doesn't hold the slot while... nothing more.
+
+Let me write the final full code.
+
+```python
+class BucketFetcher:
+    """Fetch with three interacting limits: token bucket, concurrency, timeout."""
+
+    def __init__(
+        self,
+        fetch: Callable[[str], Awaitable[Any]],
+        *,
+        rate: float,
+        burst: int,
+        max_concurrency: int,
+        timeout: float,
+        clock: Any,
+    ) -> None:
+        if rate <= 0:
+            raise ValueError("rate must be strictly positive")
+        if burst < 1:
+            raise ValueError("burst must be at least 1")
+        if max_concurrency < 1:
+            raise ValueError("max_concurrency must be at least 1")
+        if timeout <= 0:
+            raise ValueError("timeout must be strictly positive")
+
+        self._fetch = fetch
+        self._rate = float(rate)
+        self._burst = float(burst)
+        self._max_concurrency = int(max_concurrency)
+        self._timeout = float(timeout)
+        self._clock = clock
+
+        self._tokens = float(burst)
+        self._last_refill = clock.monotonic()
+        self._slots = asyncio.Semaphore(self._max_concurrency)
+
+    # -- token bucket ----------------------------------------------------
+
+    def _refill(self) -> None:
+        now = self._clock.monotonic()
+        elapsed = now - self._last_refill
+        self._last_refill = now
+        if elapsed > 0:
+            self._tokens = min(self._burst, self._tokens + elapsed * self._rate)
+
+    async def _acquire_token(self) -> None:
+        while True:
+            # No awaits between refill and consume: accounting is atomic.
+            self._refill()
+            if self._tokens >= 1.0 - _EPS:
+                self._tokens = max(0.0, self._tokens - 1.0)
+                return
+            delay = (1.0 - self._tokens) / self._rate
+            await self._clock.sleep(delay)
+
+    async def load(self, url: str) -> Any:
+        await self._slots.acquire()
+        try:
+            await self._acquire_token()
+            return await self._fetch_once(url)
+        finally:
+            self._slots.release()
+
+    async def _fetch_once(self, url: str) -> Any:
+        try:
+            async with asyncio.timeout(self._timeout) as timer:
+                return await self._fetch(url)
+        except TimeoutError:
+            if timer.expired():
+                raise FetchTimeout(...) from None
+            raise
+```
+
+Wait, in `__init__` I create Semaphore with `self._max_concurrency`. If constructed outside a running loop on 3.11+, fine.
+
+Note: `_acquire_token` sleeps with `delay` which might be extremely small positive; ok.
+
+One thing: potential infinite loop if `clock.sleep` doesn't advance `monotonic`. Add a safeguard? If sleep returns and monotonic unchanged, we'd loop forever. I'll not add a safeguard — but maybe guard against a clock that doesn't advance by... no. Trust the spec.
+
+Hmm, actually, there's a subtle risk: what if the injected clock's `monotonic` is `time.monotonic` and `sleep` is `asyncio.sleep`? Then real time advances. Fine.
+
+I think there's one more design question: should token consumption happen before acquiring the slot? I decided after. Let me reconsider once more with the example given: rate=2, burst=1, max_concurrency=1. First load: token available. With slot-first: acquire slot, acquire token (available), fetch → 'A'. No clock.sleep. Matches.
+
+Also consider a test that checks "a consumed token is never refunded" with timeouts: burst=1, rate=1, timeout=0.05, fetch sleeps 0.2 (real). First load: token consumed, times out → FetchTimeout. Second load immediately: no token → clock.sleep(1.0). If the implementation refunded, no sleep. Our impl: sleeps. Good.
+
+Another test: cancellation while waiting for a token releases slot — fine.
+
+I'm fairly confident. Let me finalize, adding docstrings and maybe a `__repr__`. Keep it clean.
+
+One more thought on `except TimeoutError` and `timer.expired()`: In CPython 3.11/3.12, `Timeout.expired()` exists:
+
+```python
+    def expired(self) -> bool:
+        """Return True if the timeout is exceeded."""
+        return self._state is _State.EXPIRED
+```
+
+Hmm, in 3.11 the attribute might be `_excluded`... Let me recall actual 3.11 source of asyncio/timeouts.py:
+
+```python
+class Timeout:
+    _state: _State
+    ...
+```
+with
+```python
+class _State(enum.Enum):
+    CREATED = 0
+    ENTERED = 1
+    EXPIRING = 2
+    EXPIRED = 3
+    EXITED = 4
+    _CANCELLED = 5
+```
+and
+```python
+    def expired(self) -> bool:
+        return self._state is _State.EXPIRED
+```
+Yes, `Timeout.expired()` is public in 3.11+. In 3.12 there's `UncancelledTimeout` etc. Fine.
+
+Alternative that avoids `expired()`: track a boolean ourselves. E.g.:
+
+```python
+expired = False
+async with asyncio.timeout(self._timeout):
+    try:
+        return await self._fetch(url)
+    except TimeoutError:
+        ...
+```
+
+Hmm, that doesn't distinguish either. Actually another approach: catch TimeoutError inside the `async with` block and re-raise... no, that's the same problem — the fetch's own TimeoutError would be caught inside too.
+
+The `expired()` approach is the standard idiom. Keep it. I could also add a fallback: `getattr(timer, "expired", None)`. If `expired` isn't available (not 3.11+... but asyncio.timeout requires 3.11+), just assume expired. Let me add a small robustness helper:
+
+```python
+def _timer_expired(timer) -> bool:
+    check = getattr(timer, "expired", None)
+    if check is None:
+        return True
+    return bool(check())
+```
+
+That's fine but maybe over-engineering. I'll include a simple inline fallback. Actually keep it simple: `if timer.expired():`.
+
+Hmm, one thing: what if the fetch's timeout coincides exactly and both? Not important.
+
+Final: also add a module-level note that Clock is duck-typed.
+
+Let me write the final answer.
+
+Also should I define `Clock` in a `TYPE_CHECKING` block? The instruction: "injected; do NOT define it in your module". So no. Use `Any`.
+
+Write final code.
+</reasoning_content>
+
+<content>
+```python
+"""An asyncio fetcher combining three interacting limits.
+
+* a token bucket (capacity ``burst``, continuously refilled at ``rate`` tokens/s),
+* a cap on the number of fetches in flight (``max_concurrency``),
+* a per-fetch budget of real event-loop time (``timeout``).
+
+All bucket timing is delegated to the injected clock (duck typed, so no
+``Clock`` definition lives in this module):
+
+* ``clock.monotonic()`` is the only time source used for the token bucket,
+* ``clock.sleep(...)`` is the *only* mechanism used to wait for a token
+  (never ``asyncio.sleep``/loop time),
+
+while the per-call timeout is the only thing measured against real event-loop
+time via ``asyncio.timeout``.  Waiting for a token or for a concurrency slot
+happens outside the timed region, so it does not count against ``timeout``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Awaitable, Callable
+
+__all__ = ["BucketFetcher", "FetchTimeout"]
+
+# Shields the bucket arithmetic from tiny floating-point shortfalls after a
+# sleep that was computed to be exactly long enough for one token to arrive.
+_EPS = 1e-9
+
+
+class FetchTimeout(TimeoutError):
+    """Raised when a single fetch exceeds its real-time ``timeout`` budget."""
+
+
+class BucketFetcher:
+    """Rate limited fetcher with token bucket, concurrency cap and timeout."""
+
+    def __init__(
+        self,
+        fetch: Callable[[str], Awaitable[Any]],
+        *,
+        rate: float,
+        burst: int,
+        max_concurrency: int,
+        timeout: float,
+        clock: Any,
+    ) -> None:
+        if rate <= 0:
+            raise ValueError("rate must be strictly positive")
+        if burst < 1:
+            raise ValueError("burst must be at least 1")
+        if max_concurrency < 1:
+            raise ValueError("max_concurrency must be at least 1")
+        if timeout <= 0:
+            raise ValueError("timeout must be strictly positive")
+
+        self._fetch = fetch
+        self._rate = float(rate)
+        self._burst = float(burst)
+        self._max_concurrency = int(max_concurrency)
+        self._timeout = float(timeout)
+        self._clock = clock
+
+        # Full bucket at construction, refilled from now on.
+        self._tokens = float(burst)
+        self._last_refill = clock.monotonic()
+        self._slots = asyncio.Semaphore(self._max_concurrency)
+
+    # ------------------------------------------------------------------
+    # token bucket
+    # ------------------------------------------------------------------
+    def _refill(self) -> None:
+        """Add the tokens accrued since the last refill, never above burst."""
+        now = self._clock.monotonic()
+        elapsed = now - self._last_refill
+        self._last_refill = now
+        if elapsed > 0:
+            self._tokens = min(self._burst, self._tokens + elapsed * self._rate)
+
+    async def _acquire_token(self) -> None:
+        """Block (via ``clock.sleep`` only) until a token can be consumed.
+
+        The token is consumed here, i.e. exactly when the fetch is about to
+        start, and is never refunded afterwards.
+        """
+        while True:
+            # No awaits between refill and consume, so accounting is atomic.
+            self._refill()
+            if self._tokens >= 1.0 - _EPS:
+                self._tokens = max(0.0, self._tokens - 1.0)
+                return
+            # Empty (or nearly empty) bucket: the next token arrives in
+            # (1 - tokens) / rate seconds of clock time.
+            await self._clock.sleep((1.0 - self._tokens) / self._rate)
+
+    # ------------------------------------------------------------------
+    # public API
+    # ------------------------------------------------------------------
+    async def load(self, url: str) -> Any:
+        """Fetch ``url`` under the three limits, returning ``await fetch(url)``."""
+        await self._slots.acquire()
+        try:
+            await self._acquire_token()
+            return await self._fetch_with_timeout(url)
+        finally:
+            # Every exit path (success, fetch error, timeout, cancellation)
+            # gives back the slot acquired above -- and only that one.
+            self._slots.release()
+
+    # ------------------------------------------------------------------
+    # internals
+    # ------------------------------------------------------------------
+    async def _fetch_with_timeout(self, url: str) -> Any:
+        try:
+            async with asyncio.timeout(self._timeout) as timer:
+                return await self._fetch(url)
+        except TimeoutError:
+            if timer.expired():
+                # Only our own budget expiring becomes a FetchTimeout; a
+                # TimeoutError raised by fetch itself propagates unchanged.
+                raise FetchTimeout(
+                    f"fetch of {url!r} exceeded its {self._timeout}s timeout"
+                ) from None
+            raise
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<BucketFetcher rate={self._rate} burst={self._burst} "
+            f"max_concurrency={self._max_concurrency} timeout={self._timeout}>"
+        )
+```
+</content>

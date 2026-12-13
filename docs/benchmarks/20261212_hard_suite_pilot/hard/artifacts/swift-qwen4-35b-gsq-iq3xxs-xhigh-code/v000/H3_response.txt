@@ -1,0 +1,176 @@
+<reasoning_content>
+We need to fix two bugs.
+
+Bug 1: deadlock in shift_balance — use ordered locking (deterministic total order by id, or by some unique key). Also self-transfer must not deadlock (same lock twice → non-reentrant lock). Simplest: if src is dst, do nothing (leave balance unchanged) — but requirement says "A transfer from an account to itself must not deadlock; it leaves the balance unchanged." Also should we still hold the lock? Requirement says "it holds the lock of both accounts while it checks and moves the money" — for self-transfer, both locks are the same lock; we can acquire it once and just return without changing balance. Let's handle: if src is dst: with src.lock: return (maybe still call hook? "Keep every `_interleave_hook()` call where it is and keep calling it through the module global" — we must keep the hook calls; we can keep them in the same places.)
+
+For ordering: need a deterministic total order. Accounts don't have ids. Use `id(account)`? id can be reused after GC but both objects are alive during the transfer, so ids are distinct for distinct live objects. Sorting by id is a common approach. However, id ordering doesn't guarantee global consistency across... actually it does: it's a total order based on memory addresses, and since both objects are alive, distinct objects have distinct ids, and the ordering is consistent across threads (same objects → same ids). So acquiring locks in order of id works and avoids deadlock. But careful: sorting by id is stable within a process; both threads see the same ids for the same live objects. Good.
+
+Potential deadlock concern with lock ordering: standard approach. Deadlock-freedom: with total order ordering of acquisitions, cycles can't happen.
+
+But there's a subtlety: what if there are more accounts? Only two involved, fine.
+
+Alternative: use tryLock with retry loop and random ordering; but ordered locking is cleaner.
+
+Let me write transfer.py:
+
+```python
+"""Moving money between accounts."""
+
+
+class OverdraftError(Exception):
+    """The source account cannot cover the amount."""
+
+
+def _interleave_hook():
+    """Scheduling seam: called while the first account lock is held."""
+
+
+def shift_balance(src, dst, amount):
+    """Move ``amount`` from ``src`` to ``dst``; raise OverdraftError before any debit."""
+    if src is dst:
+        # Locking a non-reentrant lock twice by the same thread would deadlock,
+        # and a self-transfer cannot change the balance, so just take the lock once.
+        with src.lock:
+            return
+    first, second = sorted((src, dst), key=id)  # deterministic total order
+    with first.lock:
+        _interleave_hook()
+        with second.lock:
+            if src.balance < amount:
+                raise OverdraftError(f"balance {src.balance} < {amount}")
+            src.balance -= amount
+            dst.balance += amount
+```
+
+Hmm — the requirement "it holds the `lock` of both accounts while it checks and moves the money" — satisfied. "Keep every `_interleave_hook()` call where it is" — the hook is called while the first (in acquisition order) lock is held. That's fine; the hook call remains inside the outer lock. Though technically "where it is" means the nesting position: after acquiring the first lock, before acquiring the second lock. We keep that.
+
+Should self-transfer acquire the lock? Probably harmless; it's fine either way. Actually maybe better to acquire lock for consistency? The test may check that self-transfer doesn't deadlock. Acquiring the single lock once is fine. But careful: could a test do self-transfer concurrently with a transfer between a and b, and deadlock? No — single lock acquisition, no deadlock.
+
+Hmm, but if a self-transfer holds src.lock and another thread does shift_balance(a, b) holding a.lock then waiting for b.lock — no cycle since self-transfer holds only one lock and releases. Fine.
+
+Also should amount negative? Not required.
+
+One consideration: `id()` as sort key — using `key=id` works. But is id ordering guaranteed unique for live distinct objects? Yes.
+
+Alternative more robust: use a per-account unique sequence number assigned lazily... but that would require modifying accounts.py (adding attribute) — allowed but adds complexity. Using id is fine and keeps accounts.py unchanged. But some might argue id() ordering could be considered fragile. It's fine.
+
+Actually, an even safer approach avoiding id: sort using a lock-order token attached to the account lazily via `id`. Let's just use id.
+
+Bug 2: Audit.record() lost updates. Fix without global lock: use per-instance lock, or atomics. Options:
+- Add a `threading.Lock()` per Audit instance and use it: `with self.lock: self.count += 1`. That's per-instance lock, allowed ("Do not add a module-level (global) lock to any module. Per-instance locks are fine.").
+- Keep `_interleave_hook()` where it is? Audit's `_interleave_hook` is called between reading and writing the counter. If we use a lock, the hook call inside the lock would be between read and write still. But careful: if the hook does something that re-enters record() (e.g., calls record), deadlock with non-reentrant lock. Probably tests just do scheduling interleaving with sleeps/other threads. Hmm, the hook might be monkeypatched to allow another thread to record — that would be fine with a lock (that thread blocks until released). Only re-entrant calls from the same thread would deadlock. Unlikely.
+
+Alternatively use RLock to be safe. Let's use `threading.RLock()` for audit? Hmm, keep simple: use `threading.Lock()`. Actually consider: the hook in transfer is "called while the first account lock is held" — tests may use it to make another thread do a transfer in opposite direction, checking deadlock avoidance. Fine.
+
+For audit, using a Lock around read-hook-write preserves the hook call. Let's write:
+
+```python
+class Audit:
+    def __init__(self):
+        self.count = 0
+        self.lock = threading.Lock()
+
+    def record(self):
+        with self.lock:
+            current = self.count
+            _interleave_hook()
+            self.count = current + 1
+```
+
+Wait, `_interleave_hook()` is called through the module global — calling it directly by name inside the module resolves module global each call, which is fine (monkeypatching module attribute works). "keep calling it through the module global" — direct call `_interleave_hook()` is a global lookup at call time. Good.
+
+Hmm, but one concern: hook inside the lock might cause test to expect interleaving to demonstrate bug... The tests likely patch hook to yield (e.g., `time.sleep`), which works inside a lock.
+
+Potential issue: if the hook causes a same-thread re-entrant call → deadlock. To be safe, use RLock? RLock allows re-entrant from same thread and would still protect against lost updates across threads. But if the same thread recursively records inside the lock, with RLock the counter would still be correct. Using RLock is strictly safer. But then `count` correctness under reentrancy — with RLock re-entry within the same thread: current = count read, hook recursively records → count incremented, returns, then self.count = current + 1 overwrites — lost update. But that's an exotic scenario. Use Lock; it's standard. Actually I'll use Lock, simple and conventional.
+
+Hmm, one more thought about audit: could use `threading.Lock` per instance — that satisfies requirement.
+
+Now, should we also consider `__init__.py`? No changes needed.
+
+Should we worry about deadlock in shift_balance when amount is such that... no.
+
+Also consider: is there a risk that ordering by `id()` creates deadlock in a scenario where the same two accounts are locked in the same order — no deadlock. Fine.
+
+But there is a subtle issue: what if src and dst are the same object? Handled by `src is dst`.
+
+Another subtlety: `sorted((src, dst), key=id)` creates a list; fine.
+
+Let me also double check requirement "shift_balance still raises OverdraftError before any balance changes when the source cannot cover the amount" — yes.
+
+Should self-transfer raise if insufficient? Requirement: "it leaves the balance unchanged" — no raise. Keep simple: return with balance unchanged.
+
+Also maybe self-transfer with amount check? Not required.
+
+Write final answer: two files: treasury/audit.py and treasury/transfer.py.
+
+Let me consider whether to make the lock ordering more robust in case ids collide due to... no.
+
+Alternatively, I could implement a robust approach with try-lock + backoff, which also handles cycles. But ordered locking is the canonical answer. I'll go with ordered locking, plus mention.
+
+One more thought: maybe tests check that shift_balance holds both locks during the check (e.g., patching hook to inspect `src.lock.locked()` and `dst.lock.locked()`)? Hmm — the hook is called while the first lock is held, before acquiring the second. A test might check that after the hook, both locks held... The hook is called "while the first account lock is held" per docstring, so tests shouldn't expect both held at hook time. But a deadlock test might have thread1 transferring a→b and thread2 b→a with hook causing interleaving; with ordered locking they proceed.
+
+Edge: what if a test's hook, called while first lock held, tries to acquire the other lock and joins? That would deadlock regardless. Not a concern.
+
+Final answer.
+</reasoning_content>
+
+<content>
+`treasury/audit.py`
+```python
+"""Counting audited events."""
+
+import threading
+
+
+def _interleave_hook():
+    """Scheduling seam: called between reading and writing the counter."""
+
+
+class Audit:
+    def __init__(self):
+        self.count = 0
+        # Per-instance lock: read-modify-write of ``count`` must be atomic,
+        # otherwise concurrent records lose updates.
+        self.lock = threading.Lock()
+
+    def record(self):
+        with self.lock:
+            current = self.count
+            _interleave_hook()
+            self.count = current + 1
+```
+
+`treasury/transfer.py`
+```python
+"""Moving money between accounts."""
+
+
+class OverdraftError(Exception):
+    """The source account cannot cover the amount."""
+
+
+def _interleave_hook():
+    """Scheduling seam: called while the first account lock is held."""
+
+
+def shift_balance(src, dst, amount):
+    """Move ``amount`` from ``src`` to ``dst``; raise OverdraftError before any debit."""
+    if src is dst:
+        # The per-account lock is not reentrant, so taking it twice would
+        # self-deadlock; and a self-transfer cannot change any balance.
+        with src.lock:
+            return
+    # Take the two locks in a deterministic total order (identity-based, so
+    # every thread agrees on it for these live objects).  This is what makes
+    # opposite-direction transfers between the same accounts impossible to
+    # deadlock: at most one of them holds the first lock.
+    first, second = sorted((src, dst), key=id)
+    with first.lock:
+        _interleave_hook()
+        with second.lock:
+            if src.balance < amount:
+                raise OverdraftError(f"balance {src.balance} < {amount}")
+            src.balance -= amount
+            dst.balance += amount
+```
+</content>
