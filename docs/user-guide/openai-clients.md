@@ -1,6 +1,7 @@
 ---
 title: OpenAI-Compatible Clients
 description: Wire Hermes, Claude Code, aider, and Continue.dev to a gpumod-managed local LLM endpoint, including the reasoning-model max_tokens gotcha.
+last_reviewed: 2026-12-13
 ---
 
 # OpenAI-Compatible Clients
@@ -8,9 +9,12 @@ description: Wire Hermes, Claude Code, aider, and Continue.dev to a gpumod-manag
 *Learn how to point any OpenAI-compatible client at a gpumod-managed LLM
 service — and how to avoid the empty-response trap with reasoning models.*
 
-All examples target the multi-slot `gemma4-26b-a4b-q4-multi` service at
-`http://localhost:7109/v1` (Gemma 4 26B-A4B — see
-[Multi-agent with cont-batching](multi-agent.md)). Any llama.cpp or vLLM
+On the eGPU host, point clients at llama-swap on LAN `:7140` by default —
+`http://<host>:7140/v1`, `model` = the preset id, the router routes by name (see
+[Several clients on one port](concurrent-requests.md)). The curl examples below
+use the direct per-service endpoint for clarity: the multi-slot
+`gemma4-26b-a4b-q4-multi` service at `http://localhost:7109/v1` (Gemma 4 26B-A4B —
+see [Multi-agent with cont-batching](multi-agent.md)). Any llama.cpp or vLLM
 service managed by gpumod exposes the same API shape on its own port —
 check `gpumod service status <id>` for the port.
 

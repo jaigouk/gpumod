@@ -4,6 +4,7 @@ epic: gpumod-rch
 feature: gpumod-pyf
 status: draft
 date: 2026-02-11
+last_reviewed: 2026-12-13
 ---
 
 # PRD: Model Knowledge Base & RLM Consult Tool
@@ -235,4 +236,4 @@ See `docs/internal/research/knowledge_sources.md` for the full catalog.
 - [sandbox-runtime](https://github.com/anthropic-experimental/sandbox-runtime) - Anthropic
 - [Research: RLM Architecture](research/rlm_langextract.md) - Spike findings
 - [Research: Knowledge Sources](research/knowledge_sources.md) - Validated sources
-- [Research: RLM Experiment](docs/research/rlm_experiment.py) - Function injection tests
+- [Research: RLM Experiment](research/rlm_experiment.py) - Function injection tests

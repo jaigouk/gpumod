@@ -4,6 +4,7 @@ title: "Work lifecycle"
 description: How a change gets from an idea to a closed ticket — the command pipeline, the gate ladder that holds it, and the ledger that decides when work is done.
 tags: [workflow, gates, beads, agents]
 timestamp: 2026-08-22T07:07:06Z
+last_reviewed: 2026-12-13
 ---
 
 # Work lifecycle
@@ -215,7 +216,6 @@ Stated so they can be checked rather than discovered:
 - **The search index is machine-local.** This doc is readable anywhere and
   *retrievable* only where the local index is registered. After any change under
   `docs/`, re-index and re-embed — update first, or new and deleted files are missed.
-- **The strict docs build is currently red**, on pre-existing broken links unrelated
-  to any one change, which makes the docs gate block every `docs/` commit and trains
-  the bypass habit it exists to prevent. Tracked as a P1 bug; check the issue tracker
-  before concluding your own change caused it.
+- **The strict docs build went green on 2026-12-13** after the doc-health pass
+  (gpumod-7rtq.5). If it goes red again on pre-existing-looking breakage, check the
+  issue tracker before concluding your own change caused it.
