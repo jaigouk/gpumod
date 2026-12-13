@@ -30,7 +30,10 @@ INC = "swift-qwen4-35b-gsq-iq3xxs-xhigh"
 PREREG = ("PREREG.md", "protocol.yaml", "hard_protocol.yaml", "items_A.json", "run_window.sh")
 
 _SHIM = """#!/usr/bin/env bash
-printf '%s' "{name}" >> "$SHIM_LOG"; printf ' %s' "$@" >> "$SHIM_LOG"; printf '\\n' >> "$SHIM_LOG"
+# One printf = one append write: an orphaned watchdog shim (stop_watchdog kills only the
+# watchdog bash) can still be logging while the trap's cleanup logs, and split appends
+# would splice two shims into one mangled line.
+printf '%s %s\\n' "{name}" "$*" >> "$SHIM_LOG"
 {body}
 """
 
