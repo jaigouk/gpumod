@@ -36,12 +36,15 @@ def sync(
     Compares each preset YAML file against the DB and inserts new
     services or updates changed ones. Unchanged services are skipped.
     """
-    from gpumod.cli import cli_context, error_handler
+    from gpumod.cli import _kept_message, cli_context, error_handler
+    from gpumod.templates.modes import sync_modes
     from gpumod.templates.presets import sync_presets
 
     async def _cmd() -> None:
         resolved_path = Path(db_path) if db_path is not None else None
-        async with cli_context(db_path=resolved_path) as ctx:
+        # gpumod-iqxz.1: no_sync so this command's summary counts what it did,
+        # not what cli_context's auto-sync already did (init, gpumod-hs69.19).
+        async with cli_context(db_path=resolved_path, no_sync=True) as ctx:
             result = await sync_presets(ctx.db, ctx.preset_loader)
 
             _console.print(
@@ -51,6 +54,12 @@ def sync(
                 f"{result.unchanged} unchanged, "
                 f"{result.deleted} deleted."
             )
+            if result.deletes_skipped:
+                _console.print(f"[yellow]{_kept_message(result, 'service')}[/yellow]")
+
+            # gpumod-hs69.27: leave modes in step too; a preset sync error raises
+            # above and error_handler exits before modes run.
+            await sync_modes(ctx.db, ctx.mode_loader)
 
     with error_handler(console=_console):
         _run_async(_cmd())

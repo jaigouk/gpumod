@@ -286,9 +286,7 @@ hard-coded idle-free value or the code-default margin.
   production edits until you have a GPU window.
 - **Verify the sync took:** `gpumod service status <id>` (or
   `gpumod service list --json`, which carries the ids — the `service list`
-  table shows display names only). Do not judge by the sync summary's
-  `inserted` counter: an insert through an extra preset dir is currently
-  reported as `unchanged` (gpumod-iqxz.1).
+  table shows display names only).
 - **Re-render everything** to catch preset-matrix bugs the unit tests miss:
 
   ```bash

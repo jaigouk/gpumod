@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+import pytest
 import yaml
 from typer.testing import CliRunner
 
@@ -13,9 +14,8 @@ from gpumod.models import DriverType, Service, SleepMode
 from gpumod.templates.presets import PresetLoader, sync_presets
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
-
-    import pytest
 
 runner = CliRunner()
 
@@ -520,6 +520,30 @@ class TestSyncEdgeCases:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def cli_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[dict[str, Path]]:
+    """CLI env for preset-sync tests: tmp preset/mode dirs + tmp DB."""
+    from gpumod.config import _clear_settings_cache
+
+    presets = tmp_path / "presets"
+    presets.mkdir()
+    (presets / "builtin.yaml").write_text(
+        yaml.safe_dump(_minimal_preset(id="svc-builtin", port=7301)), encoding="utf-8"
+    )
+    extra = tmp_path / "extra-presets"
+    extra.mkdir()
+    modes = tmp_path / "modes"
+    modes.mkdir()
+    monkeypatch.setenv("GPUMOD_PRESETS_DIR", str(presets))
+    monkeypatch.setenv("GPUMOD_EXTRA_PRESET_DIRS", str(extra))
+    monkeypatch.setenv("GPUMOD_MODES_DIR", str(modes))
+    monkeypatch.setenv("GPUMOD_EXTRA_MODE_DIRS", "")
+    monkeypatch.setenv("GPUMOD_DB_PATH", str(tmp_path / "gpumod.db"))
+    _clear_settings_cache()
+    yield {"presets": presets, "extra": extra, "modes": modes, "db": tmp_path / "gpumod.db"}
+    _clear_settings_cache()
+
+
 class TestPresetSyncCLI:
     """Tests for the 'gpumod preset sync' CLI command."""
 
@@ -541,6 +565,43 @@ class TestPresetSyncCLI:
         assert "inserted" in result.output
         assert "updated" in result.output
         assert "unchanged" in result.output
+
+    # gpumod-iqxz.1: preset sync must open cli_context(no_sync=True) so its
+    # summary counts what the command itself did, not cli_context's auto-sync.
+    def test_preset_sync_counts_new_extra_dir_preset_as_inserted(
+        self, cli_env: dict[str, Path]
+    ) -> None:
+        from gpumod.cli import app
+
+        db = str(cli_env["db"])
+        first = runner.invoke(app, ["preset", "sync", "--db-path", db])
+        assert first.exit_code == 0, first.output
+
+        _write_preset(cli_env["extra"], "new.yaml", _minimal_preset(id="svc-new", port=7302))
+        second = runner.invoke(app, ["preset", "sync", "--db-path", db])
+
+        assert second.exit_code == 0, second.output
+        assert "1 inserted" in second.output
+        assert "1 unchanged" in second.output
+
+    def test_preset_sync_counts_removed_extra_dir_preset_as_deleted(
+        self, cli_env: dict[str, Path]
+    ) -> None:
+        from gpumod.cli import app
+
+        extra = cli_env["extra"]
+        _write_preset(extra, "a.yaml", _minimal_preset(id="svc-a", port=7302))
+        _write_preset(extra, "b.yaml", _minimal_preset(id="svc-b", port=7303))
+        db = str(cli_env["db"])
+        first = runner.invoke(app, ["preset", "sync", "--db-path", db])
+        assert first.exit_code == 0, first.output
+
+        # The dir still yields YAML (a.yaml remains), so deletion applies.
+        (extra / "b.yaml").unlink()
+        second = runner.invoke(app, ["preset", "sync", "--db-path", db])
+
+        assert second.exit_code == 0, second.output
+        assert "1 deleted" in second.output
 
 
 class TestSyncPresetsMissingDirs:

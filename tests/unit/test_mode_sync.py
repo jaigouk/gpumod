@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import pytest
 import yaml
 from typer.testing import CliRunner
 
@@ -13,6 +14,7 @@ from gpumod.templates.modes import ModeLoader, sync_modes
 from gpumod.templates.presets import PresetLoader
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 runner = CliRunner()
@@ -625,6 +627,26 @@ class TestSyncModesEdgeCases:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def cli_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[dict[str, Path]]:
+    """CLI env for mode-sync tests: tmp preset/mode dirs + tmp DB."""
+    from gpumod.config import _clear_settings_cache
+
+    presets = tmp_path / "presets"
+    presets.mkdir()
+    _write_preset(presets, "test.yaml", _minimal_preset(id="svc-test"))
+    modes = tmp_path / "modes"
+    modes.mkdir()
+    monkeypatch.setenv("GPUMOD_PRESETS_DIR", str(presets))
+    monkeypatch.setenv("GPUMOD_EXTRA_PRESET_DIRS", "")
+    monkeypatch.setenv("GPUMOD_MODES_DIR", str(modes))
+    monkeypatch.setenv("GPUMOD_EXTRA_MODE_DIRS", "")
+    monkeypatch.setenv("GPUMOD_DB_PATH", str(tmp_path / "gpumod.db"))
+    _clear_settings_cache()
+    yield {"presets": presets, "modes": modes, "db": tmp_path / "gpumod.db"}
+    _clear_settings_cache()
+
+
 class TestModeSyncCLI:
     """Tests for the 'gpumod mode sync' CLI command — AC6."""
 
@@ -646,3 +668,22 @@ class TestModeSyncCLI:
         assert "inserted" in result.output
         assert "updated" in result.output
         assert "unchanged" in result.output
+
+    # gpumod-iqxz.1: mode sync must open cli_context(no_sync=True) so its
+    # summary counts what the command itself did, not cli_context's auto-sync.
+    def test_mode_sync_counts_new_mode_as_inserted(self, cli_env: dict[str, Path]) -> None:
+        from gpumod.cli import app
+
+        db = str(cli_env["db"])
+        first = runner.invoke(app, ["mode", "sync", "--db-path", db])
+        assert first.exit_code == 0, first.output
+
+        _write_mode(
+            cli_env["modes"],
+            "new.yaml",
+            _minimal_mode(id="mode-new", services=["svc-test"]),
+        )
+        second = runner.invoke(app, ["mode", "sync", "--db-path", db])
+
+        assert second.exit_code == 0, second.output
+        assert "1 inserted" in second.output
