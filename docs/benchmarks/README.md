@@ -196,7 +196,7 @@ inputs, so `--check` can prove the README still matches them:
 uv run python -m gpumod.benchmarks.dedicated_report --bench-dir D \
   --protocol D/protocol.yaml --decision D/decision.json --triage D/triage.json \
   [--probes D/smoke/probes.jsonl] [--launch-checks D/smoke/launch_checks.jsonl] \
-  [--appendix aw_secondary=D/aw_secondary] [--appendix name=D/file.md] \
+  [--appendix aw_secondary=D/aw_secondary] [--appendix name=D/file.md] [--hard D/hard] \
   (--write D/README.md | --check D/README.md)
 ```
 
@@ -225,6 +225,20 @@ The robustness pipeline runs in this order, each step's output feeding the next:
   "not deciding" whenever its stamped protocol hash differs from the deciding protocol's hash,
   so secondary runs can be shown without ever deciding. All emitted paths are bench-dir-relative;
   the generator never emits a local filesystem path.
+- **Harder suite** (gpumod-qbtj) — `--hard D/hard` adds a `gen:hard` block under the heading
+  "Harder suite (descriptive, not deciding)", after Verdict and before any appendices. The
+  directory holds the harder-suite result files `hard_<suite>_<arm>.json`. For each suite and
+  arm the block shows the mean score (0-1, 3 dp) and the item count. Each challenger also gets
+  the challenger-minus-incumbent paired diff with a 95% paired t CI, the paired n and the
+  missing keys, which are listed and never imputed. The block never enters the decision rule
+  and carries no p-value. It also labels the hard-protocol hash, and whether the parent
+  protocol hash matches this run's protocol or differs from it. These are input errors (exit 2):
+  an empty directory, mixed protocol stamps, a duplicate key, or an arm that is not a protocol
+  arm. Without `--hard` the render is unchanged. Pass `--hard` on every `--write` and `--check`
+  once a README has the block: without it, `--check` fails on the unknown gen block `hard`
+  (exit 1) and `--write` refuses the README (exit 2). A standalone hard-suite pilot with no
+  deciding run is not reported this way; it has its own summary
+  (`python -m gpumod.benchmarks.hard.harness summarize`).
 
 ### Temperature
 
