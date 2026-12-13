@@ -1,6 +1,6 @@
 """Tests for the multi-client concurrency check (gpumod-cfxs.1).
 
-No network: ``run_check`` and ``model_status`` take an injected
+No network: ``run_check`` and ``model_statuses`` take an injected
 ``httpx.MockTransport``.
 """
 
@@ -17,7 +17,6 @@ from gpumod.services.concurrency_check import (
     RequestResult,
     evaluate,
     expected_slots_from_args,
-    model_status,
     model_statuses,
     run_check,
 )
@@ -190,7 +189,7 @@ def test_one_client_does_not_need_two_slots() -> None:
 
 
 # ---------------------------------------------------------------------------
-# run_check / model_status against a fake server
+# run_check / model_statuses against a fake server
 # ---------------------------------------------------------------------------
 
 
@@ -321,11 +320,3 @@ async def test_model_statuses_maps_every_entry() -> None:
         "pi-b": "unloaded",
         "no-status": "",
     }
-
-
-async def test_model_status_reads_llama_swap_status() -> None:
-    transport, _ = _fake_server()
-    async with httpx.AsyncClient(transport=transport) as client:
-        assert await model_status(client, "http://127.0.0.1:7140", _MODEL) == "loaded"
-        assert await model_status(client, "http://127.0.0.1:7140", "pi-b") == "unloaded"
-        assert await model_status(client, "http://127.0.0.1:7140", "missing") is None

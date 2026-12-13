@@ -208,15 +208,6 @@ async def model_statuses(client: httpx.AsyncClient, base_url: str) -> dict[str, 
     return statuses
 
 
-async def model_status(client: httpx.AsyncClient, base_url: str, model: str) -> str | None:
-    """llama-swap's ``status.value`` for ``model`` from ``/v1/models``; None if absent.
-
-    Raises ``httpx.HTTPError`` when the endpoint cannot be read.
-    """
-    value = (await model_statuses(client, base_url)).get(model)
-    return value or None
-
-
 def _prompt(index: int) -> str:
     return f"Client {index}: write a Python one-liner that reverses a string."
 

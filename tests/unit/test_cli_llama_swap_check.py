@@ -364,3 +364,102 @@ def test_bad_routing_file_exits_2(env: dict[str, Path]) -> None:
         result = runner.invoke(app, _CMD)
     assert result.exit_code == 2
     assert plans == []
+
+
+# ---------------------------------------------------------------------------
+# _member_live / _readopt directly (the re-adopt guards the CLI tests patch out)
+# ---------------------------------------------------------------------------
+
+
+def _member(*, port: int | None = 7145, host: str = "127.0.0.1") -> Any:
+    from gpumod.models import Service
+
+    return Service(
+        id="code-a",
+        name="code-a",
+        driver="llamacpp",
+        port=port,
+        vram_mb=1000,
+        extra_config={"unit_vars": {"host": host}},
+    )
+
+
+def _health(status: int, seen: list[str]) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(status)
+
+    return httpx.MockTransport(handler)
+
+
+def _unit_state(state: str) -> Any:
+    return patch("gpumod.services.systemd.get_unit_state", AsyncMock(return_value=state))
+
+
+@pytest.mark.parametrize(("health", "expected"), [(200, True), (503, False)])
+async def test_member_live_active_unit_follows_health(health: int, expected: bool) -> None:
+    from gpumod.cli_llama_swap import _member_live
+
+    seen: list[str] = []
+    with _unit_state("active") as state_mock:
+        live = await _member_live(_member(), transport=_health(health, seen))
+    assert live is expected
+    state_mock.assert_awaited_once_with("code-a.service")
+    assert seen == ["http://127.0.0.1:7145/health"]
+
+
+async def test_member_live_inactive_unit_never_probes_health() -> None:
+    from gpumod.cli_llama_swap import _member_live
+
+    seen: list[str] = []
+    with _unit_state("inactive"):
+        assert await _member_live(_member(), transport=_health(200, seen)) is False
+    assert seen == []
+
+
+async def test_member_live_member_without_port_is_not_live() -> None:
+    from gpumod.cli_llama_swap import _member_live
+
+    seen: list[str] = []
+    with _unit_state("active"):
+        assert await _member_live(_member(port=None), transport=_health(200, seen)) is False
+    assert seen == []
+
+
+async def test_member_live_transport_error_is_not_live() -> None:
+    from gpumod.cli_llama_swap import _member_live
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    with _unit_state("active"):
+        assert await _member_live(_member(), transport=httpx.MockTransport(refuse)) is False
+
+
+async def test_member_live_ipv6_member_probes_ipv6_loopback() -> None:
+    from gpumod.cli_llama_swap import _member_live
+
+    seen: list[str] = []
+    with _unit_state("active"):
+        assert await _member_live(_member(host="::1"), transport=_health(200, seen)) is True
+    assert seen == ["http://[::1]:7145/health"]
+
+
+async def test_readopt_sends_one_max_tokens_1_request_for_the_target() -> None:
+    from gpumod.cli_llama_swap import _readopt
+
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "http://127.0.0.1:7140/v1/chat/completions"
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": []})
+
+    elapsed = await _readopt(
+        "http://127.0.0.1:7140/", "code-a", 30.0, transport=httpx.MockTransport(handler)
+    )
+    assert elapsed >= 0.0
+    assert len(bodies) == 1
+    assert bodies[0]["model"] == "code-a"
+    assert bodies[0]["max_tokens"] == 1
+    assert bodies[0]["stream"] is False

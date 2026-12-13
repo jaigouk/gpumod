@@ -240,8 +240,21 @@ def member_probe(service: Service) -> tuple[int, str | None]:
     extra = str(unit_vars.get("extra_args", "")) if isinstance(unit_vars, dict) else ""
     if service.port is None:
         return expected_slots_from_args(extra), None
-    host = "[::1]" if _bound_host(service) == "::1" else "127.0.0.1"
-    return expected_slots_from_args(extra), f"http://{host}:{service.port}/slots"
+    return expected_slots_from_args(
+        extra
+    ), f"http://{_loopback_host(service)}:{service.port}/slots"
+
+
+def _loopback_host(service: Service) -> str:
+    """The loopback host llama-swap proxies to: ``[::1]`` for an ``::1`` member."""
+    return "[::1]" if _bound_host(service) == "::1" else "127.0.0.1"
+
+
+def member_health_url(service: Service) -> str | None:
+    """The member's own health URL as seen from this host; None with no port."""
+    if service.port is None:
+        return None
+    return f"http://{_loopback_host(service)}:{service.port}{service.health_endpoint}"
 
 
 def member_unit(service: Service) -> str:
@@ -267,7 +280,7 @@ def _model_entry(
         msg = f"member {service.id!r} port {service.port} equals the listen port {listen_port}"
         raise LlamaSwapConfigError(msg)
     unit = member_unit(service)
-    proxy_host = "[::1]" if host == "::1" else "127.0.0.1"
+    proxy_host = _loopback_host(service)
     entry: dict[str, Any] = {
         # gpumod-l3i4: clear a unit that tripped its start limit, then start --wait.
         # v282 splits cmd with POSIX shlex -> three argv entries; `unit` is a safe stem.
