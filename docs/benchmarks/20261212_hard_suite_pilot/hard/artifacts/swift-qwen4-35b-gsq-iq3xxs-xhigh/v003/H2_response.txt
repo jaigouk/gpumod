@@ -1,0 +1,902 @@
+<reasoning_content>
+We need to write a streaming parser with incremental state.
+
+Grammar details:
+- separator '|', terminator CRLF.
+- Quoted field: field is quoted only when its first character is '"'. Inside quoted field, '|' and CRLF are ordinary.
+- Unquoted field: quote character anywhere is ordinary.
+- Escapes inside quoted fields: '""' -> one quote char; single '"' closes the field.
+- Every terminator ends a record. Record is list of one or more fields. Empty line is record [''] — i.e., an empty line means just CRLF, which produces record ['']. Trailing separator adds final empty field: 'a|' -> ['a',''] — so record 'a|\r\n' -> ['a', ''].
+- Lone '\r' or lone '\n' is ordinary char.
+- Error recovery: after closing quote, next char must be separator or terminator. Otherwise whole record dropped, malformed +=1, and parsing resumes after the next terminator (skipped text not interpreted, quotes have no meaning).
+
+Behavior:
+- feed returns records completed by terminators.
+- end_stream: returns final record if input remains after last terminator (malformed final record dropped and counted instead → returns empty list? "a malformed final record is dropped and counted instead" — so end_stream returns [] presumably, and malformed incremented). If input ends inside a quoted field → raise OpenQuoteError.
+
+Implementation: incremental parser with a buffer. Let's design a character-by-character state machine processing the buffer incrementally, keeping state across feeds.
+
+States:
+- FIELD_START: at the beginning of a field (we haven't consumed characters of this field yet). If next char is '"', we go to QUOTED state (field quoted, field content buffer empty). Else go to UNQUOTED field state (content buffer empty, quote chars ordinary).
+- UNQUOTED: accumulate chars. On '|': field complete, push field, go to FIELD_START. On '\r': if next char available and is '\n' → terminator: push current field, end record. If '\r' is last char in buffer and more data may come, we need to wait (can't decide yet). Lone '\r' is ordinary character, appended. Similarly '\n' is ordinary char.
+  Actually careful: '\r' followed by '\n' means terminator; '\r' not followed by anything (end of stream) is ordinary char; '\r' followed by other char is ordinary char.
+- QUOTED: accumulate. On '"': check if next char is '"' → escape, append '"' to content, consume both. Else closing quote → move to AFTER_QUOTE state. If next char not available yet, wait for more data. At end of stream, we need to decide: closing quote at end of stream → then after closing quote, next char must be separator or terminator; there is none, so it's malformed? Hmm. Let's think: "a|"b"c → input ends inside quoted field? No, quoted field is closed. Then after closing quote, EOF. The rule says after closing quote the next character must be the separator or the terminator. At EOF there's no character → malformed. Hmm, but also could be considered end of input remaining → malformed final record dropped and counted. I think malformed is right: 'a|"b"c' → malformed=1, end_stream returns []. Let's go with that.
+
+Wait — but there's ambiguity: if buffer ends with '"', we don't know whether it's an escape pair start (next char '"') or a closing quote. So we must wait for more input. If end_stream is called with pending '"', then we treat it as closing quote and then check next char: none → malformed. Hmm, but "If the input ends inside a quoted field it raises OpenQuoteError" — ends inside quoted field means still in QUOTED state accumulating, e.g., 'a|"b' → OpenQuoteError. Whereas 'a|"b"' ends right after the closing quote — not inside a quoted field. So then it's malformed (needs separator/terminator). I'll go with that.
+
+Hmm, but careful: what if we're at the pending '"' state and end_stream raises? No, pending '"' means the quote char was seen; we're not "inside a quoted field" in the sense of unclosed... Debatable. Let's consider the spec: "If the input ends inside a quoted field it raises OpenQuoteError". Ending with a '"' character — the field's quote is closed syntactically? We can't know until we see next char. I'd argue the field is closed by that quote (since a following '"' would form escape pair). Standard CSV: 'a|"b"' the field is quoted "b". If input ends there, the quoted field is complete, so it's not inside a quoted field. Then the missing separator/terminator → malformed. Good.
+
+AFTER_QUOTE state: expect '|' or CRLF or something else.
+- '|' → push quoted field content, go to FIELD_START.
+- '\r' + '\n' → push field, end record.
+- '\r' alone (end of stream) → malformed? The rule: after closing quote next char must be separator or terminator. '\r' alone is an ordinary char, not a terminator → malformed. Yes.
+- any other char → malformed: drop record, malformed += 1, resume after next terminator, ignoring text and quotes.
+
+Malformed recovery: we need to scan forward for the next '\r\n' and resume parsing after it. During recovery we're in RECOVERY state. In RECOVERY state: skip chars until we find '\r' followed by '\n' — consume the terminator and resume at FIELD_START. Also handle pending '\r' at end of buffer: if '\r' is last char, wait for more data (since terminator might be '\r\n'). At end_stream in recovery: no terminator found → the rest is skipped, record already dropped, malformed already counted. Return [].
+
+Edge: What about a malformed record where the record began earlier and we need to also drop the fields accumulated so far — yes, whole record dropped. So clear field buffer and field list.
+
+Now the record structure: fields list. Empty line (just CRLF) → record ['']: FIELD_START state, then CRLF → push current empty field, end record with [''] . Good, since we push the current field before ending record.
+
+Wait, in UNQUOTED state when we hit '\r\n', we push current field content then end record. For an empty line: state is FIELD_START, we get '\r' — need to handle: at FIELD_START, if we see '\r' followed by '\n', push '' and end record [''] . Let's structure: FIELD_START checks next char; if '\r', need lookahead; if '\n' → treat as ordinary char? Hmm: lone '\n' is ordinary character. At FIELD_START, a lone '\n' begins a field containing '\n'. So for 'a\nb' the field is 'a\nb'? Wait '\n' alone is ordinary char, so 'x\ny' is one field 'x\ny'. And record ends only at CRLF. But '\r\n' is terminator. If '\n' is preceded by '\r' that's a terminator, not a lone '\n'. So we handle: in FIELD_START/UNQUOTED: on '\n' → ordinary char append. On '\r': check if next is '\n' → terminator; if next is something else or unavailable → append '\r' as ordinary char (if unavailable, wait).
+
+Hmm, careful: at FIELD_START state, appending '\r' to a field that hasn't started — that's fine, content buffer becomes '\r'.
+
+Let me implement a unified approach: process characters from buffer with index, using states. Let's write a function `_consume()` that processes as many characters as possible, leaving at most 1 character pending (for lookahead cases: '"' at end in QUOTED, and '\r' at end in UNQUOTED/RECOVERY, and in AFTER_QUOTE '\r' at end).
+
+Let me write it as an explicit character loop:
+
+```python
+class StreamSplitter:
+    def __init__(self):
+        self._buf = ''
+        self._pos = 0
+        self._fields = []      # completed fields of current record
+        self._cur = []         # chars of current field
+        self._state = 'START'  # START, UNQUOTED, QUOTED, AFTER, RECOVERY
+        self.malformed = 0
+        self._ended = False
+```
+
+To avoid O(n^2) with buffer slicing, use a list of chars buffer? Simpler: keep buffer string and consume from it, periodically trimming consumed prefix. For simplicity: `self._buf` string, `self._pos` index. When buffer fully consumed, reset buf='' pos=0. Also feed appends chunk to buf; if buf has consumed portion, we can trim: `self._buf = self._buf[self._pos:] + chunk; self._pos = 0`. Fine for reasonable sizes. Let's keep it simple, maybe with periodic trimming.
+
+Actually to be efficient-ish, accumulate chunks into a list and join lazily. Simplicity over performance; but let's do a reasonable approach: maintain `self._buf` as string and trim after each feed: at end of feed, `self._buf = self._buf[pos:]` and pos=0, then feed appends. Actually we append chunk first then process, then trim consumed. That's fine — O(len(buf)) per feed which could be O(n^2) for many small chunks if there's a large pending buffer, but pending buffer is usually small. It's acceptable.
+
+Let's write the state machine.
+
+```python
+    def feed(self, chunk):
+        self._buf += chunk
+        records = []
+        self._parse()
+        self._buf = self._buf[self._pos:]
+        self._pos = 0
+        return records
+```
+
+`_parse` needs to append completed records to a list. Let's make `_parse` return list of records and set flags.
+
+Let me define states more carefully with pending handling.
+
+I'll implement with an index i over buf.
+
+```python
+    def _parse(self, out):
+        buf = self._buf
+        i = self._pos
+        n = len(buf)
+        state = self._state
+        cur = self._cur
+        fields = self._fields
+        while i < n:
+            c = buf[i]
+            if state == START:
+                if c == '"':
+                    state = QUOTED
+                    cur = []
+                    i += 1
+                elif c == '\r':
+                    if i + 1 >= n:
+                        break  # need more data
+                    if buf[i+1] == '\n':
+                        fields.append(''.join(cur)); cur=[]
+                        out.append(fields); fields = []
+                        i += 2
+                        state = START
+                    else:
+                        cur.append('\r'); state = UNQUOTED; i += 1
+                elif c == '\n':
+                    cur.append('\n'); state = UNQUOTED; i += 1
+                elif c == '|':
+                    fields.append('')
+                    i += 1
+                else:
+                    cur.append(c); state = UNQUOTED; i += 1
+```
+
+Wait: START with '|' → field is empty: fields.append('') then stay START. Yes.
+
+Hmm, careful: START with a quote → QUOTED. But what if field is just quoted empty: '""' → quoted field with content ''. Then after closing quote, need separator/terminator.
+
+```python
+            elif state == UNQUOTED:
+                if c == '\r':
+                    if i+1 >= n: break
+                    if buf[i+1] == '\n':
+                        fields.append(''.join(cur)); cur = []
+                        out.append(fields); fields = []
+                        i += 2; state = START
+                    else:
+                        cur.append('\r'); i += 1
+                elif c == '\n':
+                    cur.append('\n'); i += 1
+                elif c == '|':
+                    fields.append(''.join(cur)); cur = []
+                    i += 1; state = START
+                else:
+                    cur.append(c); i += 1
+```
+
+Note in UNQUOTED, '"' is ordinary → append.
+
+```python
+            elif state == QUOTED:
+                if c == '"':
+                    if i+1 >= n:
+                        break  # need next char to decide escape vs close
+                    if buf[i+1] == '"':
+                        cur.append('"'); i += 2
+                    else:
+                        state = AFTER; i += 1
+                else:
+                    cur.append(c); i += 1
+```
+
+Note: in QUOTED, all other chars ordinary including '|', '\r', '\n'.
+
+```python
+            elif state == AFTER:
+                # after closing quote, expect '|' or terminator
+                if c == '|':
+                    fields.append(''.join(cur)); cur = []
+                    i += 1; state = START
+                elif c == '\r':
+                    if i+1 >= n: break
+                    if buf[i+1] == '\n':
+                        fields.append(''.join(cur)); cur = []
+                        out.append(fields); fields = []
+                        i += 2; state = START
+                    else:
+                        self._malformed_here(out)  # malformed: drop record, recovery
+                        i += 1; state = RECOVERY  # careful: the '\r' ordinary... we skip
+                else:
+                    malformed; recovery; i += 1; state = RECOVERY
+```
+
+For malformed handling: clear fields and cur, malformed += 1, state = RECOVERY, and continue from i+1? Actually the recovery says "parsing resumes after the next terminator (the skipped text is not interpreted)". So from current position, we scan for the next '\r\n'. Starting at position i+1 for the '\r' case (since '\r' not followed by '\n' is not terminator). Actually more simply: set state=RECOVERY and continue processing at current i (without advancing), letting the RECOVERY branch handle it: RECOVERY looks for '\r' followed by '\n'. If we're at a '\r' not followed by '\n', RECOVERY will skip it (treat as ordinary). Yes, so we don't advance i, set state=RECOVERY and continue.
+
+```python
+            elif state == RECOVERY:
+                if c == '\r':
+                    if i+1 >= n: break
+                    if buf[i+1] == '\n':
+                        i += 2; state = START
+                        fields = []; cur = []  # already cleared
+                    else:
+                        i += 1
+                else:
+                    i += 1
+```
+
+Note in RECOVERY, the terminator ends the record implicitly but the record was dropped.
+
+Then after loop: self._pos = i, self._state = state, self._cur = cur, self._fields = fields.
+
+end_stream:
+
+```python
+    def end_stream(self):
+        records = []
+        self._parse(records)  # process remaining
+        # now handle pending state
+        if self._state == QUOTED:
+            raise OpenQuoteError(...)
+        ...
+```
+
+Hmm, the tricky pending cases: buffer ending with '"' in QUOTED state (state remains QUOTED because we broke at the quote with no lookahead). At end_stream, we treat that '"' as a closing quote → state becomes AFTER, and then need next char: none → malformed (drop record, count). So end_stream logic:
+
+If state == QUOTED and buffer ends with a '"' pending... we need to distinguish: pending state QUOTED where the last char processed was a quote (broke out). Let's track that. Alternative: in end_stream, if state == QUOTED, we must check: was the break at the quote char? The parse loop breaks either because i >= n (all consumed) or due to a pending decision. Cases where the loop breaks with i < n... no, break happens when i >= n? No: break happens when i+1 >= n and we need lookahead, so i == n-1 at most. Then we set pos = i = n-1, leaving the last char unprocessed.
+
+So in end_stream: if pos < len(buf) and buf[pos] == '"' and state == QUOTED → this is a pending closing quote. Treat: state = AFTER (closing quote consumed, i = pos+1 = n). Then at AFTER with no following char → malformed.
+
+Let me handle it explicitly:
+
+```python
+    def end_stream(self):
+        out = []
+        self._parse(out)
+        buf = self._buf
+        i = self._pos
+        state = self._state
+        # resolve pending decisions at EOF
+        if state == QUOTED:
+            if i < len(buf) and buf[i] == '"':
+                # it's a closing quote; after it we need separator/terminator -> none
+                # malformed
+                self._drop_record()
+                self.malformed += 1
+                self._state = START  # irrelevant
+                self._buf = ''; self._pos = 0
+                self._fields = []; self._cur = []
+                return []
+            raise OpenQuoteError("unterminated quoted field")
+```
+
+Hmm, but should 'a|"b"' be malformed or raise? I argued malformed. Let me double-check the spec's intent: "If the input ends inside a quoted field it raises OpenQuoteError". With 'a|"b"', input ends right at closing quote — the field isn't unterminated. So not OpenQuoteError. And after closing quote, the next character must be separator or terminator; there's no next character → malformed. Yes, malformed.
+
+Also state == AFTER pending: after closing quote, '\r' at end with no lookahead. At end_stream, '\r' alone is not terminator → malformed. Let's handle: state == AFTER and i < len(buf) (the '\r') → malformed. Actually the AFTER break only happens with '\r' and no lookahead. So at EOF: malformed.
+
+Also UNQUOTED break with '\r' at end → at EOF it's an ordinary char. Then record remains: if fields/cur non-empty or state != START... Let's handle: at EOF, if there is pending record data (i.e., i < n, meaning the '\r' char remains unprocessed) — then the record isn't empty, so end_stream should return the final record. So we should process the '\r' as an ordinary char, then end the record with remaining fields.
+
+Similarly QUOTED handled above; AFTER handled.
+
+General end_stream approach: handle pending decisions, then check whether a final record exists:
+- If state == START and no buffer chars remaining and fields empty → no pending record → return [].
+- If state == START and there's remaining buffer char? Can't happen at END of stream: START doesn't break (START handles all chars without needing lookahead... wait START with '\r' breaks pending). Yes START can break with '\r' pending. Then at EOF, '\r' is ordinary → cur = ['\r'], state = UNQUOTED, and record pending → end_stream returns [['\r']].
+
+Let's write end_stream as:
+
+```python
+    def end_stream(self):
+        out = []
+        self._parse(out)
+        buf = self._buf
+        n = len(buf)
+        i = self._pos
+        state = self._state
+        fields = self._fields
+        cur = self._cur
+        pending = i < n
+
+        if state == QUOTED:
+            if pending and buf[i] == '"':
+                # closing quote, EOF -> malformed
+                self.malformed += 1
+                self._reset()
+                return []
+            raise OpenQuoteError('unterminated quoted field')
+        if state == AFTER:
+            # pending '\r' at EOF (or nothing pending)
+            self.malformed += 1
+            self._reset()
+            return []
+        if state == RECOVERY:
+            self._reset()
+            return []
+        if pending:
+            c = buf[i]
+            assert c == '\r'
+            cur.append('\r')
+            fields.append(''.join(cur))
+            self._reset()
+            return [fields]
+        # START or UNQUOTED
+        if state == START and not fields and not cur:
+            # nothing pending
+            return []
+        fields.append(''.join(cur))
+        self._reset()
+        return [fields]
+```
+
+Wait, but state START with cur non-empty? START only has cur empty. Actually cur in START is always [] (we reset cur on field completion and record completion). Hmm, in START state after '|' fields.append('') — cur is []. And in START cur = []. So condition: if state == START and fields empty and not pending → return []. Else if state == START → fields empty and cur empty → record would be ['']? That can't happen since START means no characters consumed for current field. So if START and not pending → return []. If pending → cur = ['\r'] → return [['\r']].
+
+Actually careful with UNQUOTED and pending: cur gets '\r' appended, then field completed. If state == UNQUOTED and not pending: fields.append(''.join(cur)); return [fields]. If fields is empty and cur empty — impossible in UNQUOTED (UNQUOTED means at least one char consumed into cur).
+
+So:
+
+```python
+        if pending:
+            cur.append(buf[i])
+        if state == START and not fields and not cur:
+            self._reset(); return []
+        fields.append(''.join(cur))
+        self._reset()
+        return [fields]
+```
+
+That handles START pending ('cur' becomes ['\r']) and UNQUOTED.
+
+Also need: after end_stream, if called twice? Probably not required. But `_reset` sets buf='', pos=0, fields=[], cur=[], state=START. Then a second end_stream returns []. Fine.
+
+Also should feed after end_stream work? Not specified. Let's not worry, but reset makes it re-start. Hmm, maybe better to not raise on end_stream followed by feed. Fine.
+
+Also what about malformed counted in feed? Yes, `malformed` incremented as we drop records during recovery.
+
+Now also consider: error recovery "parsing resumes after the next terminator". In RECOVERY state, we need to skip everything until '\r\n'. Note that a lone '\r' followed by something else is ordinary. Good.
+
+Now let's double check the example: feed('a|"b|c"\r\nd').
+- START: 'a' → cur=['a'], UNQUOTED.
+- '|' → fields=['a'], START.
+- '"' → QUOTED.
+- 'b|c' → cur=['b','|','c'] → 'b|c'.
+- '"' at i, next char '\r' ≠ '"' → AFTER, i+=1.
+- AFTER: '\r', next '\n' → fields=['a','b|c'], record emitted, i+=2, START.
+- 'd' → cur=['d'], UNQUOTED.
+Result [['a','b|c']]. end_stream: no pending, state UNQUOTED, fields=[], cur=['d'] → fields=['d'] → [['d']]. ✓.
+
+Now, edge case: quoted field at record end: '"a"|"b"|\r\n' → fields: 'a', 'b', then '\r' in START with CRLF → fields=['a','b',''] → record ['a','b','']. ✓ trailing separator adds final empty field.
+
+Edge: empty line: '\r\n' → START: '\r' next '\n' → fields.append('') → ['']. ✓
+
+Edge: '""\r\n' → START: '"' → QUOTED. '"': next char '\r' ≠ '"' → AFTER. AFTER: '\r\n' → fields=[''] → record [''] . Hmm, that's a record with one field which is the empty quoted string → ['']. OK.
+
+Edge: '"a""b"\r\n' → QUOTED: 'a', then '""' → append '"', then 'b', then '"' with next '\r' → AFTER, terminator → record ['a"b']. ✓
+
+Edge: escape split across chunks: feed('"a"') then feed('"b"\r\n'): first feed: START '"' → QUOTED; 'a'; then '"' at end → break pending. Second feed: buf='"\"b\"\r\n'? Wait, we trim: after first feed buf = '' (pos=1 = n... let's see: buf='"a"', i goes 0→1 (quote), then cur=['a'], i=2? no: '"' at i=0 → QUOTED, i=1. Then 'a' at i=1 → cur, i=2. i==n=2, loop ends. pos=2. buf trimmed → ''. Then feed('"b"\r\n'): buf='"b"\r\n', QUOTED: '"' at i=0, next 'b' ≠ '"' → AFTER, i=1. AFTER: 'b' → not '|' nor '\r' → malformed! Hmm.
+
+Wait, that's wrong. The escape pair spans chunks: first chunk ends with '"a"' — the final '"' — and second chunk starts with '"b"'. Combined input: '"a""b"\r\n' which should be quoted field 'a"b'. But my parser: at the '"' at i=1 (end of first chunk), we break for lookahead. Then trimming: pos=1, buf='"a"'[1:] = '"' remains! Wait, I said pos=2 — let me recount. buf = '"a"' (3 chars: index0='"', 1='a', 2='"'). Loop: i=0, c='"' → QUOTED, i=1. i=1, c='a' → cur=['a'], i=2. i=2, c='"' → need lookahead: i+1=3 >= n=3 → break. pos=2. Trim: buf = buf[2:] = '"' , pos=0. Then feed('"b"\r\n'): buf = '""b"\r\n'. i=0: c='"' → lookahead buf[1]='"' → escape, cur=['a','"'], i=2. c='b' → cur, i=3. c='"' next '\r' → AFTER, i=4. AFTER: '\r' + '\n' → record ['a"b']. ✓ 
+
+I miscounted before. Good.
+
+Edge: terminator split: feed('a\r') then feed('\n'): first feed: START 'a' → cur, i=1; c='\r' at i=1, i+1=2>=n=2 → break. pos=1, buf='\r'. Second feed: buf='\r\n': START: c='\r' next '\n' → fields=['a'] → record ['a']. ✓
+
+Edge: '\r' at end of stream then more feed? Handled.
+
+Now, one more consideration: in AFTER state, what if the char is '\n'? Then malformed (since after closing quote, '\n' alone is not terminator — it's a lone '\n' ordinary char, not a terminator). Per rule: "after a closing quote the next character must be the separator or the terminator. Any other character makes the record malformed". '\n' alone is not a terminator (lone '\n' is ordinary). So malformed. ✓ (My code: AFTER else branch → malformed.)
+
+Hmm wait, but careful about a subtlety: '"a"\n\r\n'? After closing quote, '\n' → malformed → drop record, recovery scans for next '\r\n' → found at index... The text '\n\r\n': recovery skips '\n' (ordinary), then '\r' with next '\n' → terminator, resume. malformed=1. Fine.
+
+Now what about the START state encountering '"' — always quoted. And in START after '|' → empty field then START.
+
+Now, one more: in AFTER state we push the quoted field content. But what about a quoted field with escaped quotes — handled in QUOTED.
+
+Let me also think: does malformed recovery reset fields/cur? Yes: "the whole record is dropped". Also need to ensure `fields` variable local update propagates. In `_parse`, I'll reassign local `fields` and `cur` in the malformed branch, and at end store back.
+
+Let's write `_parse` carefully with local vars and store at end.
+
+Another consideration: performance with `self._buf += chunk` and trimming — fine.
+
+Also, should `feed` handle bytes? No, str only.
+
+Let me also consider whether `malformed` should be an attribute that's an int — yes, class attribute default 0? Spec says "malformed: int — number of malformed records dropped so far, starts at 0". Define as class attribute `malformed = 0` and also set in __init__? Class attribute is fine; setting instance attribute in __init__ is cleaner. I'll do `malformed: int = 0` as class-level annotation with assignment in __init__.
+
+Hmm, careful: if we annotate class-level `malformed: int` and set in __init__, fine.
+
+Now let's write the code.
+
+```python
+"""Incremental (streaming) parser for pipe-delimited, CRLF-terminated records.
+
+... docstring describing grammar ...
+"""
+
+from typing import List
+
+__all__ = ['OpenQuoteError', 'StreamSplitter']
+
+
+class OpenQuoteError(ValueError):
+    """Raised by end_stream() when the input ends inside a quoted field."""
+
+
+class StreamSplitter:
+    START = 0
+    UNQUOTED = 1
+    QUOTED = 2
+    AFTER = 3
+    RECOVERY = 4
+
+    def __init__(self) -> None:
+        self.malformed = 0
+        self._buf = ''
+        self._pos = 0
+        self._fields: List[str] = []
+        self._cur: List[str] = []
+        self._state = StreamSplitter.START
+
+    def feed(self, chunk):
+        if chunk:
+            self._buf += chunk
+        out = []
+        self._scan(out)
+        return out
+```
+
+Hmm, careful: `feed` should return records completed by terminators. `_scan` appends to out.
+
+Also, `_scan` must handle the case where after trimming buffer is empty.
+
+Let me write `_scan`:
+
+```python
+    def _scan(self, out):
+        buf = self._buf
+        n = len(buf)
+        i = self._pos
+        state = self._state
+        fields = self._fields
+        cur = self._cur
+        while i < n:
+            c = buf[i]
+            if state == self.START:
+                if c == '|':
+                    fields.append('')
+                    i += 1
+                elif c == '"':
+                    state = self.QUOTED
+                    cur = []
+                    i += 1
+                elif c == '\r':
+                    if i + 1 >= n:
+                        break
+                    if buf[i + 1] == '\n':
+                        fields.append('')
+                        out.append(fields)
+                        fields = []
+                        cur = []
+                        i += 2
+                    else:
+                        cur.append('\r')
+                        state = self.UNQUOTED
+                        i += 1
+                else:
+                    cur.append(c)
+                    state = self.UNQUOTED
+                    i += 1
+            elif state == self.UNQUOTED:
+                if c == '|':
+                    fields.append(''.join(cur))
+                    cur = []
+                    state = self.START
+                    i += 1
+                elif c == '\r':
+                    if i + 1 >= n:
+                        break
+                    if buf[i + 1] == '\n':
+                        fields.append(''.join(cur))
+                        out.append(fields)
+                        fields = []
+                        cur = []
+                        i += 2
+                        state = self.START
+                    else:
+                        cur.append('\r')
+                        i += 1
+                else:
+                    cur.append(c)
+                    i += 1
+            elif state == self.QUOTED:
+                if c == '"':
+                    if i + 1 >= n:
+                        break
+                    if buf[i + 1] == '"':
+                        cur.append('"')
+                        i += 2
+                    else:
+                        state = self.AFTER
+                        i += 1
+                else:
+                    cur.append(c)
+                    i += 1
+            elif state == self.AFTER:
+                if c == '|':
+                    fields.append(''.join(cur))
+                    cur = []
+                    state = self.START
+                    i += 1
+                elif c == '\r' and i + 1 < n and buf[i + 1] == '\n':
+                    fields.append(''.join(cur))
+                    out.append(fields)
+                    fields = []
+                    cur = []
+                    state = self.START
+                    i += 2
+                else:
+                    # malformed: drop record, skip to after next terminator
+                    if c == '\r' and i + 1 >= n:
+                        break
+                    self.malformed += 1
+                    fields = []
+                    cur = []
+                    state = self.RECOVERY
+            else:  # RECOVERY
+                if c == '\r':
+                    if i + 1 >= n:
+                        break
+                    if buf[i + 1] == '\n':
+                        i += 2
+                        state = self.START
+                    else:
+                        i += 1
+                else:
+                    i += 1
+        self._pos = i
+        self._state = state
+        self._fields = fields
+        self._cur = cur
+```
+
+Note: in AFTER state, the `c == '\r' and i+1 >= n` case: we break (need more data). Good; end_stream handles it as malformed.
+
+Note in START state, `cur` is always [] but appending is harmless. Actually wait: in START state, is cur guaranteed empty? After START, when we go to QUOTED we reset cur=[]. When '|' we go to... in START we append '' to fields and stay START, cur remains whatever it was — which should be [] since START is entered only after a field/record completion where cur was reset. Yes.
+
+Now feed: after scan, trim: `self._buf = self._buf[self._pos:]; self._pos = 0`. Actually if we set pos=0 and buf trimmed, then _pos always 0 between feeds. Let's simplify: after each feed, do `self._buf = self._buf[self._pos:]` and `self._pos = 0`. Then `_scan` uses pos as starting index within buf.
+
+Hmm, but if the pending state holds data, buf keeps the unprocessed tail. Fine.
+
+end_stream:
+
+```python
+    def end_stream(self):
+        out = []
+        self._scan(out)
+        buf = self._buf
+        i = self._pos
+        n = len(buf)
+        state = self._state
+        fields = self._fields
+        cur = self._cur
+        if state == self.QUOTED:
+            # pending: last char was a quote with nothing after it
+            if i < n and buf[i] == '"':
+                # the field is closed, but the terminator/separator is missing
+                self.malformed += 1
+                self._reset()
+                return []
+            raise OpenQuoteError('stream ended inside a quoted field')
+        if state == self.AFTER:
+            self.malformed += 1
+            self._reset()
+            return []
+        if state == self.RECOVERY:
+            self._reset()
+            return []
+        if i < n:
+            cur.append(buf[i])   # lone '\r' is an ordinary character
+        if state == self.START and not fields and not cur:
+            self._reset()
+            return []
+        fields.append(''.join(cur))
+        self._reset()
+        return [fields]
+```
+
+Hmm, one issue: in end_stream, when state==QUOTED and i<n and buf[i]=='"', we could also just... it's malformed. Fine.
+
+Wait, another subtlety for QUOTED state: could the parser break in QUOTED for another reason? Only at '"' with i+1>=n. So buf[i]=='"' guaranteed. Good.
+
+_reset:
+
+```python
+    def _reset(self):
+        self._buf = ''
+        self._pos = 0
+        self._fields = []
+        self._cur = []
+        self._state = StreamSplitter.START
+```
+
+Also, should end_stream after raising be safe? Fine.
+
+Now let's double check some tricky scenarios.
+
+Scenario: '"a"b\r\n' → QUOTED 'a', AFTER: 'b' → malformed (1), recovery: skip 'b', then '\r\n' → resume START. end_stream: START, no pending, fields empty → []. malformed=1. ✓
+
+Scenario: '"a"b|"c"\r\n' → malformed at 'b', recovery skips until '\r\n' at end: recovery: 'b','|','"','c','"' — wait, quotes in recovery have no meaning, so skip all. At '\r' followed by '\n' → resume. ✓ record dropped. ✓
+
+Scenario: '"a"x' then end_stream: state AFTER, malformed +=1 → [], malformed=1. ✓
+
+Scenario: '"a"' then end_stream: QUOTED with pending '"' → malformed += 1 → []. ✓
+
+Scenario: '"a' then end_stream: QUOTED, i==n → OpenQuoteError. ✓
+
+Scenario: 'a|"b' → feed returns [] (no terminator). end_stream → OpenQuoteError. ✓
+
+Scenario: '\r\n\r\n' → two records [''], ['']. ✓
+
+Scenario: 'a|\r\n' → START 'a' UNQUOTED; '|' → fields ['a'], START; '\r\n' → fields ['a',''] → record ['a','']. ✓
+
+Scenario: '|' → record ['']? '|': fields [''], START. end_stream: state START, fields=[''] non-empty → fields.append(''.join([])) → fields ['',''] → record ['','']. Correct: '|' alone → fields: first empty (before |), second empty (after |) → ['','']. ✓
+
+Scenario: '"a|"b"\r\n' → QUOTED: 'a','|','b' → cur 'a|b', then '"' next '\r' → AFTER, terminator → record ['a|b']. ✓ (separator inside quoted is ordinary).
+
+Scenario: lone '\r' as ordinary: 'a\rb\r\n' → START 'a', UNQUOTED; '\r' next 'b' → cur 'a\r', i+=1; 'b' → 'a\rb'; '\r\n' → record ['a\rb']. ✓
+
+Scenario: 'a\n\r\n' → 'a\n' then '\r\n' → record ['a\n']. Hmm: is '\n' after 'a' a lone newline (ordinary) → yes, record ['a\n']. ✓
+
+Scenario: quoted field containing CR: '"a\rb"\r\n' → cur 'a\rb', closing quote, terminator → ['a\rb']. ✓
+
+Scenario: '"a""' then end_stream → QUOTED: '"' at i=1, next '"' at i=2 → escape, cur=['a','"'], i=3=n. Loop ends, state QUOTED, i==n → OpenQuoteError. Correct: input ends inside quoted field (we saw "a"" but the field isn't closed). ✓
+
+Scenario: '"a"""' → i=0 quote→QUOTED; i=1 'a'; i=2 '"' next i=3 '"' → escape, cur 'a"', i=4; i=4 '"' next i+1=5>=n=5 → break. end_stream: QUOTED, buf[i]=='"' → malformed. Hmm, is that right? Input '"a"""' = quoted field starting, 'a', escape pair, then a quote that would close the field but nothing follows → malformed. ✓ reasonable.
+
+Scenario: recovery and malformed count across multiple records in one feed. '"a"x\r\n"b"y\r\n' → malformed at 'x' (1), recovery skips to '\r\n' → resume START; then '"' QUOTED 'b', AFTER 'y' → malformed (2), recovery skip to '\r\n' → resume. end_stream → []. malformed=2. ✓
+
+Scenario: What about a terminator inside recovery where '\r' is the last char of a chunk and '\n' in the next chunk — RECOVERY handles: break, then next feed processes '\r' with lookahead '\n' → resume. ✓
+
+Now potential issue: In feed, if `_scan` breaks leaving pending char, and the pending char matters. Fine.
+
+Another subtlety: the trimming in feed — `self._buf = self._buf[self._pos:]` — but `_scan` sets `self._pos = i`. Then trim. OK.
+
+But careful: if a chunk is empty string, we still call _scan (harmless).
+
+One more consideration: Should `feed` return records even for the record completed by a terminator within a malformed section? No, malformed sections are dropped.
+
+I think we should also handle the possibility that `end_stream` is called when there's leftover from QUOTED with pending quote AND fields already present — malformed drops whole record. ✓
+
+Let's also think about whether a record with a quoted field followed by EOF inside AFTER... handled.
+
+Now let me reconsider whether trailing data after last terminator with state RECOVERY should return []. Yes, the malformed final record is dropped and counted; return []. ✓
+
+I'm fairly confident. Let me write final code with docstrings and type hints.
+
+One more: type hints `def feed(self, chunk: str) -> list[list[str]]`. Use `List[List[str]]` for compatibility with older Python, or just use built-in generic with `from __future__ import annotations`. I'll use `from __future__ import annotations` and lowercase generics in annotations — safe for 3.7+. But at runtime, annotations aren't evaluated with __future__ import, so fine.
+
+Final code.
+
+Also maybe add a `__all__`.
+
+Let me write it.
+
+Double-check the AFTER malformed branch code:
+
+```python
+            elif state == self.AFTER:
+                if c == '|':
+                    ...
+                elif c == '\r':
+                    if i + 1 >= n:
+                        break
+                    if buf[i+1] == '\n':
+                        ... record ...
+                    else:
+                        self.malformed += 1
+                        fields = []; cur = []
+                        state = self.RECOVERY
+                        # don't advance; RECOVERY handles '\r'
+                else:
+                    self.malformed += 1
+                    fields = []; cur = []
+                    state = self.RECOVERY
+```
+
+Careful: after setting state=RECOVERY without advancing i, the loop continues and RECOVERY sees buf[i] which is the same char. For '\r' with next not '\n': RECOVERY → i += 1. Good. For other char: i += 1. Good. No infinite loop since each RECOVERY iteration advances i (except break when '\r' at end).
+
+Wait — potential infinite loop: RECOVERY with '\r' at i and i+1 < n and buf[i+1] != '\n' → i += 1. Fine.
+
+Also malformed increments only once per record because after switching to RECOVERY we won't hit AFTER again for the same record. ✓
+
+Write final.
+</reasoning_content>
+
+<content>
+```python
+"""Incremental (streaming) parser for pipe-delimited records terminated by CRLF.
+
+Grammar
+-------
+* Field separator: ``'|'``.  Record terminator: ``'\\r\\n'`` (CRLF).
+* A field is quoted only when its FIRST character is ``'"'``; inside a quoted
+  field the separator and the terminator are ordinary characters.  A quote
+  character anywhere else is an ordinary character.
+* Inside a quoted field ``'""'`` stands for one quote character; a single quote
+  closes the field.  Backslash is ordinary.
+* Every terminator ends a record; an empty line is the record ``['']`` and a
+  trailing separator adds a final empty field (``'a|'`` -> ``['a', '']``).
+* A lone ``'\\r'`` or ``'\\n'`` is an ordinary character.
+* After a closing quote the next character must be the separator or the
+  terminator; anything else makes the whole record malformed (dropped,
+  ``malformed`` incremented) and parsing resumes after the next terminator.
+
+Chunks may split the input anywhere (inside a field, between the characters of
+an escape pair, or between the characters of a terminator) without changing the
+result.
+"""
+
+from __future__ import annotations
+
+__all__ = ['OpenQuoteError', 'StreamSplitter']
+
+
+class OpenQuoteError(ValueError):
+    """Raised by :meth:`StreamSplitter.end_stream` on an unterminated quote."""
+
+
+class StreamSplitter:
+    """Streaming parser feeding chunks of text and yielding complete records."""
+
+    # parser states
+    _START = 0      # beginning of a field (nothing consumed yet)
+    _UNQUOTED = 1   # inside an unquoted field
+    _QUOTED = 2     # inside a quoted field
+    _AFTER = 3      # after a closing quote, waiting for separator/terminator
+    _RECOVERY = 4   # skipping a malformed record up to the next terminator
+
+    #: number of malformed records dropped so far
+    malformed: int
+
+    def __init__(self) -> None:
+        self.malformed = 0
+        self._buf: str = ''      # not-yet-processed tail of the input
+        self._pos: int = 0       # index of the next character to examine
+        self._fields: list[str] = []   # completed fields of the current record
+        self._cur: list[str] = []      # characters of the field being built
+        self._state: int = self._START
+
+    # ------------------------------------------------------------------ API
+
+    def feed(self, chunk: str) -> list[list[str]]:
+        """Add ``chunk`` to the stream, returning records completed by CRLF."""
+        if chunk:
+            self._buf += chunk
+        out: list[list[str]] = []
+        self._scan(out)
+        # drop the consumed prefix so the buffer stays small
+        if self._pos:
+            self._buf = self._buf[self._pos:]
+            self._pos = 0
+        return out
+
+    def end_stream(self) -> list[list[str]]:
+        """Finish the stream, returning the trailing record if any remains.
+
+        A malformed trailing record is dropped (and counted).  Ending inside a
+        quoted field raises :class:`OpenQuoteError`.
+        """
+        out: list[list[str]] = []
+        self._scan(out)
+        buf, i, n = self._buf, self._pos, len(self._buf)
+        state, fields, cur = self._state, self._fields, self._cur
+
+        if state == self._QUOTED:
+            if i < n and buf[i] == '"':
+                # the quote closes the field, but nothing follows it
+                self.malformed += 1
+                self._reset()
+                return []
+            self._reset()
+            raise OpenQuoteError('stream ended inside a quoted field')
+        if state == self._AFTER:
+            # a lone '\r' follows a closing quote: not a terminator -> malformed
+            self.malformed += 1
+            self._reset()
+            return []
+        if state == self._RECOVERY:
+            self._reset()
+            return []
+        if i < n:
+            cur.append(buf[i])      # pending '\r' is an ordinary character
+        if state == self._START and not fields and not cur:
+            self._reset()
+            return []
+        fields.append(''.join(cur))
+        result = [fields]
+        self._reset()
+        return result
+
+    # ------------------------------------------------------------ internals
+
+    def _reset(self) -> None:
+        self._buf = ''
+        self._pos = 0
+        self._fields = []
+        self._cur = []
+        self._state = self._START
+
+    def _scan(self, out: list[list[str]]) -> None:
+        """Process the buffered characters, leaving at most one pending."""
+        buf = self._buf
+        n = len(buf)
+        i = self._pos
+        state = self._state
+        fields = self._fields
+        cur = self._cur
+
+        while i < n:
+            c = buf[i]
+
+            if state == self._START:
+                if c == '|':
+                    fields.append('')
+                    i += 1
+                elif c == '"':
+                    state = self._QUOTED
+                    cur = []
+                    i += 1
+                elif c == '\r':
+                    if i + 1 >= n:
+                        break                      # need the next character
+                    if buf[i + 1] == '\n':
+                        fields.append('')
+                        out.append(fields)
+                        fields, cur = [], []
+                        i += 2
+                    else:
+                        cur.append('\r')           # lone CR is ordinary
+                        state = self._UNQUOTED
+                        i += 1
+                else:
+                    cur.append(c)
+                    state = self._UNQUOTED
+                    i += 1
+
+            elif state == self._UNQUOTED:
+                if c == '|':
+                    fields.append(''.join(cur))
+                    cur = []
+                    state = self._START
+                    i += 1
+                elif c == '\r':
+                    if i + 1 >= n:
+                        break                      # need the next character
+                    if buf[i + 1] == '\n':
+                        fields.append(''.join(cur))
+                        out.append(fields)
+                        fields, cur = [], []
+                        state = self._START
+                        i += 2
+                    else:
+                        cur.append('\r')
+                        i += 1
+                else:
+                    cur.append(c)                  # quotes, LF, CR: ordinary
+                    i += 1
+
+            elif state == self._QUOTED:
+                if c == '"':
+                    if i + 1 >= n:
+                        break                      # escape pair or close?
+                    if buf[i + 1] == '"':
+                        cur.append('"')
+                        i += 2
+                    else:
+                        state = self._AFTER
+                        i += 1
+                else:
+                    cur.append(c)
+                    i += 1
+
+            elif state == self._AFTER:
+                if c == '|':
+                    fields.append(''.join(cur))
+                    cur = []
+                    state = self._START
+                    i += 1
+                elif c == '\r':
+                    if i + 1 >= n:
+                        break                      # need the next character
+                    if buf[i + 1] == '\n':
+                        fields.append(''.join(cur))
+                        out.append(fields)
+                        fields, cur = [], []
+                        state = self._START
+                        i += 2
+                    else:
+                        self.malformed += 1        # lone CR after a quote
+                        fields, cur = [], []
+                        state = self._RECOVERY
+                else:
+                    self.malformed += 1
+                    fields, cur = [], []
+                    state = self._RECOVERY
+
+            else:  # self._RECOVERY
+                if c == '\r':
+                    if i + 1 >= n:
+                        break                      # need the next character
+                    if buf[i + 1] == '\n':
+                        i += 2
+                        state = self._START
+                    else:
+                        i += 1
+                else:
+                    i += 1
+
+        self._pos = i
+        self._state = state
+        self._fields = fields
+        self._cur = cur
+```
+</content>

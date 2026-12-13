@@ -1,0 +1,1416 @@
+<reasoning_content>
+We need to write an incremental parser.
+
+Key design: maintain a buffer and state. Parse incrementally: keep a list of current fields, current field string, and state (in quoted field, or after closing quote expecting separator/terminator).
+
+Approach: process character by character but with care for CRLF splitting across chunks: if last char in buffer is '\r' and we're not at end, defer until more input arrives. Similarly, inside a quoted field, escape: a quote inside quoted field could be part of '""' escape — need to defer: when we see a quote inside a quoted field, we need to know the next char. So we can't process it until more input. Handle by: if we need lookahead, stop and wait for more input; at end_stream, treat missing lookahead char as end-of-stream.
+
+Let me write a parser that processes the buffer with an index, using a state machine that returns "need more input" when lookahead is required.
+
+States:
+- START_FIELD: beginning of a field. Check first char: if it's '"', enter QUOTED (consume quote, set field = '', state=QUOTED, escape_seen=False). Else field = char, state=UNQUOTED.
+  Actually careful: empty field at record start (like a record starting with '|'). If char is '|', field ends, push empty field, state=START_FIELD. If char is '\r' or '\n' handling CRLF... terminator. If we see '\r' at START_FIELD, we need to check next char: if '\n' terminator; else lone '\r' is ordinary char → field = '\r'. So need lookahead. Defer.
+- UNQUOTED: if char is '|': push field, field='', state=START_FIELD. If char is '\r': need lookahead → if next '\n': terminator; else field += '\r' and state stays UNQUOTED. If char is '\n': lone newline: field += '\n'. Else field += char.
+- QUOTED: if escape_seen (previous char was a quote) and char == '"': field += '"', escape_seen=False. If escape_seen and char != '"': the quote closes field, state = AFTER_QUOTE. If not escape_seen and char == '"': escape_seen=True (defer decision). Else field += char.
+  Note: terminator inside quoted field is ordinary char, so '\r' inside quoted field is part of field.
+- AFTER_QUOTE: expect '|' → push field, field='', START_FIELD; expect '\r' (with lookahead: if next is '\n' terminator; else malformed) or '\n' terminator; else malformed.
+
+Malformed handling: drop whole record, increment malformed, resume after next terminator — where the skipped text is not interpreted. So we scan forward in the buffer for the next '\r\n' and discard everything up to and including it; the record ends there (terminated by the terminator, so no partial record remains). Note: "parsing resumes after the next terminator". So we scan for '\r\n' sequence; everything up to it is discarded. Then state = START_FIELD, fields=[], field=''.
+
+Hmm, but careful: the malformed scanning must find '\r\n' in the raw buffer text. Since skipped text isn't interpreted, we just look for the first occurrence of '\r\n' from the current position. If none found before end of buffer, we need to wait for more input (need lookahead for CRLF at buffer end: if buffer ends with '\r', we can't decide; defer).
+
+Also, for malformed records, when we discard, we don't include any accumulated fields.
+
+Also `malformed` count is a public attribute.
+
+Now, what about "an empty line is the record ['']" — a terminator immediately after start gives field '' → [''].
+
+Terminator handling: complete record: fields = fields + [field]; return.
+
+Buffer management: keep `self._buf` as string, index-based processing to avoid repeated slicing. Simplest: keep a buffer string and pop from front. For efficiency with incremental parsing, we can maintain buffer and process; the "need more input" case stops. Let's implement:
+
+```python
+def feed(self, chunk):
+    self._buf += chunk
+    return self._drain(final=False)
+
+def end_stream(self):
+    out = self._drain(final=True)  # handle pending lookahead as EOF
+    # after drain with final=True, if buffer has unconsumed content -> final record
+```
+
+Hmm, but the drain function needs to distinguish. Let me design `_advance(final)` which processes the buffer, consuming as much as possible, and if it needs lookahead and not final, returns; if final, treat lookahead char as EOF (i.e., missing).
+
+Let me write a loop:
+
+```python
+def _process(self, final):
+    out = []
+    buf = self._buf
+    i = 0
+    n = len(buf)
+    while True:
+        if self._state == START:
+            if i >= n: break
+            c = buf[i]
+            if c == '"':
+                self._field = ''
+                self._state = QUOTED
+                self._esc = False
+                i += 1
+            elif c == '|':
+                self._fields.append('')
+                self._field = ''
+                i += 1
+            elif c == '\r':
+                if i+1 >= n:
+                    if final:
+                        # lone \r is ordinary char
+                        self._field += '\r'
+                        self._state = UNQUOTED
+                        i += 1
+                    else:
+                        break  # need more
+                elif buf[i+1] == '\n':
+                    out.append(self._finish())
+                    i += 2
+                else:
+                    self._field += '\r'
+                    self._state = UNQUOTED
+                    i += 1
+            elif c == '\n':
+                self._field += '\n'
+                self._state = UNQUOTED
+                i += 1
+            else:
+                self._field += c
+                self._state = UNQUOTED
+                i += 1
+        ...
+```
+
+Hmm wait, in START state a lone '\n' — field is '' and state becomes UNQUOTED with field ''? Actually '\n' is an ordinary character, so field = '\n'. Let me unify: I'll not have a separate field accumulation issue. Let's simplify: use state UNQUOTED for "accumulating an unquoted field", and START for "field not yet started". Actually the only difference is the quote-at-first-char check. Since a quote in an unquoted field is ordinary, once state is UNQUOTED quotes are ordinary. So START and UNQUOTED differ only for the first char being '"'.
+
+Let me handle START: on receiving char c:
+- if c == '"': enter QUOTED with empty field.
+- else: field += c; state = UNQUOTED.
+
+And handle '\r','\n','|' generally within this branch:
+- if c == '|': push field (''), state = START, field = ''.
+- if c == '\r': lookahead needed (handled above).
+- if c == '\n': field += '\n', state = UNQUOTED.
+
+Actually simpler: in START branch:
+```
+c = buf[i]
+if c == '"':
+    self._field=''; self._state=Q; self._esc=False; i+=1
+elif c == '|':
+    self._fields.append(''); self._field=''; i+=1
+elif c == '\r':
+    if i+1 >= n:
+        if not final: break
+        self._field=''; self._state=U; i+=1  # then loop continues in U state where '\r' appended... 
+```
+Hmm, messy. Better: handle '\r' in U state and in START state separately, both appending.
+
+Alternative cleaner approach: treat START as U with a flag `first`. Let me just write:
+
+```python
+def _process(self, final):
+    out = []
+    buf = self._buf
+    n = len(buf)
+    i = 0
+    st = self._state
+    fld = self._field
+    fields = self._fields
+    esc = self._esc
+    while True:
+        if st == START:
+            if i >= n:
+                break
+            c = buf[i]
+            if c == '"':
+                st = Q; fld = ''; esc = False; i += 1
+            elif c == '|':
+                fields.append(''); fld = ''; i += 1
+            elif c == '\r':
+                if i + 1 >= n:
+                    if not final: break
+                    fld += '\r'; st = U; i += 1
+                elif buf[i+1] == '\n':
+                    fields.append(fld); out.append(fields); fields=[]; fld=''; i += 2
+                else:
+                    fld += '\r'; st = U; i += 1
+            else:
+                fld += c; st = U; i += 1
+        elif st == U:
+            if i >= n: break
+            c = buf[i]
+            if c == '|':
+                fields.append(fld); fld=''; st=START; i+=1
+            elif c == '\r':
+                if i+1 >= n:
+                    if not final: break
+                    fld += '\r'; i += 1
+                elif buf[i+1]=='\n':
+                    fields.append(fld); out.append(fields); fields=[]; fld=''; st=START; i+=2
+                else:
+                    fld += '\r'; i += 1
+            else:
+                fld += c; i += 1
+        elif st == Q:
+            if i >= n: break
+            c = buf[i]
+            if esc:
+                esc = False
+                if c == '"':
+                    fld += '"'
+                else:
+                    st = AFTER; i += 1  # careful: reprocess c in AFTER state
+                    continue
+            else:
+                if c == '"':
+                    esc = True; i += 1
+                else:
+                    fld += c; i += 1
+        else:  # AFTER
+            if i >= n:
+                break  # need more input; at end_stream malformed
+            c = buf[i]
+            if c == '|':
+                fields.append(fld); fld=''; st=START; i+=1
+            elif c == '\r':
+                if i+1 >= n:
+                    if not final: break
+                    # malformed: lone \r after quote -> malformed
+                    ... need to skip to next terminator in remaining buffer: nothing left -> malformed record incomplete
+                elif buf[i+1]=='\n':
+                    # malformed
+                    i += 2
+                    ... discard
+                else:
+                    # malformed: \r not followed by \n
+                    ...
+            elif c == '\n':
+                # malformed, terminator
+                i += 1
+                discard
+            else:
+                # malformed, skip to next terminator
+                ...
+```
+
+Hmm, in AFTER state with final and i>=n: the record ends at EOF without terminator → malformed final record. Drop, increment malformed, out unchanged. Actually per spec: "ends the stream: it returns the final record if input remains after the last terminator (a malformed final record is dropped and counted instead)". So yes.
+
+Malformed handling: define helper that finds next '\r\n' from index i in buf; if found at j, set i = j+2, reset state/fld/fields; else set i = n and set a flag "malformed_pending" meaning we consumed all remaining and need more input (or at final, count malformed).
+
+Careful with the deferred '\r' at end during malformed skipping: e.g., malformed skip finds '\r' at n-1 but no '\n' yet → need more input. So we set i = n-1 and break? Actually we should just search for '\r\n' in buf from i; if not found and buf ends with '\r', we can't yet conclude; break out with i = n-1? Then next feed appends and we re-scan from i... but that re-scans. That's fine but need to keep state "in malformed skip". Hmm, this complicates the state machine: we'd need a SKIPPING state.
+
+Simpler approach: keep the malformed skip as a state SKIPPING where we scan char by char: in SKIPPING state, look for '\r' at position i; if found and next char is '\n' → skip both, reset to START. If found and next char not '\n' → continue skipping from i+1 (lone \r ordinary in skipped text). If '\r' at i and i+1>=n: if final → malformed counted (record dropped, EOF); else break (need more). Else i += 1.
+
+That's clean. Let's do that.
+
+Similarly, in Q state, esc deferred at buffer end: handled by break (need more). At final with i>=n in Q state → OpenQuoteError.
+
+In AFTER state at i>=n with final → malformed, count, out = [] (drop). Set state reset? After error, we raise OpenQuoteError... Actually end_stream raises OpenQuoteError if input ends inside quoted field. It raises, returns nothing. So state after doesn't matter much, but let's keep consistent.
+
+Now, buffer management: after `_process`, set self._buf = buf[i:] and self._state=st, etc. But careful: `break` exits the loop, and we save i. Also need to handle "out" accumulation.
+
+One subtlety: in `_process` with `final=True`, after the loop we may still have pending content in buffer? Let's think: with final=True, every branch that would break due to insufficient lookahead is resolved (treat missing as EOF), so the loop should consume the entire buffer... Let's check: START at i>=n → break (that's just end, fine, i==n). Q at i>=n with final → raise. AFTER at i>=n with final → malformed count, reset i=n, state=START. U with '\r' at i+1>=n → append, i+=1, then loop: i>=n → break. SKIPPING: handled. So with final=True, i ends at n except when raising. Good.
+
+Wait: in AFTER state with c == '\r' and i+1 >= n and final: malformed. We count malformed and reset. Implement: count malformed, i = n, reset state=START, fld='', fields=[]. Then break out (i>=n → START branch breaks). Good.
+
+Also, when a malformed record is dropped, does `out` get anything? No.
+
+Now the "malformed" count for a malformed final record at end_stream: increment malformed too.
+
+Now another subtlety: `_finish()` — record completed by terminator: fields list. `fields.append(fld)` then record = fields, reset.
+
+Edge: after record completed, state = START, fld = '', fields = [].
+
+Now the feed returns list of records completed by terminator. end_stream returns final record if input remains after last terminator.
+
+Important: end_stream must raise OpenQuoteError if input ends inside quoted field. Also what about the trailing '\r' at EOF in U state → ordinary char → field '\r' → final record. E.g. "a\r" → [['a\r']].
+
+What about input ending with a lone '\r' after a closing quote in AFTER state? e.g. `"a"\r` → after quote, AFTER state, '\r' at i+1>=n with final → malformed. Yes per rule "after a closing quote the next character must be the separator or the terminator". Missing (EOF) → malformed? Spec says "Any other character makes the record malformed" — EOF isn't a character, but end_stream says "a malformed final record is dropped and counted instead". I think treating EOF as malformed is right. Alternatively one might argue EOF is not "any other character" and the record... hmm. The record isn't terminated, so it can't be a valid record. I'd count it as malformed. That seems the intended reading.
+
+Hmm, but let's consider: `"a"` with no terminator at end. Is that malformed counted, or returned as record [['a']]? The spec says end_stream "returns the final record if input remains after the last terminator (a malformed final record is dropped and counted instead)". Since a record requires a terminator to be well-formed... I think malformed. The error recovery rule: after closing quote, the next char must be separator or terminator; EOF violates → malformed. I'll go with malformed.
+
+Similarly `a|` at EOF: no quote involved → valid final record ['a',''].
+
+And `a\` at EOF → ['a'].
+
+And `a` at EOF → ['a'].
+
+Now also consider `"` alone (open quote) at EOF → OpenQuoteError.
+
+Consider `""` : START: '"' → Q, esc. Then '"' with esc → fld += '"', esc=False, state Q. EOF in Q → OpenQuoteError. Correct per "ends inside a quoted field".
+
+Consider `"a"` : Q with 'a', then '"' → esc=True, i+=1, break. Then feed more: if final, break in Q with i>=n → OpenQuoteError. Correct.
+
+Consider `"a"|` : Q, 'a', '"'→esc, then '|': esc False, c != '"' → st=AFTER, i+=1, continue. AFTER: c=='|' → push 'a', fld='', START. Then record ['a'] pending at EOF. Good.
+
+Consider `"a"b`: AFTER with 'b' → malformed, skip to next '\r\n'.
+
+Now chunk splitting independence: our lookahead deferral handles '\r\n' split and '""' split. Also note: in Q state, when esc is True and buffer ends → break, wait for more input. Good. And at final with esc True and i>=n: Q state, i>=n → OpenQuoteError. Hmm: input `"a""` → after esc, EOF. The field is unterminated → OpenQuoteError. Correct.
+
+Now efficiency: string concatenation `fld += c` char by char is O(n^2) potentially. Better to accumulate using a list of pieces and join, or find runs. Let's optimize: in U state, find next special char index via a scan. Use a helper: find index of next occurrence of one of '|', '\r' starting at i. We can do: use `min` of `buf.find('|', i)` and `buf.find('\r', i)`. Since we only need those two special chars in U state, that's efficient.
+
+In Q state, special chars are '"' only (and esc logic). Find next '"' from i.
+
+Let me restructure with efficient scanning:
+
+U/START state:
+```
+j1 = buf.find('|', i)
+j2 = buf.find('\r', i)
+j = min of non-negative ones (or n if none)
+```
+Actually `find` returns -1 if not found; use `n` as "not found" sentinel: j1 = buf.find('|', i); if j1 < 0: j1 = n. Similarly for '\r'.
+
+Then if START:
+- if j is n (no special char): fld += buf[i:n] (append as a piece), i = n, break.
+- else if buf[j] == '|': fields.append(fld), fld='', i=j+1, stay START.
+- else it's '\r' at j: if j+1 >= n: if not final break; else fld += '\r' (piece), i=n, st=U. elif buf[j+1]=='\n': record complete, i=j+2. else: piece buf[i:j+1], i=j+1, st=U.
+
+For START, we could just handle the common case: since START field is empty, `fields.append('')` for '|'... Actually with fld='' in START, we can just merge START and U: the only difference is the quote check at the start of a field. Alternative: keep state START but handle: if buf[i] == '"' → quoted. Otherwise, we can process it as U with fld starting empty. Actually since a quote only matters as the first char, and in START fld is always empty, we can do: if fld == '' and st == START and buf[i] == '"'. Hmm, let's just keep two states for clarity but write code that handles START by falling into the U-like logic after checking quote.
+
+Let me write it as: states as small ints: 0=START, 1=UNQ, 2=Q, 3=AFTER, 4=SKIP.
+
+Implementation:
+
+```python
+class StreamSplitter:
+    _START, _UNQ, _Q, _AFTER, _SKIP = 0, 1, 2, 3, 4
+
+    def __init__(self):
+        self.malformed = 0
+        self._buf = ''
+        self._state = self._START
+        self._fld_parts = []   # pieces of current field
+        self._fields = []      # completed fields of current record
+        self._esc = False      # inside quoted field, saw a quote, awaiting the next char
+```
+
+Wait, `_fields` for current record: fields completed by separators. When record completes: record = self._fields + [current field].
+
+Let me define `_cur()` returning the joined current field string: `''.join(self._fld_parts)`.
+
+Now code:
+
+```python
+    def feed(self, chunk):
+        self._buf += chunk
+        return self._run(False)
+
+    def end_stream(self):
+        return self._run(True)
+```
+
+_run(final):
+
+```python
+    def _run(self, final):
+        buf = self._buf
+        n = len(buf)
+        i = 0
+        st = self._state
+        out = []
+        esc = self._esc
+        while True:
+            if st == _START:
+                if i >= n:
+                    break
+                if buf[i] == '"':
+                    st = _Q
+                    esc = False
+                    i += 1
+                    continue
+                # fall through to unquoted handling below? 
+```
+
+Hmm, I'll just structure with a helper for the unquoted run. Let me write full code:
+
+```python
+    def _run(self, final):
+        buf = self._buf
+        n = len(buf)
+        i = 0
+        st = self._state
+        esc = self._esc
+        out = []
+        while True:
+            if st == self._START:
+                if i >= n:
+                    break
+                c = buf[i]
+                if c == '"':
+                    st = self._Q
+                    esc = False
+                    i += 1
+                elif c == '|':
+                    self._fields.append('')
+                    i += 1
+                elif c == '\r':
+                    if i + 1 >= n:
+                        if not final:
+                            break
+                        self._fld_parts.append('\r')
+                        st = self._UNQ
+                        i += 1
+                    elif buf[i + 1] == '\n':
+                        self._complete(out)
+                        i += 2
+                    else:
+                        self._fld_parts.append('\r')
+                        st = self._UNQ
+                        i += 1
+                else:
+                    j = self._scan(buf, i, n)
+                    self._fld_parts.append(buf[i:j])
+                    st = self._UNQ
+                    i = j
+            elif st == self._UNQ:
+                if i >= n:
+                    break
+                c = buf[i]
+                if c == '|':
+                    self._fields.append(''.join(self._fld_parts))
+                    self._fld_parts = []
+                    st = self._START
+                    i += 1
+                elif c == '\r':
+                    if i + 1 >= n:
+                        if not final:
+                            break
+                        self._fld_parts.append('\r')
+                        i += 1
+                    elif buf[i + 1] == '\n':
+                        self._complete(out)
+                        i += 2
+                    else:
+                        self._fld_parts.append('\r')
+                        i += 1
+                else:
+                    j = self._scan(buf, i, n)
+                    self._fld_parts.append(buf[i:j])
+                    i = j
+            elif st == self._Q:
+                if i >= n:
+                    if final:
+                        raise OpenQuoteError('input ends inside a quoted field')
+                    break
+                if esc:
+                    esc = False
+                    if buf[i] == '"':
+                        self._fld_parts.append('"')
+                        i += 1
+                    else:
+                        st = self._AFTER
+                else:
+                    j = buf.find('"', i, n)
+                    if j < 0:
+                        self._fld_parts.append(buf[i:])
+                        i = n
+                        break
+                    self._fld_parts.append(buf[i:j])
+                    esc = True
+                    i = j + 1
+            elif st == self._AFTER:
+                if i >= n:
+                    if final:
+                        self.malformed += 1
+                        self._reset()
+                        i = n
+                        break
+                    break
+                c = buf[i]
+                if c == '|':
+                    self._fields.append(''.join(self._fld_parts))
+                    self._fld_parts = []
+                    st = self._START
+                    i += 1
+                elif c == '\n':
+                    self.malformed += 1
+                    self._reset()
+                    st = self._START
+                    i += 1
+                elif c == '\r':
+                    if i + 1 >= n:
+                        if not final:
+                            break
+                        self.malformed += 1
+                        self._reset()
+                        st = self._START
+                        i = n
+                        break
+                    if buf[i + 1] == '\n':
+                        self.malformed += 1
+                        self._reset()
+                        st = self._START
+                        i += 2
+                    else:
+                        st = self._SKIP
+                        i += 1
+                else:
+                    st = self._SKIP
+                    i += 1
+            else:  # SKIP
+                if i >= n:
+                    if final:
+                        self.malformed += 1
+                        self._reset()
+                        i = n
+                        break
+                    break
+                j = buf.find('\r', i, n)
+                if j < 0:
+                    i = n
+                    break
+                if j + 1 < n and buf[j + 1] == '\n':
+                    self.malformed += 1
+                    self._reset()
+                    st = self._START
+                    i = j + 2
+                elif j + 1 >= n:
+                    if not final:
+                        i = j  # wait for the next char
+                        break
+                    self.malformed += 1
+                    self._reset()
+                    st = self._START
+                    i = n
+                    break
+                else:
+                    i = j + 1
+```
+
+Hmm, careful in SKIP with `j+1 >= n` and not final: we set i = j and break. Then next feed appends and we rescan from j: find '\r' at j, check buf[j+1]. Good. But wait: we lose `i` position? No, i=j is saved. Fine.
+
+Wait, there's an issue in the `_UNQ` case with `'\r'` when `i+1 >= n` and not final: break with i unchanged; buf[i] is '\r'. Next feed appends chunk, then we re-examine buf[i] = '\r' and buf[i+1]. Good.
+
+Also in `_START` with `c == '\r'` and not final: break. Fine.
+
+One more thing: in `_UNQ`, the else branch calls `_scan` which finds next '|' or '\r'. But careful: if buf[i] is not '|' nor '\r', scan from i finds next occurrence of those. If neither found, j = n, we append buf[i:n], i = n, loop continues → i>=n → break. Good.
+
+Actually in the START else-branch we append buf[i:j] then set st=UNQ and i=j. Since j > i (buf[i] is not '|' and not '\r'), progress is made. Good.
+
+Note in the START branch's else, buf[i] is a regular char, but I used `_scan` starting at i — fine.
+
+Also `_complete(out)`:
+```python
+    def _complete(self, out):
+        self._fields.append(''.join(self._fld_parts))
+        self._fld_parts = []
+        out.append(self._fields)
+        self._fields = []
+        self._state = self._START
+```
+But I need `_complete` to also update st. Since I use a local `st` variable, let me have `_complete` set self._state and then assign st = self._state. Let me just inline or set st after calling. I'll write:
+
+```python
+    def _complete(self, out):
+        self._fields.append(''.join(self._fld_parts))
+        rec = self._fields
+        self._fields = []
+        self._fld_parts = []
+        out.append(rec)
+```
+and then in the caller: `st = self._START`.
+
+Also `_reset()`: `self._fields = []; self._fld_parts = [];` state set by caller.
+
+At the end of `_run`: save state:
+```python
+        self._state = st
+        self._esc = esc
+        self._buf = buf[i:] if i else ''
+        return out
+```
+Careful: buf[i:] when i>0. Actually buf[i:] handles i=0 fine too. But slicing the buffer copies — fine.
+
+Hmm, one issue: if `i` is 0 and the state is unchanged, we still slice. Fine.
+
+Also, note when `final=True` and no exception raised, buffer should be empty. But in some final paths, e.g., START with i>=n → break, i==n → buf = ''. Good. In Q with i>=n → raise. Good.
+
+Now, one concern: after `end_stream` raises OpenQuoteError, the state is not saved (esc/state remain as before). Spec says raises and returns nothing. Fine.
+
+Another concern: what if `feed` is called after `end_stream`? Undefined; not needed.
+
+Let's double check the escape logic in Q: `esc` means "previous char was a quote, awaiting the next". When esc is True and buf[i] == '"': append '"', i+=1, stay Q. When esc True and buf[i] != '"': the quote closed the field → AFTER, i unchanged (reprocess buf[i]). Correct.
+
+But careful: after `esc=True` we set i = j+1 where buf[j] == '"'. Then loop: esc True, buf[i] check. Good.
+
+Now what about the case `"a""b"`: Q: find '"' at index 1 → parts ['a'], i=2, esc=True. Then buf[2]=='"' → parts ['a"'], i=3, esc=False. Then find '"' at 4 → parts ['a"b'], i=5, esc=True. Then i>=n: break (need more). If final → raise. Correct since field unterminated.
+
+Hmm wait: `"a""b"` – actually the field should be `a"b` and then closing quote. Input `"a""b"`: chars: `"`, a, `"`, `"`, b, `"`. So field = a"b then closing quote → then AFTER, need terminator. Right.
+
+Now about the escape splitting across chunks: `"a""` fed as `"a` then `"`. First feed: Q state, find '"' not found → parts ['a'], i=n=2, break. state Q, esc False. Second feed: buf = `"a"`, i=0: Q, not esc, find '"' at 1 → parts ['a',''], i=2, esc=True. break. Then end_stream: Q with i>=n and final → raise OpenQuoteError. Correct: `"a""` is an unterminated quoted field. Good.
+
+Now verify the example: `feed('a|"b|c"\r\nd')`:
+- START i=0: c='a' → else: scan finds '|' at 1 → parts ['a'], st=UNQ, i=1.
+- UNQ i=1: c='|' → fields ['a'], parts=[], START, i=2.
+- START i=2: c='"' → Q, i=3.
+- Q i=3: not esc; find '"' from 3 → index 6 ('a|"b|c"') → indices: 0:a,1:|,2:",3:b,4:|,5:c,6:". So j=6 → parts ['b|c'], esc=True, i=7.
+- Q i=7: esc True, buf[7]='\r' != '"' → st=AFTER, i stays 7.
+- AFTER i=7: c='\r', buf[8]='\n' → malformed? No! Wait, buf[8]=='\n' → this is terminator but we're in AFTER state → malformed! 
+
+Hmm, that's wrong. Wait: in AFTER state, the terminator ends the record and it's valid. Let me re-read: "after a closing quote the next character must be the separator or the terminator. Any other character makes the record malformed". So terminator is valid. I mistakenly wrote AFTER's '\n' branch as malformed. Let me re-check my code above: in AFTER:
+
+```
+elif c == '\n':
+    self.malformed += 1
+```
+That's wrong — it should complete the record. Let me fix: AFTER with '\n' → complete record. AFTER with '\r' followed by '\n' → complete record. AFTER with '\r' not followed by '\n' → malformed (since '\r' isn't a valid char after quote... well, the '\r' is "any other character" → malformed, then skip to next terminator). AFTER with '\r' at EOF + final → malformed. AFTER with EOF + not final → break (wait).
+
+Let me redo AFTER:
+- c == '|': push field, START.
+- c == '\n': complete record, i+=1.
+- c == '\r': if i+1>=n: (not final → break; final → malformed). elif buf[i+1]=='\n': complete record, i+=2. else: malformed, SKIP, i+=1.
+- else: malformed, SKIP, i+=1.
+
+Good. And also START with '\r' at EOF and final: lone '\r' → ordinary char → field '\r'. Good.
+
+Let me now double-check a subtle point about malformed and the skip: after malformed, "parsing resumes after the next terminator (the skipped text is not interpreted, quotes in it have no meaning)". So skip to after '\r\n'. In SKIP state, we find '\r'; if next is '\n' → skip both and resume at START. If next is something else, the '\r' is ordinary skipped text, continue scanning from j+1. Correct.
+
+Edge: malformed triggered by e.g. `"a"x\r\n` — the malformed record ends at the '\r\n'. SKIP: from i (position of 'x'), find '\r' at index 3, buf[4]=='\n' → malformed++, i=5, resume START. Good.
+
+Another edge: what if the malformed skip encounters a '\r\n' inside... no interpretation, fine.
+
+Now, what about the interaction between malformed detection and the "quote in skipped text has no meaning" — yes, we don't interpret.
+
+Now, one more consideration: the malformed detection when the closing quote is the last char before EOF and state is AFTER at final → count malformed. Also, what about `"a"` followed by nothing — yes malformed += 1.
+
+Hmm, but consider `a|"b"x` — malformed final record at end_stream → malformed=1, out=[]. Right.
+
+Now let's double check `_complete` when the record consists only of fields... e.g., `\r\n` alone → START, c='\r', buf[1]=='\n' → complete: fields=[], parts=[] → record ['']. Correct: empty line is [''].
+
+`a|\r\n` → fields ['a'], then '|' pushes 'a', START, then '\r\n' → complete: fields=['a'] + parts [''] → ['a','']. Correct.
+
+Now `feed` returning records: "returns every record completed by a terminator, in order". Yes.
+
+Now let me think about `_scan`:
+```python
+    @staticmethod
+    def _scan(buf, i, n):
+        j = buf.find('|', i, n)
+        k = buf.find('\r', i, n)
+        if j < 0: j = n
+        if k < 0: k = n
+        return j if j < k else k
+```
+Since buf[i] is not '|' and not '\r' when called (in UNQ else branch, c is not '|' and not '\r'), j>i and k>i. Good.
+
+In START else branch: buf[i] is not '"', not '|', not '\r'. Good.
+
+Now think about performance: repeated `self._buf += chunk` and `buf[i:]` — O(total) amortized-ish. Fine.
+
+One more consideration: should `feed` handle non-str? No.
+
+Now, another subtlety: what does `end_stream` do if called after records already returned by feed and buffer empty? Returns []. Good.
+
+What about end_stream when state is UNQ and buffer has content? e.g. 'd' fed then end_stream: buf='d', state UNQ... wait: feed('a|"b|c"\r\nd') → buf becomes '\nd'? Let's trace: after the '\r\n' complete, i=9, buf = 'd' remaining... Actually buf[i:] where i=9: buf was 'a|"b|c"\r\nd', len 10, i=9 → buf='d'. State START. Then end_stream: START i=0: c='d', not special → scan: no '|' or '\r' → j=n=1 → parts ['d'], st=UNQ, i=1 → loop: i>=n → break. out=[] → end_stream returns... uh oh! We need to return the final record!
+
+Right — end_stream must return the final record if input remains. After `_run(True)`, if state is not START or there are pending parts/fields, we need to complete a final record. Let me handle: in `_run` with final=True, after the loop, if there's pending content (fld_parts non-empty or fields non-empty), complete the record and append to out. But careful about state START with empty parts: e.g., input 'a|' at end: START, c='a'... trace 'a|': START: 'a' → parts ['a'], UNQ. UNQ: '|' → fields ['a'], START, parts []. EOF: START i>=n break. Pending: fields=['a'], parts=[] → record ['a','']. Good, non-empty fields.
+
+But what about input '|' alone: START: c='|' → fields [''] , START. EOF: break. fields=[''] → record [''] — correct? Input '|' → a record with two empty fields ['','']. Yes.
+
+What about input '' (empty stream, nothing fed)? fields empty, parts empty, state START → return []. Good.
+
+But what about state START with everything empty and no input consumed — e.g., after feeding 'a|"b|c"\r\n' then end_stream with empty buffer: fields=[], parts=[] → return []. Good.
+
+Tricky case: state START with fields=[] and parts=[] but the buffer... can't happen with pending content since START with empty parts means nothing consumed. Actually could fields be non-empty with state START? Yes ('a|'). Then record = ['a','']. Correct.
+
+So the rule: at final, if `self._fields or self._fld_parts` → complete record. Also what if state is Q at final? That raises. What about state AFTER at final? Malformed counted and reset (handled in loop). SKIP at final? counted. So after the loop in final mode, the only pending state is START or UNQ (or Q which raises).
+
+Hmm, but careful: in final mode, if the loop breaks with i>=n and state UNQ with parts → complete record. Good.
+
+Wait, another subtle case: state START, fields non-empty, parts empty → record fields + [''] . E.g. 'a|' → ['a','']. Yes matches "trailing separator adds a final empty field".
+
+Let's implement: 
+
+```python
+    def end_stream(self):
+        out = self._run(True)
+        if self._fields or self._fld_parts:
+            self._complete(out)
+        self._state = self._START
+        self._fld_parts = []
+        self._fields = []
+        self._buf = ''
+        return out
+```
+
+Hmm, but `_complete` appends to out. And after end_stream, reset state so that... it's fine. Actually maybe keep it simple: don't reset; but resetting is harmless and makes repeated end_stream calls idempotent-ish. But careful: resetting after end_stream if an OpenQuoteError was raised — we won't reach the reset code since the exception propagates. Fine.
+
+Actually, hold on: should end_stream reset? If someone calls end_stream twice, second returns []. Reasonable. I'll reset.
+
+Hmm, but what about the buffer being left? In final mode buffer should be empty anyway.
+
+Now the `_run(True)` sets self._buf = buf[i:] which should be '' at final. Let's double check the SKIP-final path: i = n, break → buf[n:] = ''. Good. The AFTER-final path: i = n. Good. UNQ-final '\r' path: i = n. Good.
+
+Now, one more question about `malformed` for end_stream with a final record that is malformed in a different sense — no other sense.
+
+Now consider: `"a"x` fed, then end_stream: feed('a|"b"x')? Let's just trust.
+
+Another important consideration: after malformed in feed, we set state START, and we've consumed up to and including the terminator. The record is dropped. Good.
+
+Let me now also double check: "A lone '\r' or a lone '\n' (not part of '\r\n') is an ordinary character." Handled.
+
+Now, tricky: inside a quoted field, is '\r\n' ordinary? Yes, "inside a quoted field the separator and the terminator are ordinary characters". Our Q state treats everything except '"' as ordinary. Good.
+
+Another tricky point: what if the input inside quoted field has a '\r' at the end of a chunk? Q state: we find '"' — if not found, append rest and break. So no problem with '\r' lookahead inside Q. Good.
+
+Now let me also think about a potential subtlety: in the Q state we append buf[i:j] where j is the next quote. That's fine.
+
+Let me write the final code.
+
+```python
+"""Incremental (streaming) parser for a small pipe/CRLF record grammar."""
+
+__all__ = ['OpenQuoteError', 'StreamSplitter']
+
+
+class OpenQuoteError(ValueError):
+    """Raised when the stream ends inside a quoted field."""
+
+
+class StreamSplitter:
+    _START = 0
+    _UNQ = 1
+    _Q = 2
+    _AFTER = 3
+    _SKIP = 4
+
+    def __init__(self) -> None:
+        self.malformed = 0
+        self._buf = ''
+        self._state = self._START
+        self._fields = []
+        self._parts = []
+        self._esc = False
+
+    # -- public API -------------------------------------------------
+    def feed(self, chunk: str) -> list:
+        if chunk:
+            self._buf += chunk
+        return self._run(False)
+
+    def end_stream(self) -> list:
+        out = self._run(True)
+        if self._fields or self._parts:
+            self._complete(out)
+        self._fields = []
+        self._parts = []
+        self._esc = False
+        self._state = self._START
+        self._buf = ''
+        return out
+```
+
+Careful: `feed` with empty chunk: `self._buf += chunk` with empty is fine; just always append. But if chunk is '' and buffer empty, `_run(False)` returns []. Fine.
+
+Now write `_run` carefully.
+
+One more consideration about type hints: `list[list[str]]` requires Python 3.9+. It's fine to use those annotations. I'll use them.
+
+Let me write it out fully:
+
+```python
+    def _run(self, final: bool) -> list:
+        buf = self._buf
+        n = len(buf)
+        i = 0
+        st = self._state
+        esc = self._esc
+        out = []
+        START = self._START
+        UNQ = self._UNQ
+        Q = self._Q
+        AFTER = self._AFTER
+        SKIP = self._SKIP
+
+        while True:
+            if st == START:
+                if i >= n:
+                    break
+                c = buf[i]
+                if c == '"':
+                    st = Q
+                    esc = False
+                    i += 1
+                elif c == '|':
+                    self._fields.append('')
+                    i += 1
+                elif c == '\r':
+                    if i + 1 >= n:
+                        if not final:
+                            break
+                        self._parts.append('\r')
+                        st = UNQ
+                        i += 1
+                    elif buf[i + 1] == '\n':
+                        self._complete(out)
+                        st = START
+                        i += 2
+                    else:
+                        self._parts.append('\r')
+                        st = UNQ
+                        i += 1
+                else:
+                    j = self._next_sep(buf, i, n)
+                    self._parts.append(buf[i:j])
+                    st = UNQ
+                    i = j
+            elif st == UNQ:
+                if i >= n:
+                    break
+                c = buf[i]
+                if c == '|':
+                    self._fields.append(''.join(self._parts))
+                    self._parts = []
+                    st = START
+                    i += 1
+                elif c == '\r':
+                    if i + 1 >= n:
+                        if not final:
+                            break
+                        self._parts.append('\r')
+                        i += 1
+                    elif buf[i + 1] == '\n':
+                        self._complete(out)
+                        i += 2
+                    else:
+                        self._parts.append('\r')
+                        i += 1
+                else:
+                    j = self._next_sep(buf, i, n)
+                    self._parts.append(buf[i:j])
+                    i = j
+            elif st == Q:
+                if i >= n:
+                    if final:
+                        raise OpenQuoteError('stream ended inside a quoted field')
+                    break
+                if esc:
+                    esc = False
+                    if buf[i] == '"':
+                        self._parts.append('"')
+                        i += 1
+                    else:
+                        st = AFTER
+                else:
+                    j = buf.find('"', i, n)
+                    if j < 0:
+                        self._parts.append(buf[i:])
+                        i = n
+                        break
+                    self._parts.append(buf[i:j])
+                    esc = True
+                    i = j + 1
+            elif st == AFTER:
+                if i >= n:
+                    if final:
+                        self.malformed += 1
+                        self._reset()
+                        i = n
+                        break
+                    break
+                c = buf[i]
+                if c == '|':
+                    self._fields.append(''.join(self._parts))
+                    self._parts = []
+                    st = START
+                    i += 1
+                elif c == '\n':
+                    self._complete(out)
+                    i += 1
+                elif c == '\r':
+                    if i + 1 >= n:
+                        if not final:
+                            break
+                        self.malformed += 1
+                        self._reset()
+                        st = START
+                        i = n
+                        break
+                    if buf[i + 1] == '\n':
+                        self._complete(out)
+                        i += 2
+                    else:
+                        self.malformed += 1
+                        self._reset()
+                        st = SKIP
+                        i += 1
+                else:
+                    self.malformed += 1
+                    self._reset()
+                    st = SKIP
+                    i += 1
+            else:  # SKIP
+                if i >= n:
+                    if final:
+                        self.malformed += 1
+                        self._reset()
+                        i = n
+                        break
+                    break
+                j = buf.find('\r', i, n)
+                if j < 0:
+                    i = n
+                    break
+                if j + 1 >= n:
+                    if not final:
+                        i = j
+                        break
+                    self.malformed += 1
+                    self._reset()
+                    i = n
+                    break
+                if buf[j + 1] == '\n':
+                    self.malformed += 1
+                    self._reset()
+                    st = START
+                    i = j + 2
+                else:
+                    i = j + 1
+
+        self._state = st
+        self._esc = esc
+        self._buf = buf[i:] if i else ''
+        return out
+```
+
+Wait, in the AFTER state, `_reset()` sets `self._fields = []` and `self._parts = []`. Let me define `_reset`:
+```python
+    def _reset(self):
+        self._fields = []
+        self._parts = []
+```
+
+In UNQ with '\n' char: falls to else branch → scan for next sep → includes '\n' in the text. Correct ('\n' ordinary).
+
+Hmm, but careful in the UNQ else branch: `_next_sep` finds '|' or '\r' — if '\n' is at position i, j > i, so parts includes '\n'. Good.
+
+In the START else branch, c could be '\n' → parts gets '\n'. Good.
+
+Now the `_complete` method:
+```python
+    def _complete(self, out):
+        self._fields.append(''.join(self._parts))
+        out.append(self._fields)
+        self._fields = []
+        self._parts = []
+```
+Note: `out.append(self._fields)` then reassign self._fields to a new list — the appended list object is safe.
+
+One issue: in the START state's '\r' + '\n' branch, I set `st = START` — it's already START, fine.
+
+Now, potential bug: in `_run`, in the Q state with `esc` True and buf[i] != '"', I set st = AFTER without advancing i. Then the loop re-processes buf[i] in AFTER. Correct.
+
+Now double-check `_next_sep`:
+```python
+    @staticmethod
+    def _next_sep(buf, i, n):
+        j = buf.find('|', i, n)
+        k = buf.find('\r', i, n)
+        if j < 0:
+            j = n
+        if k < 0:
+            k = n
+        return j if j < k else k
+```
+
+Good.
+
+Now let's test mentally the usage example:
+p.feed('a|"b|c"\r\nd') → ['a|"b|c"' is a record; then 'd' pending]. As traced: after complete at i=9, state START, then 'd' → parts ['d'], UNQ, i=1=n → break. out = [['a','b|c']]. Good. Then end_stream: _run(True): state UNQ, i=0: c='d', not special → scan: no '|' or '\r' → j=n=1 → parts ['d'], i=1 → loop: i>=n break. out=[]; then fields(['']) or parts(['d']) → complete → out=[['d']]. Good.
+
+Now check chunk splitting: feed('a|"') then feed('b|c"\r\nd'). First: START 'a' → UNQ; '|' → fields ['a'], START; '"' → Q, i=3=n, break. Return []. Second: buf = 'b|c"\r\nd', i=0, state Q, esc False: find '"' at 3 → parts ['b|c'], esc=True, i=4. buf[4]='\r' != '"' → AFTER, i=4. AFTER: c='\r', buf[5]='\n' → complete: fields ['a','b|c'] → out. i=6, state START. Then 'd' → UNQ. Result [['a','b|c']]. 
+
+Split inside escape: feed('"a"') → Q: find '"' at 1 → parts ['a'], esc True, i=2. buf[2]='"' with esc → parts ['a"'], i=3, esc=False. i>=n? n=3 → break. State Q. Then feed('"') → buf='"', state Q, esc False → find '"' at 0 → parts ['a"', ''], esc=True, i=1=n → break. Then feed('\r\n') → Q with esc True, buf[0]='\r' → AFTER, i=0. AFTER: c='\r', buf[1]='\n' → complete → record ['a"'] . Good: `"a""\r\n` → field = a" then closing quote → ['a"']. Correct.
+
+Split between '\r' and '\n': feed('a\r') → START: c='a' → parts ['a'], UNQ, i=1. UNQ: c='\r', i+1>=n (n=2, i=1 → 2>=2) → not final → break. Return []. feed('\n'): buf='a\r\n', i=0: START 'a' → parts, UNQ i=1; UNQ: '\r' with buf[2]='\n' → complete → ['a']. Good.
+
+OpenQuoteError: feed('"abc') then end_stream → raises. Good.
+
+Malformed: feed('"a"b\r\n') → START: '"'→Q; Q: find '"' at 1 → parts ['a'], esc, i=2; buf[2]='b' → AFTER; AFTER: c='b' → malformed=1, reset, SKIP, i=3. SKIP: find '\r' at 4; buf[5]='\n' → malformed=2?? No wait — that would increment again. Let me re-read my SKIP code: when found '\r\n', `self.malformed += 1` — that's a bug! In SKIP, finding the terminator just ends the malformed record; the malformed counter should already have been incremented at the point of detection.
+
+Hmm. I need to be careful. Let's restructure: increment malformed once, at detection. In SKIP state, we're skipping the remainder of a malformed record; upon finding '\r\n', we should just resume (state START) WITHOUT incrementing. And if the stream ends while in SKIP (EOF), the record is also malformed but already counted → don't increment again.
+
+So SKIP: on finding '\r\n' → reset, st = START, i = j+2, no increment. On EOF (i>=n, not final) → break, no increment. On EOF final → reset, st=START, i=n, no increment. And lone '\r' at j+1>=n and not final → i=j, break, no increment.
+
+Let me redo:
+
+```python
+            else:  # SKIP
+                if i >= n:
+                    break
+                j = buf.find('\r', i, n)
+                if j < 0:
+                    i = n
+                    break
+                if j + 1 >= n:
+                    if not final:
+                        i = j
+                        break
+                    break  # EOF: malformed already counted
+                if buf[j + 1] == '\n':
+                    self._reset()
+                    st = START
+                    i = j + 2
+                else:
+                    i = j + 1
+```
+
+Wait, but if final and j+1>=n: we break with i=j... then buf[i:] = '\r' remains and out doesn't include the record (correct, it's dropped). And state remains SKIP. That's fine since end_stream is done. But then in end_stream I reset everything after. Let's just handle: if final → i = n, break. Either way fine. I'll set i=n.
+
+Hmm, but careful: at final with SKIP and a pending '\r' — record already counted as malformed, buffer discarded. Fine.
+
+Now, also the `_run` in final mode: after the loop, check `self._fields or self._parts` — in SKIP-final case, `_reset` was called by whoever detected the malformed... Actually no: detection happened in AFTER, so reset was done there, and SKIP just discards. In the SKIP-final case, fields and parts are empty → no final record. Good.
+
+Let me re-trace `"a"b\r\n`: AFTER detects 'b' → malformed=1, reset, SKIP, i=3. SKIP: find '\r' at 4, buf[5]='\n' → reset, st=START, i=6=n → loop: START i>=n break. out=[]. feed returns []. malformed=1. Good.
+
+Now `"a"x` at end_stream: feed('"a"x'): ... AFTER at i=3: c='x' → malformed=1, reset, SKIP, i=4. SKIP: find '\r' → -1 → i=n=4, break. out=[]. end_stream: fields empty, parts empty → return []. malformed=1. Good.
+
+`"a"` at end_stream: feed('"a"'): Q parts ['a'], esc True, i=3=n break. end_stream: _run(True): state Q, i=0>=n=3? No: buf='"a"', i=0, state Q, not esc... wait: state Q and esc is True (saved). i=0 < n=3. esc True → buf[0]='"' → parts ['a'], i=1, esc=False. Loop: Q, i=1, not esc → find '"' at 2 → parts ['a',''], esc=True, i=3 → loop: i>=n, final → raise OpenQuoteError. Correct! `"a"` is unterminated (the quote closes the field? No—). Hmm wait. `"a"`: chars `"`, `a`, `"`. The first `"` opens, `a` is content, then `"` — is it an escape pair start or a closing quote? It closes the field (since it's a single quote). Then the field is closed and we need a separator or terminator. There's EOF → malformed. Hmm, so `"a"` should be malformed (not OpenQuoteError).
+
+Let me re-trace my machine: START: buf[0]='"' → st=Q, esc=False, i=1. Q: i=1, not esc, find '"' from 1 → j=2 → parts ['a'], esc=True, i=3. Q: i=3>=n=3 → break (not final). Then end_stream with final: Q, i=0? No — wait, `_run` is called again on the appended buffer... In end_stream, `self._buf` = '"a"' (unchanged, since i was 0 and buf[0:] = whole thing). Hmm, in feed, after processing, i=3 → self._buf = buf[3:] = ''. So the buffer is empty and state Q with esc=True.
+
+Then end_stream → _run(True): buf='', n=0, i=0, st=Q, esc=True. Loop: st==Q: i>=n (0>=0) → final → raise OpenQuoteError.
+
+That's wrong! `"a"` should be a closed quoted field followed by EOF → malformed. The issue: at EOF with esc=True (we saw a quote, awaiting the next char), the quote closes the field and then EOF means malformed (not open quote).
+
+So in Q with i>=n and final: if esc → the quote closed the field, then EOF → malformed. Else → OpenQuoteError.
+
+Let's handle: 
+```python
+            elif st == Q:
+                if i >= n:
+                    if final:
+                        if esc:
+                            self.malformed += 1
+                            self._reset()
+                            st = START
+                        else:
+                            raise OpenQuoteError(...)
+                    break
+```
+After malformed at EOF in Q-final, we break with i=n. Good.
+
+Hmm, but careful: `esc` local variable. In the raise case we don't care.
+
+So `"a"` → malformed=1. And `"a` → OpenQuoteError. And `"a""` → esc=False at EOF → OpenQuoteError. Good.
+
+Now let's double check `"a"x\r\n` vs. `"a"b` etc. Fine.
+
+Another case: `a"b` — quote in unquoted field is ordinary → record ['a"b'] at EOF. Trace: START 'a' → parts, UNQ; then '"' is not '|' or '\r' → scan finds none → parts ['a"b'], i=n. end_stream → ['a"b']. Good.
+
+Now, one more: what about `\r` inside a quoted field, at end of chunk? Q state handles all chars as ordinary except quote handling, so fine.
+
+Another: `a|"b|c"\r\nd` split as `a|`, `"b|`, `c"\r`, `\nd`:
+- feed('a|'): fields ['a'], START.
+- feed('"b|'): Q: find '"' → none → parts ['b|'], i=n, break. state Q, esc False.
+- feed('c"\r'): buf='c"\r'. Q: i=0 not esc, find '"' at 1 → parts ['b|c'], esc=True, i=2. buf[2]='\r' != '"' → AFTER, i=2. AFTER: c='\r', i+1=3>=n=3 → not final → break. state AFTER.
+- feed('\n'): buf='\n', state AFTER, i=0: c='\n' → complete → fields ['a'] + parts ['b|c'] → record. Good.
+
+Now consider a nasty one: `feed('"')` then `end_stream` → OpenQuoteError. Good.
+
+Consider `feed('\r')` then `end_stream`: START: c='\r', i+1>=n, not final → break. end_stream: _run(True): START, i=0, c='\r', i+1>=n, final → parts ['\r'], st=UNQ, i=1 → loop: i>=n break. Then complete: fields [] + ['\r'] → ['\r']. Correct (lone \r is ordinary char).
+
+Consider `feed('a\r\nb\r')` + end_stream → ['a'], then ['b\r']. Trace: fine.
+
+Now think about whether `malformed` should be incremented for a record dropped due to error recovery even if the record had content... yes, 1 per malformed record.
+
+Another consideration: after error recovery skips to after next terminator, do we count only 1 malformed? Yes.
+
+Let me also consider: does the error recovery skip include the case where the malformed character is the '\r' of a '\r\n'? E.g., `"a"\r` where '\r' isn't followed by '\n' but by 'b': `"a"\rb` → malformed, then skip to next '\r\n'. Yes, per rule "after a closing quote the next character must be the separator or the terminator; any other character makes the record malformed". So '\r' followed by 'b' is "any other character"? Well, '\r' is a lone '\r' which is an ordinary character, not a terminator, so it's "any other character" → malformed. Yes.
+
+Now what about `"a"\n` → terminator → valid record ['a']. Good.
+
+What about `"a"|` + EOF → record ['a','']. Good.
+
+Now, let me reconsider the `_run` in final mode: after the loop breaks due to START i>=n, we complete the pending record if any. But careful: could state be Q at that point with final and no raise? Only if esc handling raised or counted malformed → st set to START. Fine.
+
+Also: in final mode, state could be AFTER with i>=n → counted malformed, reset, st=START, i=n, break. Then fields/parts empty → no record. Good.
+
+Let me also double check `feed` returning records in order and `malformed` counting for malformed records that were dropped mid-stream: e.g. feed('"a"b\r\nc\r\n') → out = [['c']], malformed=1. Good.
+
+One more: what if a malformed record's skipped text contains a quote and then terminator: `"a"b"cd\r\n` → SKIP from i=3 ('b'), find '\r' at ... the string: `"a"b"cd\r\n` indices: 0:",1:a,2:",3:b,4:",5:c,6:d,7:\r,8:\n. find '\r' at 7, buf[8]='\n' → resume at 9. malformed=1. Good.
+
+Now, what about a lone '\r' inside skipped text: `"a"b\rcd\r\n`: find '\r' at 3, buf[4]='c' != '\n' → i=4; find '\r' at 7, next '\n' → resume. malformed=1. Good.
+
+Now, the `malformed` attribute is public and starts at 0. Good.
+
+One thing: `feed` should probably validate chunk is str. Skip.
+
+Let me also think about whether `feed` with a chunk that's the empty string should return []. Yes.
+
+Potential issue: performance of `self._buf += chunk` — Python optimizes in-place for refcount-1 strings, fine.
+
+Let me finalize the code with docstrings and type annotations.
+
+Also, I should double check one more edge case: the START state's `'|'` branch appends '' to fields. And `_complete` appends the joined parts. So `'a||b'` → fields: START 'a' → UNQ; '|' → fields ['a'], START; '|' → fields ['a',''], START; 'b' → parts ['b'], UNQ. EOF → record ['a','','b']. Correct.
+
+Another edge: `'""'` (two quotes, no terminator) at EOF → parts: START '"'→Q; Q: find '"' at 1 → parts [''], esc, i=2 → i>=n, final, esc → malformed=1. So `""` alone at EOF is malformed. Per grammar: field is quoted, then EOF after closing quote → malformed. Consistent with `"a"` being malformed. Good.
+
+Now let me write the final module.
+
+Also I want to double-check the interaction: `st == AFTER` and `c == '\r'` and `i+1 < n` and `buf[i+1] == '\n'` → complete record. Yes.
+
+One more: In AFTER state, what if the terminator '\r\n' — the record ends there and is valid. Yes.
+
+Final code below. Let me also add a `__all__`.
+
+Let me write clean code with a helper `_push_field` maybe. I'll keep it explicit for clarity.
+
+Also consider making `feed` accept any str-like; fine.
+
+I'll write the final answer.
+
+def _run returns out list.
+
+Let me write:
+
+```python
+class StreamSplitter:
+    """Incremental parser ..."""
+
+    __slots__ = ('malformed', '_buf', '_state', '_fields', '_parts', '_esc')
+```
+Maybe skip __slots__ to keep it flexible. Eh, it's fine to include; but attribute `malformed` needs to be settable — yes it's in slots. I'll skip __slots__ for simplicity.
+
+Final code:
+
+```python
+"""A streaming (incremental) parser for the record grammar used by the task.
+
+Grammar summary
+---------------
+* fields are separated by ``|`` and records are terminated by ``\\r\\n``
+* a field is quoted when it starts with ``"``; inside such a field the
+  separator and the terminator are ordinary characters
+* inside a quoted field ``""`` stands for one ``"`` and a single ``"``
+  closes the field; backslash has no special meaning
+* after the closing quote only ``|`` or the terminator may follow, anything
+  else makes the record malformed (it is dropped and parsing resumes after
+  the next terminator)
+* a lone ``\\r`` or ``\\n`` is an ordinary character
+"""
+```
+
+Then code. Let me write it out completely now, carefully.
+
+I'll finalize.
+
+Also add type annotation for feed: `def feed(self, chunk: str) -> list[list[str]]`.
+
+Let me write out the full module text.
+
+```python
+class OpenQuoteError(ValueError):
+    """Raised by :meth:`StreamSplitter.end_stream` on an unterminated quote."""
+
+
+class StreamSplitter:
+    _START = 0
+    _PLAIN = 1
+    _QUOTED = 2
+    _AFTER_QUOTE = 3
+    _SKIP = 4
+
+    def __init__(self) -> None:
+        self.malformed = 0
+        self._buf = ""
+        self._state = self._START
+        self._fields: list[list[str]] = []
+        self._parts: list[str] = []
+        self._pending_quote = False
+
+    # ------------------------------------------------------------------ API
+
+    def feed(self, chunk: str) -> list[list[str]]:
+        self._buf += chunk
+        return self._process(False)
+
+    def end_stream(self) -> list[list[str]]:
+        out = self._process(True)
+        if self._fields or self._parts:
+            self._emit(out)
+        self._fields = []
+        self._parts = []
+        self._pending_quote = False
+        self._state = self._START
+        self._buf = ""
+        return out
+```
+
+Good. Now `_process`.
+
+I'm fairly confident. Write final.
+</reasoning_content>
+
+<content>
+```python
+"""A streaming (incremental) parser for the record grammar used by the task.
+
+Grammar summary
+---------------
+* fields are separated by ``|`` and records are terminated by ``\\r\\n``;
+* a field is quoted when its FIRST character is ``"``; inside a quoted field
+  the separator and the terminator are ordinary characters;
+* inside a quoted field ``""`` stands for one ``"`` and a single ``"`` closes
+  the field; a backslash is ordinary; a quote outside a quoted field is
+  ordinary as well;
+* after the closing quote only the separator or the terminator may follow --
+  anything else makes the whole record malformed (it is dropped and parsing
+  resumes after the next terminator, quotes in the skipped text being inert);
+* a lone ``\\r`` or a lone ``\\n`` is an ordinary character.
+"""
+
+__all__ = ["OpenQuoteError", "StreamSplitter"]
+
+
+class OpenQuoteError(ValueError):
+    """Raised by :meth:`StreamSplitter.end_stream` for an unterminated quote."""
+
+
+class StreamSplitter:
+    """Feed chunks of text; get back complete records as they are terminated."""
+
+    # states of the scanner
+    _START = 0          # beginning of a (possibly empty, unquoted) field
+    _PLAIN = 1          # accumulating an unquoted field
+    _QUOTED = 2         # inside a quoted field
+    _AFTER_QUOTE = 3    # closing quote seen, expecting '|' or the terminator
+    _SKIP = 4           # inside a malformed record: skipping to next terminator
+
+    def __init__(self) -> None:
+        self.malformed = 0
+        self._buf = ""
+        self._state = self._START
+        self._fields: list[list[str]] = []
+        self._parts: list[str] = []
+        self._pending_quote = False   # inside a quoted field: quote seen, need one more char
+
+    # ------------------------------------------------------------------ API
+
+    def feed(self, chunk: str) -> list[list[str]]:
+        """Append `chunk` and return every record completed by a terminator."""
+        self._buf += chunk
+        return self._process(False)
+
+    def end_stream(self) -> list[list[str]]:
+        """Finish the stream: return the trailing record (or nothing).
+
+        Raises OpenQuoteError if the input ends inside a quoted field.
+        """
+        out = self._process(True)
+        if self._fields or self._parts:
+            self._emit(out)
+        self._fields = []
+        self._parts = []
+        self._pending_quote = False
+        self._state = self._START
+        self._buf = ""
+        return out
+
+    # ------------------------------------------------------------- internals
+
+    def _emit(self, out: list) -> None:
+        """Close the current record, append it to `out`, reset the record."""
+        self._fields.append("".join(self._parts))
+        out.append(self._fields)
+        self._fields = []
+        self._parts = []
+
+    @staticmethod
+    def _next_special(buf: str, i: int, n: int) -> int:
+        """Index of the next '|' or '\\r' at/after i (n when there is none)."""
+        j = buf.find("|", i, n)
+        k = buf.find("\r", i, n)
+        if j < 0:
+            j = n
+        if k < 0:
+            k = n
+        return j if j < k else k
+
+    def _process(self, final: bool) -> list:
+        """Consume as much of the buffer as possible.
+
+        Lookahead (a second '\\r'/'\\n' char, the second half of an escape) is
+        only resolved when more input arrives, or -- for `final` -- at EOF.
+        """
+        buf = self._buf
+        n = len(buf)
+        i = 0
+        st = self._state
+        esc = self._pending_quote
+        out: list = []
+        START, PLAIN, QUOTED, AFTER, SKIP = (
+            self._START, self._PLAIN, self._QUOTED, self._AFTER_QUOTE, self._SKIP,
+        )
+
+        while True:
+            if st == START:
+                if i >= n:
+                    break
+                c = buf[i]
+                if c == '"':
+                    st = QUOTED
+                    esc = False
+                    i += 1
+                elif c == "|":
+                    self._fields.append("")
+                    i += 1
+                elif c == "\r":
+                    if i + 1 >= n:
+                        if not final:
+                            break                      # need the next char
+                        self._parts.append("\r")
+                        st = PLAIN
+                        i += 1
+                    elif buf[i + 1] == "\n":
+                        self._emit(out)
+                        i += 2
+                    else:
+                        self._parts.append("\r")
+                        st = PLAIN
+                        i += 1
+                else:
+                    j = self._next_special(buf, i, n)
+                    self._parts.append(buf[i:j])
+                    st = PLAIN
+                    i = j
+
+            elif st == PLAIN:
+                if i >= n:
+                    break
+                c = buf[i]
+                if c == "|":
+                    self._fields.append("".join(self._parts))
+                    self._parts = []
+                    st = START
+                    i += 1
+                elif c == "\r":
+                    if i + 1 >= n:
+                        if not final:
+                            break
+                        self._parts.append("\r")
+                        i += 1
+                    elif buf[i + 1] == "\n":
+                        self._emit(out)
+                        i += 2
+                    else:
+                        self._parts.append("\r")
+                        i += 1
+                else:
+                    j = self._next_special(buf, i, n)
+                    self._parts.append(buf[i:j])
+                    i = j
+
+            elif st == QUOTED:
+                if i >= n:
+                    if final:
+                        if esc:
+                            # the quote closed the field, then EOF: malformed
+                            self.malformed += 1
+                            self._fields = []
+                            self._parts = []
+                            st = START
+                            i = n
+                            break
+                        raise OpenQuoteError("stream ended inside a quoted field")
+                    break
+                if esc:
+                    esc = False
+                    if buf[i] == '"':
+                        self._parts.append('"')
+                        i += 1
+                    else:
+                        st = AFTER                       # re-examine buf[i]
+                else:
+                    j = buf.find('"', i, n)
+                    if j < 0:
+                        self._parts.append(buf[i:])
+                        i = n
+                        break
+                    self._parts.append(buf[i:j])
+                    esc = True
+                    i = j + 1
+
+            elif st == AFTER:
+                if i >= n:
+                    if final:
+                        # nothing may follow the closing quote
+                        self.malformed += 1
+                        self._fields = []
+                        self._parts = []
+                        st = START
+                        i = n
+                        break
+                    break
+                c = buf[i]
+                if c == "|":
+                    self._fields.append("".join(self._parts))
+                    self._parts = []
+                    st = START
+                    i += 1
+                elif c == "\n":
+                    self._emit(out)
+                    i += 1
+                elif c == "\r":
+                    if i + 1 >= n:
+                        if not final:
+                            break
+                        self.malformed += 1
+                        self._fields = []
+                        self._parts = []
+                        st = START
+                        i = n
+                        break
+                    if buf[i + 1] == "\n":
+                        self._emit(out)
+                        i += 2
+                    else:
+                        self.malformed += 1
+                        self._fields = []
+                        self._parts = []
+                        st = SKIP
+                        i += 1
+                else:
+                    self.malformed += 1
+                    self._fields = []
+                    self._parts = []
+                    st = SKIP
+                    i += 1
+
+            else:  # SKIP: discard the malformed record up to the next '\\r\\n'
+                if i >= n:
+                    break
+                j = buf.find("\r", i, n)
+                if j < 0:
+                    i = n
+                    break
+                if j + 1 >= n:
+                    if not final:
+                        i = j                            # need the next char
+                        break
+                    i = n                                # already counted
+                    break
+                if buf[j + 1] == "\n":
+                    self._fields = []
+                    self._parts = []
+                    st = START
+                    i = j + 2
+                else:
+                    i = j + 1                            # lone '\r': skipped text
+
+        self._state = st
+        self._pending_quote = esc
+        self._buf = buf[i:] if i else ""
+        return out
+```
+</content>

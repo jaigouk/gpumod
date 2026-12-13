@@ -1,0 +1,307 @@
+<reasoning_content>
+We need a TimedLRU class with TTL, LRU, pinning. Use OrderedDict.
+
+Design:
+
+- entries: dict key -> [value, write_time, pinned, used_order]. Use OrderedDict for recency where order = recency (most recently used last).
+- _is_live(key): key in dict and clock() - w < ttl.
+
+Let's write helper `_purge_expired()`? R8 says when put adds a key that is not live, expired entries are dropped first. R10 says len and `in` count only live entries even if no other method called. So len must compute live count without mutating (or mutating is fine — purging is harmless? Purging would change recency? No, deleting expired entries doesn't change recency of live entries). But careful: R9 requires put raising CapacityExhausted leaves cache unchanged. Dropping expired entries is fine since expired entries don't count.
+
+Simplest: implement `_live_count()` by scanning entries and checking expiry, and `_purge_expired()` to delete dead entries physically (optional). Deleting expired entries never affects live entries' recency/write times, so safe.
+
+Implement:
+
+```python
+from collections import OrderedDict
+from typing import Any, Callable, Hashable
+
+
+class CapacityExhausted(RuntimeError):
+    pass
+
+
+class TimedLRU:
+    def __init__(self, capacity, ttl, clock):
+        if capacity < 1:
+            raise ValueError(...)
+        if ttl <= 0:
+            raise ValueError(...)
+        self._capacity = capacity
+        self._ttl = ttl
+        self._clock = clock
+        self._data = OrderedDict()  # key -> [value, write, pinned]
+```
+
+Recency via OrderedDict order; move_to_end on put/get.
+
+Methods:
+
+```python
+    def _expired(self, key):  # returns True if entry not live
+        entry = self._data.get(key)
+        if entry is None:
+            return True
+        return self._clock() - entry[1] >= self._ttl
+```
+
+Careful: multiple clock() calls per method — allowed ("reads time only by calling clock(), afresh in every method call"). Fine, but better to read once per method for consistency.
+
+`_purge_expired()`:
+
+```python
+    def _purge_expired(self):
+        now = self._clock()
+        ttl = self._ttl
+        for key in list(self._data):
+            if now - self._data[key][1] >= ttl:
+                del self._data[key]
+```
+
+`put`:
+
+```python
+    def put(self, key, value, *, pinned=False):
+        now = self._clock()
+        entry = self._data.get(key)
+        if entry is not None and now - entry[1] < self._ttl:
+            # live key: replace
+            entry[0] = value
+            entry[1] = now
+            entry[2] = pinned
+            self._data.move_to_end(key)
+            return
+        # not live
+        self._purge_expired()  # uses own clock call; fine
+        if key in self._data:  # shouldn't happen after purge, but safety
+            ...
+        # need room
+        if len(self._data) >= self._capacity:
+            # find LRU unpinned
+            victim = None
+            for k, e in self._data.items():
+                if not e[2]:
+                    victim = k
+                    break
+            if victim is None:
+                raise CapacityExhausted(...)
+            del self._data[victim]
+        self._data[key] = [value, now, pinned]
+```
+
+Wait: after purge, len(self._data) <= capacity - 1? Not necessarily: if len < capacity we just insert. If len == capacity we evict LRU unpinned. Note that pinned entries expire too; purge handles.
+
+Hmm, but if key existed but expired, purge removes it, then len decreases by one, so we may have room. Good.
+
+Edge case: after purge, len(self._data) might equal capacity (if no expired entries). Then evict.
+
+Also note: CapacityExhausted must leave cache unchanged. In our implementation, before raising, we've purged expired entries (which don't count as live entries, so unchanged in the sense of live entries, values, pins, recency, write times — expired entries are removed which is "unchanged" semantically? R9 says "leaves the cache unchanged (same live entries, values, pins, recency and write times)". Expired entries are not live entries so removing them is fine). We do not modify anything else before raising. Good.
+
+`get`:
+
+```python
+    def get(self, key, default=None):
+        now = self._clock()
+        entry = self._data.get(key)
+        if entry is None or now - entry[1] >= self._ttl:
+            return default
+        self._data.move_to_end(key)
+        return entry[0]
+```
+
+Should get also remove expired entries? Not necessary. R10 says len counts only live, handled in len.
+
+`pin`/`unpin`: raise KeyError if missing/expired. Otherwise set pinned flag.
+
+`__len__`: count live entries (compute with one clock call).
+
+```python
+    def __len__(self):
+        now = self._clock()
+        ttl = self._ttl
+        return sum(1 for e in self._data.values() if now - e[1] < ttl)
+```
+
+`__contains__`:
+
+```python
+    def __contains__(self, key):
+        now = self._clock()
+        entry = self._data.get(key)
+        return entry is not None and now - entry[1] < self._ttl
+```
+
+Validation: capacity < 1 or ttl <= 0 raise ValueError. Also maybe validate clock callable? Not required.
+
+Note: put with pinned=False replacing a live entry — should unpin it. Our code sets entry[2] = pinned. Good.
+
+Also should `put` on a live key while cache full: R4 says never needs room, never evicts. Good.
+
+Also consider capacity validation: capacity could be non-int? Just compare.
+
+Should we use `move_to_end` for put on live key — yes, marks most recently used.
+
+Let me also handle: `__contains__` with unhashable key? Not needed — `self._data.get(key)` could raise TypeError for unhashable. Use try/except? Signature says `key: object`. Safer to catch TypeError and return False. Let's do that:
+
+```python
+    def __contains__(self, key):
+        try:
+            entry = self._data.get(key)
+        except TypeError:
+            return False
+        ...
+```
+
+That's a nice touch.
+
+Write final code with docstrings.
+
+One consideration on the R8 wording: "when put adds a key that is not live, expired entries are dropped first (they never count toward capacity); then, if capacity live entries remain, the least recently used UNPINNED entry is evicted". Our loop over OrderedDict items finds first inserted = least recently used among unpinned (since order maintained by move_to_end). Good.
+
+Edge: what if there are unpinned entries but len(self._data) < capacity — just insert.
+
+Also, what about capacity check when the key is not live but exists as expired? purge handles.
+
+Let me write final.
+</reasoning_content>
+
+<content>
+```python
+"""In-memory cache combining TTL expiry, LRU size eviction and pinning.
+
+The cache reads the current time exclusively through the injected ``clock``
+callable, never through the ``time`` module, and reads it afresh on every
+public method call.
+"""
+
+from collections import OrderedDict
+from typing import Any, Callable, Hashable
+
+__all__ = ["TimedLRU", "CapacityExhausted"]
+
+
+class CapacityExhausted(RuntimeError):
+    """Raised by :meth:`TimedLRU.put` when room is needed but all live
+    entries are pinned (so nothing may be evicted)."""
+
+
+class TimedLRU:
+    """A fixed-capacity cache where entries expire after ``ttl`` seconds and
+    eviction follows least-recently-used order among unpinned entries.
+
+    Internal representation: ``self._data`` is an ``OrderedDict`` mapping a key
+    to a mutable list ``[value, written_at, pinned]``.  The iteration order of
+    the dict *is* the recency order (oldest/least recently used first), and it
+    is only touched by ``put`` and a successful ``get``.
+    """
+
+    def __init__(self, capacity: int, ttl: float, clock: Callable[[], float]) -> None:
+        if capacity < 1:
+            raise ValueError(f"capacity must be >= 1, got {capacity!r}")
+        if ttl <= 0:
+            raise ValueError(f"ttl must be > 0, got {ttl!r}")
+        self._capacity: int = capacity
+        self._ttl: float = ttl
+        self._clock: Callable[[], float] = clock
+        self._data: "OrderedDict[Hashable, list]" = OrderedDict()
+
+    # ------------------------------------------------------------------ helpers
+
+    def _is_expired(self, entry: list, now: float) -> bool:
+        """An entry written at ``w`` expires as soon as ``now - w >= ttl``."""
+        return now - entry[1] >= self._ttl
+
+    def _purge_expired(self) -> None:
+        """Drop every expired entry (physically).
+
+        This never affects the values, pins, recency order or write times of
+        the entries that remain live, so it is safe to call anywhere.
+        """
+        now = self._clock()
+        data = self._data
+        for key in list(data.keys()):
+            if self._is_expired(data[key], now):
+                del data[key]
+
+    # -------------------------------------------------------------------- write
+
+    def put(self, key: Hashable, value: Any, *, pinned: bool = False) -> None:
+        now = self._clock()
+        entry = self._data.get(key)
+
+        # R4: replacing a live entry needs no room and evicts nothing.
+        if entry is not None and not self._is_expired(entry, now):
+            entry[0] = value
+            entry[1] = now
+            entry[2] = pinned
+            self._data.move_to_end(key)
+            return
+
+        # R8: an expired entry never counts toward capacity; drop dead entries.
+        self._purge_expired()
+
+        if len(self._data) >= self._capacity:
+            victim = None
+            for victim_key, victim_entry in self._data.items():
+                if not victim_entry[2]:
+                    victim = victim_key
+                    break
+            if victim is None:
+                # R9: every live entry is pinned -> fail without any change.
+                raise CapacityExhausted(
+                    f"cache is full with pinned entries (capacity={self._capacity})"
+                )
+            del self._data[victim]
+
+        self._data[key] = [value, now, pinned]
+
+    # --------------------------------------------------------------------- read
+
+    def get(self, key: Hashable, default: Any = None) -> Any:
+        now = self._clock()
+        entry = self._data.get(key)
+        if entry is None or self._is_expired(entry, now):
+            # R2/R3: an expired or missing key behaves exactly like no key.
+            return default
+        self._data.move_to_end(key)  # R3: mark most recently used, keep write time
+        return entry[0]
+
+    # ------------------------------------------------------------------ pinning
+
+    def _live_entry(self, key: Hashable) -> list:
+        entry = self._data.get(key)
+        if entry is None or self._is_expired(entry, self._clock()):
+            raise KeyError(key)
+        return entry
+
+    def pin(self, key: Hashable) -> None:
+        """Pin a live entry; protects it from eviction only (not from expiry)."""
+        self._live_entry(key)[2] = True
+
+    def unpin(self, key: Hashable) -> None:
+        self._live_entry(key)[2] = False
+
+    # ------------------------------------------------------------ size/membership
+
+    def __len__(self) -> int:
+        """Number of live entries (R10), computed without mutating anything."""
+        now = self._clock()
+        return sum(1 for e in self._data.values() if not self._is_expired(e, now))
+
+    def __contains__(self, key: object) -> bool:
+        now = self._clock()
+        try:
+            entry = self._data.get(key)  # type: ignore[arg-type]
+        except TypeError:
+            return False
+        return entry is not None and not self._is_expired(entry, now)
+
+    # ------------------------------------------------------------------- extras
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid only
+        return (
+            f"<TimedLRU capacity={self._capacity} ttl={self._ttl} "
+            f"live={len(self)}>".replace("> ", ">")
+        )
+```
+</content>

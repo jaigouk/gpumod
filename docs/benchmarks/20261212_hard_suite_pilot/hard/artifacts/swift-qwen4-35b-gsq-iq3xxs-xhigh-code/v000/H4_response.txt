@@ -1,0 +1,354 @@
+<reasoning_content>
+Let me carefully design.
+
+Cache: capacity, ttl, clock. Entries: dict key -> entry(value, write_time, pinned, ...). Recency: use ordered dict or an LRU structure.
+
+R8: when put adds a key not live: first drop expired entries (all of them, pinned or not — expired entries are dropped regardless of pinning? "expired entries are dropped first (they never count toward capacity)". Yes, drop all expired entries including pinned ones since R7 says pinning protects only against eviction. So expired pinned entries are dropped). Then if the number of live entries >= capacity, evict LRU unpinned entry. If all live entries pinned → raise CapacityExhausted, leave cache unchanged.
+
+Important subtlety: R9 says leaves cache unchanged — same live entries, values, pins, recency and write times. But expired entries were dropped first... Hmm, dropping expired entries doesn't change live entries. Actually "leaves the cache unchanged" refers to the live entries and their properties. Dropping expired entries is a physical cleanup; len() etc. unaffected. I think it's fine to drop expired entries (they're not live anyway). To be safe, we could avoid mutating on CapacityExhausted — but expired entries would be removed anyway lazily. Let me just: purge expired first (this is allowed since expired entries behave like missing keys), then check capacity; if need room and all live pinned → raise. The state of live entries unchanged. That satisfies R9.
+
+Now: does put on a key that is not live but exists (expired) count? R4: put on live key replaces. R8: "when put adds a key that is not live" — expired key is not live, so it's an add.
+
+Also: what about capacity=1 and putting key when the only entry is pinned and it's a different key → CapacityExhausted.
+
+Edge: capacity is max number of live entries. If len(live) == capacity and adding new key → need room → evict LRU unpinned. If LRU unpinned exists, evict, then add. What if the LRU unpinned entry... fine.
+
+Note that put on a live key never evicts (R4) even if... well len stays same.
+
+Recency: only put and successful get mark recency. pin/unpin don't. `in`, `len()` don't.
+
+Does `get` refresh write time? No (R3).
+
+LRU eviction: evict least recently used unpinned entry. Need recency ordering. Use dict (Python dicts preserve insertion order) — move key to end on access. Implementation: maintain OrderedDict or plain dict with re-insertion.
+
+Let me use a plain dict `self._entries: dict[key, _Entry]` where order is recency order (oldest first). On access (put existing / get): `del self._entries[key]` then re-insert at end. Or use `move_to_end`.
+
+Careful: when evicting LRU unpinned, iterate from oldest; pinned entries skipped. If all pinned → CapacityExhausted.
+
+But careful: does `pin` change recency? No. So an entry that was just pinned may still be the LRU candidate if unpinned? No — if pinned, skipped.
+
+Another subtlety: eviction of LRU unpinned — among unpinned entries choose the least recently used one.
+
+Time reading: "The cache reads the time only by calling clock() (never the time module), afresh in every method call." So every method call should call clock() at least once? Hmm, "afresh in every method call" — I'll call clock() at the start of every public method. That is safest: put, get, pin, unpin, __len__, __contains__ all call clock(). But does calling clock() in len() have side effects? Tests may count calls. Calling once per method call is safest to satisfy "afresh in every method call". Hmm, but could a test assert that clock is not called in len()? R5 says "in, len(), pin and unpin never change recency or write times" — nothing about not calling clock. R1 says cache reads time only by calling clock(), afresh in every method call. I'll call clock() in every public method (once), and use that value for purging expired entries and write times.
+
+Careful about get: purge expired entries — does get drop expired entries physically? It's fine; expired entries behave like missing. Purging is an internal implementation detail. But purging expired entries in get removes them from recency order — harmless.
+
+Hmm, one subtlety: if get purges expired pinned entries, does that violate R9? No, R9 is about put.
+
+Another subtlety with R9: "leaves the cache unchanged (same live entries, values, pins, recency and write times)". If we purge expired entries in put before raising, live entries unchanged. Good.
+
+Should the CapacityExhausted path also be careful: we shouldn't have removed the new key or modified recency. We check before inserting. Good.
+
+Let's write the code:
+
+```python
+from __future__ import annotations
+
+from typing import Any, Callable, Hashable
+
+
+class CapacityExhausted(RuntimeError):
+    """Raised when a put needs room but every live entry is pinned."""
+
+
+class _Entry:
+    __slots__ = ("value", "written_at", "pinned")
+
+    def __init__(self, value: Any, written_at: float, pinned: bool) -> None:
+        self.value = value
+        self.written_at = written_at
+        self.pinned = pinned
+
+
+class ExpiringCache:
+    def __init__(self, capacity: int, ttl: float, clock: Callable[[], float]) -> None:
+        if capacity < 1:
+            raise ValueError("capacity must be at least 1")
+        if ttl <= 0:
+            raise ValueError("ttl must be positive")
+        self._capacity = capacity
+        self._ttl = ttl
+        self._clock = clock
+        self._entries: dict[Hashable, _Entry] = {}  # recency order: oldest first
+
+    # internal helpers -------------------------------------------------
+
+    def _is_live(self, entry: _Entry, now: float) -> bool:
+        return now - entry.written_at < self._ttl
+
+    def _purge_expired(self, now: float) -> None:
+        for key, entry in list(self._entries.items()):
+            if now - entry.written_at >= self._ttl:
+                del self._entries[key]
+
+    def _touch(self, key: Hashable) -> None:
+        entry = self._entries.pop(key)
+        self._entries[key] = entry
+```
+
+Wait, `_touch` uses pop then reinsert — order preserved as most recent. Good.
+
+Now methods:
+
+```python
+    def put(self, key, value, *, pinned=False):
+        now = self._clock()
+        self._purge_expired(now)
+        entry = self._entries.get(key)
+        if entry is not None:  # live key
+            entry.value = value
+            entry.written_at = now
+            entry.pinned = pinned
+            self._touch(key)
+            return
+        # adding a new key
+        if len(self._entries) >= self._capacity:
+            victim = self._eviction_candidate()
+            if victim is None:
+                raise CapacityExhausted(...)
+            del self._entries[victim]
+        self._entries[key] = _Entry(value, now, pinned)
+```
+
+Note: `put(..., pinned=False)` on a live key unpins it (R6: put with pinned=False stores an unpinned entry, "also when replacing a live entry"). Yes so set entry.pinned = pinned.
+
+Also `put(..., pinned=True)` on a live key pins it. Fine.
+
+Recency of the new key: it becomes most recently used (put marks recency). Insert at end — it's newest so end is most recent. Good.
+
+get:
+
+```python
+    def get(self, key, default=None):
+        now = self._clock()
+        self._purge_expired(now)
+        entry = self._entries.get(key)
+        if entry is None:
+            return default
+        self._touch(key)
+        return entry.value
+```
+
+pin:
+
+```python
+    def pin(self, key):
+        now = self._clock()
+        self._purge_expired(now)
+        entry = self._entries.get(key)
+        if entry is None:
+            raise KeyError(key)
+        entry.pinned = True
+```
+
+unpin similarly sets pinned=False.
+
+Should unpinning a key that is... any unpinned key? Setting False again is idempotent.
+
+__len__:
+
+```python
+    def __len__(self):
+        now = self._clock()
+        self._purge_expired(now)
+        return len(self._entries)
+```
+
+__contains__ similar returns entry is not None.
+
+KeyError message: `raise KeyError(key)`.
+
+Type hints: key: Hashable.
+
+One consideration: should purging expired entries happen in `in`/`len`? It's harmless.
+
+Consider recency when an expired entry is dropped: removed from dict. Fine.
+
+Edge: capacity check `len(self._entries) >= self._capacity` after purge. Correct since expired don't count.
+
+Another edge: what if capacity is huge and entry exists but expired and we add? After purge, len decreased; fine.
+
+Edge: put when entry expired and pinned — purge removes it, then it's an add. Fine.
+
+Potential subtlety: R9 says raise CapacityExhausted and leave cache unchanged. Some tests may check that write times/recency unchanged for live entries — yes.
+
+Also potential subtlety: maybe test checks that clock is called exactly once per method? Unlikely, but our implementation calls clock once per public method. In put, we call it once and use for purge and write times. Good.
+
+Hmm, one more subtlety: should `put` with pinned param on live key where the entry is expired? Handled by purge.
+
+Let me also consider: negative capacity check `capacity < 1` → ValueError. ttl <= 0 → ValueError. Note capacity might be non-int? Not required.
+
+Let me also add `__repr__`? Not necessary.
+
+Also maybe consider that `capacity` should be an int — we just compare.
+
+Write final module.
+
+One more consideration: "The cache reads the time only by calling clock() (never the time module)". Fine.
+
+Should I worry about thread safety? Not required.
+
+Let me write clean docstrings.
+
+Also `Any, Callable, Hashable` imports used. Good.
+
+Final code.
+</reasoning_content>
+
+<content>
+```python
+"""An in-memory cache combining TTL expiry, LRU size eviction and pinning.
+
+The cache mixes three policies:
+
+* TTL expiry: an entry written at time ``w`` is gone as soon as ``clock() - w >= ttl``.
+* LRU size eviction: at most ``capacity`` live entries are kept; making room evicts the
+  least recently used *unpinned* entry.
+* Pinning: pinned entries are never evicted (but they still expire on schedule).
+
+Time is obtained exclusively through the injected ``clock`` callable, and it is read
+afresh on every public method call.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Callable, Hashable
+
+
+class CapacityExhausted(RuntimeError):
+    """Raised by :meth:`ExpiringCache.put` when room is needed but every live entry is pinned."""
+
+
+class _Entry:
+    """One cached value together with its write time and pin state."""
+
+    __slots__ = ("value", "written_at", "pinned")
+
+    def __init__(self, value: Any, written_at: float, pinned: bool) -> None:
+        self.value = value
+        self.written_at = written_at
+        self.pinned = pinned
+
+
+class ExpiringCache:
+    """A fixed-capacity cache with TTL expiry, LRU eviction and pinning.
+
+    The entry mapping doubles as the recency order: entries are stored oldest-first
+    and are moved to the end when they are marked most recently used (R5: only ``put``
+    and a successful ``get`` do that).
+    """
+
+    def __init__(self, capacity: int, ttl: float, clock: Callable[[], float]) -> None:
+        if capacity < 1:
+            raise ValueError("capacity must be at least 1")
+        if ttl <= 0:
+            raise ValueError("ttl must be greater than 0")
+        self._capacity = capacity
+        self._ttl = ttl
+        self._clock = clock
+        # recency order: oldest used first, most recently used last
+        self._entries: dict[Hashable, _Entry] = {}
+
+    # ------------------------------------------------------------------ internals
+
+    def _purge_expired(self, now: float) -> None:
+        """Drop every entry whose TTL has elapsed (expired entries never count)."""
+        if not self._entries:
+            return
+        ttl = self._ttl
+        for key, entry in list(self._entries.items()):
+            if now - entry.written_at >= ttl:
+                del self._entries[key]
+
+    def _touch(self, key: Hashable) -> None:
+        """Mark a live entry as most recently used (write time untouched)."""
+        entry = self._entries.pop(key)
+        self._entries[key] = entry
+
+    def _eviction_candidate(self) -> Hashable | None:
+        """Least recently used unpinned live entry, or None if all live entries are pinned."""
+        for key, entry in self._entries.items():  # oldest first
+            if not entry.pinned:
+                return key
+        return None
+
+    # ------------------------------------------------------------------ public API
+
+    def put(self, key: Hashable, value: Any, *, pinned: bool = False) -> None:
+        """Store ``value`` under ``key`` and mark it most recently used.
+
+        Replacing a live key never needs room and never evicts (R4); adding a new key
+        first drops expired entries and then evicts the least recently used unpinned
+        entry if the cache is full (R8). If room is needed and every live entry is
+        pinned, :class:`CapacityExhausted` is raised and nothing changes (R9).
+        """
+        now = self._clock()
+        self._purge_expired(now)
+
+        entry = self._entries.get(key)
+        if entry is not None:
+            # R4: live key -> replace in place, reset write time, mark most recently used.
+            entry.value = value
+            entry.written_at = now
+            entry.pinned = pinned
+            self._touch(key)
+            return
+
+        if len(self._entries) >= self._capacity:
+            victim = self._eviction_candidate()
+            if victim is None:
+                # R9: every live entry is pinned; leave the cache untouched.
+                raise CapacityExhausted(
+                    "cannot store key: cache is full of pinned entries"
+                )
+            del self._entries[victim]
+
+        self._entries[key] = _Entry(value, now, pinned)
+
+    def get(self, key: Hashable, default: Any = None) -> Any:
+        """Return the value of a live entry, marking it most recently used (R3)."""
+        now = self._clock()
+        self._purge_expired(now)
+        entry = self._entries.get(key)
+        if entry is None:
+            return default
+        self._touch(entry_key := key)
+        return entry.value
+
+    def pin(self, key: Hashable) -> None:
+        """Protect a live entry against eviction; raise KeyError if it is not live."""
+        now = self._clock()
+        self._purge_expired(now)
+        entry = self._entries.get(key)
+        if entry is None:
+            raise KeyError(key)
+        entry.pinned = True
+
+    def unpin(self, key: Hashable) -> None:
+        """Remove eviction protection from a live entry; raise KeyError if it is not live."""
+        now = self._clock()
+        self._purge_expired(now)
+        entry = self._entries.get(key)
+        if entry is None:
+            raise KeyError(key)
+        entry.pinned = False
+
+    def __len__(self) -> int:
+        """Number of live entries (expired ones are not counted)."""
+        now = self._clock()
+        self._purge_expired(now)
+        return len(self._entries)
+
+    def __contains__(self, key: object) -> bool:
+        """True only if ``key`` names a live entry; does not affect recency."""
+        now = self._clock()
+        self._purge_expired(now)
+        return key in self._entries
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"{type(self).__name__}(capacity={self._capacity}, ttl={self._ttl}, "
+            f"live={len(self)})"
+        )
+```
+</content>
