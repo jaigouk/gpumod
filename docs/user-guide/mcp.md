@@ -203,7 +203,9 @@ Parameters:
   context_size: int = 8192  # Context window size
   service_id: str | None # Custom service ID
 
-Returns: { preset: str, service_id: str }
+Returns: { preset: str, service_id: str, compatibility_warning?: str }
+  # preset: llamacpp YAML; model_path under $HOME/bin/models,
+  # n_gpu_layers 999, vram_mb 8192 placeholder (replace with a measured peak)
 ```
 
 ## Available MCP Resources
