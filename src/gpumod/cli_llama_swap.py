@@ -22,6 +22,8 @@ from urllib.parse import urlparse
 import typer
 
 if TYPE_CHECKING:
+    import httpx
+
     from gpumod.models import Service
 
 llama_swap_app = typer.Typer(
@@ -158,36 +160,42 @@ def _member_service(target: str) -> Service | None:
     return services.get(target)
 
 
-def _member_expectations(target: str) -> tuple[int | None, str | None]:
+def _member_expectations(service: Service | None) -> tuple[int | None, str | None]:
     """``(expected_slots, slots_url)`` from the member preset; ``(None, None)`` if none."""
     from gpumod.services.llama_swap import member_probe
 
-    service = _member_service(target)
     if service is None:
         return None, None
     return member_probe(service)
 
 
-async def _member_live(service: Service) -> bool:
+async def _member_live(
+    service: Service, *, transport: httpx.AsyncBaseTransport | None = None
+) -> bool:
     """True when the member's unit is ``active`` and its own /health answers 200."""
     import httpx
 
-    from gpumod.services.llama_swap import _bound_host, member_unit
+    from gpumod.services.llama_swap import member_health_url, member_unit
     from gpumod.services.systemd import get_unit_state
 
-    if await get_unit_state(member_unit(service)) != "active" or service.port is None:
+    url = member_health_url(service)
+    if url is None or await get_unit_state(member_unit(service)) != "active":
         return False
-    host = "[::1]" if _bound_host(service) == "::1" else "127.0.0.1"
-    url = f"http://{host}:{service.port}{service.health_endpoint}"
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0, transport=transport) as client:
             resp = await client.get(url)
     except httpx.HTTPError:
         return False
     return resp.status_code == 200
 
 
-async def _readopt(base_url: str, target: str, timeout_s: float) -> float:
+async def _readopt(
+    base_url: str,
+    target: str,
+    timeout_s: float,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> float:
     """One non-stream ``max_tokens: 1`` request through llama-swap, in seconds.
 
     The request makes llama-swap re-run the member's ``start --wait`` cmd, which
@@ -203,7 +211,7 @@ async def _readopt(base_url: str, target: str, timeout_s: float) -> float:
         "messages": [{"role": "user", "content": "one token to re-adopt the member."}],
     }
     t0 = time.perf_counter()
-    async with httpx.AsyncClient(timeout=timeout_s) as client:
+    async with httpx.AsyncClient(timeout=timeout_s, transport=transport) as client:
         await client.post(f"{base_url.rstrip('/')}/v1/chat/completions", json=body)
     return time.perf_counter() - t0
 
@@ -352,8 +360,8 @@ def check_concurrency_command(  # noqa: PLR0913 — one option per CLI flag
     expected_slots: int | None = None
     slots_url: str | None = None
     if target in member_ids:
-        expected_slots, slots_url = _member_expectations(target)
         member = _member_service(target)
+        expected_slots, slots_url = _member_expectations(member)
     if slots_url is not None and urlparse(base_url).hostname not in _LOOPBACK_URL_HOSTS:
         # Members bind loopback only: from here their /slots belongs to another host.
         typer.echo(f"note: {base_url} is not this host; slot parallelism is not checked")
