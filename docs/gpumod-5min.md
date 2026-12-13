@@ -1,5 +1,6 @@
 ---
 marp: true
+last_reviewed: 2026-12-13
 theme: default
 paginate: false
 size: 16:9
@@ -353,7 +354,7 @@ Make sure current mode is "blank" before starting.
 
 PRE-DEMO CHECKLIST:
   gpumod mode switch blank
-  # Verify: gpu_status should show ~24GB free, blank mode
+  # Verify: gpu_status should show the eGPU host in blank mode with VRAM free
 -->
 
 ---
@@ -382,7 +383,7 @@ Claude calls: search_hf_models(search="Qwen3-Coder", task="code")
 
 SAY:
   "There it is. 30B parameters, Mixture of Experts.
-   Let's see which quants fit my 24 gigs."
+   Let's see which quants fit my card."
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 STEP 2 — FILTER BY VRAM (30 seconds)  ← THE MONEY SHOT
@@ -410,10 +411,10 @@ TYPE:
   "What's my GPU status?"
 
 Claude calls: gpu_status()
-→ Shows: RTX 4090, 24GB total, blank mode, ~24GB free
+→ Shows: the eGPU host, blank mode, VRAM free
 
 SAY:
-  "24 gigs free. But I don't just want the coder model —
+  "Plenty free. But I don't just want the coder model —
    I also need my embedding service for code search.
    Will both fit?"
 
@@ -425,11 +426,12 @@ TYPE:
   "Simulate code mode"
 
 Claude calls: simulate_mode(mode_id="code")
-→ Shows: qwen3-coder 20GB + vllm-embedding-code 2.5GB = 22.5GB
-→ fits: true, headroom: ~2GB
+→ Shows: swift-qwen4-35b-gsq-iq3xxs-xhigh-code on two slots (-kvu)
+   plus the iGPU embedding and rerank sidecars
+→ fits: true, with headroom
 
 SAY:
-  "22.5 out of 24. It fits with 2 gigs to spare.
+  "It fits — with headroom to spare.
    No OOM crash. I know before I deploy."
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -440,11 +442,11 @@ TYPE:
   "Show me all available modes"
 
 Claude calls: list_modes()
-→ Shows 10 modes: blank, code, rag, nemotron, speak,
-   multi-agent-qwen3-coder, multi-agent-qwen3-next, etc.
+→ Shows the full mode list: blank, code, rag, nemotron, speak,
+   voice, multi-agent-*, etc.
 
 SAY:
-  "I've built up 10 different modes over time.
+  "I've built up a set of modes over time.
    Code mode for development. RAG mode for search.
    Multi-agent modes that run 5 parallel sessions.
    Even a speak mode with ASR and TTS.
@@ -458,14 +460,16 @@ TYPE:
   "Switch to code mode"
 
 Claude calls: switch_mode(mode_id="code")
-→ Starts vllm-embedding-code + qwen3-coder
+→ Starts swift-qwen4-35b-gsq-iq3xxs-xhigh-code (two slots) plus
+   the iGPU embedding and rerank sidecars
 → Shows services starting up
 
 SAY:
-  "Done. Embedding service is up, coder model is loading.
-   One command — gpumod handles the rest."
+  "Done. Sidecars are up, the coder is loading.
+   Clients on the LAN just point at llama-swap on :7140 —
+   it routes by model name. One command, gpumod handles the rest."
 
-NOTE: qwen3-coder takes ~30-60s to fully load.
+NOTE: the code model takes ~30-60s to fully load.
 If it's still loading, say:
   "The model is loading now — large models take 30-60 seconds.
    But the point is: I didn't write a single config file."
@@ -523,9 +527,9 @@ Copy-paste each prompt in order.
 TIMING GUIDE:
   1. Search        → 20s  (wait for results, point out the model)
   2. List GGUFs    → 30s  (THE MONEY SHOT — show filtering)
-  3. GPU status    → 20s  (show 24GB free, blank mode)
+  3. GPU status    → 20s  (show VRAM free, blank mode)
   4. Simulate      → 40s  (show VRAM breakdown, fits: true)
-  5. List modes    → 30s  (show 10 modes, narrate variety)
+  5. List modes    → 30s  (show the mode list, narrate variety)
   6. Switch mode   → 30s  (optional — skip if behind on time)
 
 AFTER STEP 6 (or 5 if skipping):
