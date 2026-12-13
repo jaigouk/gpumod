@@ -1,6 +1,7 @@
 ---
 title: MCP Server Integration
 description: Set up gpumod's MCP server for Claude Code, Cursor, Claude Desktop, and Antigravity to manage GPU services from AI assistants.
+last_reviewed: 2026-12-13
 ---
 
 # MCP Server Integration
