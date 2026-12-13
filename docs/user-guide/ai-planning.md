@@ -1,6 +1,7 @@
 ---
 title: AI-Assisted VRAM Planning
 description: Use gpumod plan suggest for LLM-powered VRAM allocation recommendations, or let AI assistants plan via MCP tools.
+last_reviewed: 2026-12-13
 ---
 
 # AI-Assisted Planning
@@ -70,15 +71,17 @@ uv run gpumod plan suggest --dry-run
 │ bge-large      │      1024 │
 │ Total          │      9216 │
 └────────────────┴───────────┘
-Fits: 9216 / 24576 MB (headroom: 15360 MB)
+Fits: 9216 / <budget_mb> MB (headroom: <n> MB)  (illustrative output)
 
 Reasoning: Llama 3.1 8B is the primary chat service at 8 GB.
 BGE-Large adds embedding retrieval at 1 GB. Together they fit
-within the 24 GB RTX 4090 with 15 GB headroom for KV cache.
+within the GPU's VRAM budget with headroom for KV cache.
 ```
 
 The output is text you read and decide whether to act on.
-gpumod does not auto-execute any LLM suggestion.
+gpumod does not auto-execute any LLM suggestion. The numbers in the
+example are illustrative: size each service's `vram_mb` from a measured
+peak — see the [sizing step of the how-to](../internal/presets-workflow.md#5-measure-the-peak-then-size-vram_mb).
 
 ## Planning via MCP
 

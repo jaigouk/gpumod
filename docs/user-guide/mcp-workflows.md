@@ -1,7 +1,7 @@
 ---
 title: MCP Workflows Guide
 description: Common workflows for using gpumod MCP tools with AI assistants.
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 ---
 
 # MCP Workflows Guide
@@ -36,7 +36,7 @@ You: "What's my GPU status?"
 ```
 
 ```json
-{"vram_free_mb": 24408, "current_mode": "blank", "running_services": []}
+{"vram_free_mb": "<free MB>", "current_mode": "blank", "running_services": []}
 ```
 
 **2. Search for models**
@@ -65,10 +65,12 @@ Tool: `list_gguf_files(repo_id="THUDM/GLM-4.7-Flash-UD-GGUF")`
 **4. Simulate fit**
 
 ```
-You: "Will Q4_K_XL fit on my 24GB GPU?"
+You: "Will Q4_K_XL fit?"
 ```
 
-Tool: `simulate_mode` → fits: true, margin: 3.5GB
+Tool: `simulate_mode` → `fits: true, margin_mb: <n>` (illustrative output;
+size `vram_mb` from a measured peak — see the
+[sizing step of the how-to](../internal/presets-workflow.md#5-measure-the-peak-then-size-vram_mb)).
 
 **5. Switch and load**
 
@@ -95,14 +97,14 @@ Model loads in 30-60 seconds. Service available at configured port.
 
 ## Workflow 2: Set Up RAG
 
-**Goal**: Run embedding + chat models together within 24GB.
+**Goal**: Run embedding + chat models together.
 
 ### Steps
 
 **1. Plan VRAM budget**
 
 ```
-You: "I need embeddings and chat for RAG. What fits in 24GB?"
+You: "I need embeddings and chat for RAG. What fits?"
 ```
 
 Assistant calculates:
@@ -116,10 +118,10 @@ Assistant calculates:
 You: "Simulate rag mode"
 ```
 
-Tool: `simulate_mode("rag")`
+Tool: `simulate_mode("rag")` → illustrative output:
 
 ```json
-{"fits": true, "total_vram_mb": 18000, "margin_mb": 6564}
+{"fits": true, "total_vram_mb": <n>, "margin_mb": <n>}
 ```
 
 **3. Switch mode**
@@ -441,7 +443,7 @@ This stops everything and releases VRAM. Always works.
 
 | Tool | Purpose | Example |
 |------|---------|---------|
-| `consult` | Multi-step analysis | "Can I run Qwen-235B on 24GB?" |
+| `consult` | Multi-step analysis | "Can I run Qwen-235B?" |
 
 (16 tools total. Run `mcp list-tools gpumod` from your AI assistant to see
 the live list — new tools are added without breaking existing ones.)
@@ -464,7 +466,8 @@ the live list — new tools are added without breaking existing ones.)
 
 ### For RAG Setups
 
-- Plan total VRAM (add all services + 1GB margin)
+- Plan VRAM: size each service's `vram_mb` from a measured peak —
+  [sizing step of the how-to](../internal/presets-workflow.md#5-measure-the-peak-then-size-vram_mb)
 - Start embedding first (smaller, verifies setup)
 - Check health before sending requests
 
