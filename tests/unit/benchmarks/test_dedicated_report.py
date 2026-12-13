@@ -36,6 +36,7 @@ from gpumod.benchmarks.dedicated_report import (
     DirAppendix,
     FileAppendix,
     ReportInputs,
+    backed,
     check_readme,
     main,
     prose_numbers,
@@ -374,6 +375,28 @@ def test_check_allows_integers_and_versions_in_prose(tmp_path: Path) -> None:
     assert prose_numbers("v1.1.1 and 1.2.3.4 and hs69.30") == set()
     assert prose_numbers("212992 tokens, 2026-12-07") == set()
     assert prose_numbers("0.36 points, 88.8%, 5%") == {"0.36", "88.8%", "5%"}
+
+
+def test_prose_numbers_sees_a_decimal_ending_a_sentence() -> None:
+    # gpumod-t9zu: a sentence-final period is punctuation, not part of the token
+    assert prose_numbers("The arm averaged 0.717.") == {"0.717"}
+    assert prose_numbers("It passed 88.8%. Then -1.25.\n") == {"88.8%", "-1.25"}
+    # a period followed by a digit still makes it a version, not a decimal
+    assert prose_numbers("see 1.2.3 and hs69.30") == set()
+
+
+def test_backed_accepts_a_decimal_ending_a_sentence() -> None:
+    assert backed("0.717", "mean 0.717.\n")
+    assert not backed("0.71", "mean 0.717.\n")
+    assert not backed("1.2", "v1.2.3\n")
+
+
+def test_check_flags_unbacked_decimal_ending_a_sentence(tmp_path: Path) -> None:
+    rendered = render(_inputs())
+    skeleton = write_readme(tmp_path / "README.md", rendered, existing=None)
+    existing = _set_prose(skeleton, "caveats", "The challenger averaged 0.717.\n")
+    text = write_readme(tmp_path / "README.md", rendered, existing=existing)
+    assert "unbacked 0.717 in prose caveats" in check_readme(text, rendered)
 
 
 def test_check_fails_on_missing_and_extra_gen_block(tmp_path: Path) -> None:
