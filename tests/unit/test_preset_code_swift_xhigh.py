@@ -24,7 +24,6 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-import pytest
 import yaml
 
 from gpumod.templates.engine import TemplateEngine
@@ -124,10 +123,6 @@ class TestCodeSwiftXhighPreset:
         assert tokens.count("-kvu") == 1
         assert "--kv-unified-per-slot" not in tokens
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="gpumod-m8gu RED: no explicit --cache-ram until the GPU window decides N",
-    )
     def test_cache_ram_is_explicit_and_matches_decision(self) -> None:
         cache_ram = _flag(_tokens(_CODE_ID), "--cache-ram")
         assert cache_ram is not None, "code preset sets no explicit --cache-ram (gpumod-m8gu)"

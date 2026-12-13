@@ -220,7 +220,7 @@ takes the slot. That is what makes a resumed conversation cheap, so
 `--cache-ram 0` re-prefills every resumed conversation. A multi-slot serving
 preset therefore pins `--cache-ram` explicitly in `extra_args`, sized against
 the host's MemAvailable and not left at the default. The code member pins
-`--cache-ram CACHE_RAM_TBD`, measured in
+`--cache-ram 4096`, measured in
 `docs/benchmarks/20261213_code_cache_ram/README.md` (gpumod-m8gu). Bench presets keep the
 default, so that their arms stay comparable.
 
