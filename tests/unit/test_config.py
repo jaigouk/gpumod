@@ -480,6 +480,18 @@ class TestPreflightThresholds:
         settings = GpumodSettings()
         assert settings.vram_safety_margin_mb == 512
 
+    @pytest.mark.usefixtures("_clean_env")
+    def test_default_vram_margin_matches_preflight_default(self) -> None:
+        """Drift guard: config Field default == preflight DEFAULT_SAFETY_MARGIN_MB.
+
+        The value 512 lives in two constants (gpumod-igie); nothing else ties them.
+        """
+        from gpumod.config import GpumodSettings
+        from gpumod.preflight.vram_check import DEFAULT_SAFETY_MARGIN_MB
+
+        settings = GpumodSettings()
+        assert settings.vram_safety_margin_mb == DEFAULT_SAFETY_MARGIN_MB
+
     def test_ram_thresholds_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from gpumod.config import GpumodSettings
 
