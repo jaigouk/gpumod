@@ -83,7 +83,10 @@ def test_workflow_has_no_stale_sizing_text(stale: str) -> None:
     ],
 )
 def test_entry_points_link_workflow(entry_point: str) -> None:
-    assert _WORKFLOW_URL in _text(_REPO_ROOT / entry_point)
+    # The how-to is published on the docs site (gpumod-pamy), so entry points
+    # may hand off with a relative link instead of the absolute GitHub URL.
+    text = _text(_REPO_ROOT / entry_point)
+    assert _WORKFLOW_URL in text or "internal/presets-workflow.md" in text
 
 
 def test_cli_preflight_example_uses_current_driver() -> None:

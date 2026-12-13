@@ -1,6 +1,7 @@
 ---
 title: Security Model
 description: Threat model, input validation, rate limiting, LLM security controls, and container security for gpumod's MCP server and service management.
+last_reviewed: 2026-12-13
 ---
 
 # gpumod Security Model
@@ -8,6 +9,9 @@ description: Threat model, input validation, rate limiting, LLM security control
 This document defines the threat model, input validation specification, and security
 requirements for gpumod. Covers MCP tool exposure (Phase 4) and LLM-facing AI
 planning (Phase 5).
+
+Historical: the Phase 4–7 implementation checklist at the bottom is a record of the
+original build-out, kept as evidence — current behavior is the code it points at.
 
 All implementation tickets **must** reference this document and follow its specifications.
 

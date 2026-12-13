@@ -1,6 +1,7 @@
 ---
 title: Vision-Enabled Workflows
 description: Send images to the vision-enabled Gemma 4 preset via OpenAI chat-completions, and know when to use it instead of the multi-slot text-only preset.
+last_reviewed: 2026-12-13
 ---
 
 # Vision-Enabled Workflows
@@ -121,8 +122,9 @@ language model. Incoming `image_url` parts are decoded into vision tokens
 by that encoder and inserted into the same KV cache as text tokens — which
 is why vision costs both VRAM (encoder weights + image KV) and generation
 budget (reasoning about images). gpumod treats all of this as ordinary
-preset configuration: the vision preset simply declares a higher `vram_mb`
-(19,500 vs 18,000 text-only) and the extra flag.
+preset configuration: the vision preset simply declares a `vram_mb`
+(19,500 with the vision encoder vs 20,000 text-only, which budgets for the
+bigger multi-slot KV cache) and the extra flag.
 
 ## Next steps
 

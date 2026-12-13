@@ -1,3 +1,7 @@
+---
+last_reviewed: 2026-12-13
+---
+
 # RLM (Recursive Language Model) Reference Guide
 
 > A practical guide for developers who want to understand and implement RLM patterns for complex reasoning tasks.

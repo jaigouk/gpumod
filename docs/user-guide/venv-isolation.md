@@ -1,3 +1,7 @@
+---
+last_reviewed: 2026-12-13
+---
+
 # Per-driver venv isolation
 
 For services backed by Python-based drivers (vllm, fastapi/uvicorn), the systemd unit's `ExecStart` invokes a driver binary. By default, gpumod auto-detects that binary via `shutil.which` and uses whatever your shell PATH finds (typically a global interpreter).
@@ -82,7 +86,10 @@ If you've ever tried to "just upgrade transformers" globally to satisfy vllm:
 
 The two camps are incompatible. Per-driver venvs sidestep the conflict instead of trying to resolve it.
 
-## Future work
+## Verify after switching
 
-- The same pattern will apply to other Python-backed drivers (e.g. fastapi-based ASR/TTS services). Each gets its own venv when needed.
-- A future `gpumod doctor venv` subcommand will validate the venv against compatibility ranges declared in the preset — see the project's open issues for status.
+- `gpumod doctor venv` validates the packages installed in a service's driver venv
+  against the compatibility ranges declared in the preset's `compat` block (see
+  `presets/embedding/vllm-embedding-code.yaml`) — run it after pointing a service at a venv.
+- The same pattern applies to other Python-backed drivers (e.g. fastapi-based ASR/TTS
+  services). Each gets its own venv when needed.

@@ -1,9 +1,16 @@
+---
+last_reviewed: 2026-12-13
+---
+
 # HealthMonitor Design Document
 
 > **Ticket:** gpumod-8pg (P7-S1 SPIKE)
 > **Status:** Complete
 > **Author:** AI Architect Agent
 > **Date:** 2026-02-07
+
+Historical: point-in-time spike design record — the decisions it records are
+implemented in `src/gpumod/services/health.py`; read the code for current behavior.
 
 ---
 

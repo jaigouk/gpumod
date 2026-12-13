@@ -1,6 +1,7 @@
 ---
 title: Multi-Agent with Continuous Batching
 description: Serve multiple concurrent AI agents from one model with --parallel slots, cont-batching, slot pinning, and persistent per-agent KV cache.
+last_reviewed: 2026-12-13
 ---
 
 # Multi-Agent with Continuous Batching
@@ -8,6 +9,13 @@ description: Serve multiple concurrent AI agents from one model with --parallel 
 *Learn how to serve 3 concurrent agents from a single 24 GB GPU using the
 multi-slot preset — including slot pinning and saving an agent's KV cache to
 disk so it survives disconnects.*
+
+On the eGPU host the default path is the llama-swap router on LAN `:7140`:
+clients send the preset id as `model` to `http://<host>:7140/v1`, and the router
+starts/stops the backing gpumod unit (see
+[Several clients on one port](concurrent-requests.md)). The examples below use the
+direct per-service endpoint instead — `http://localhost:7109/…`, the port the
+multi preset itself serves; same API, one hop less.
 
 This guide uses `gemma4-26b-a4b-q4-multi`
 ([preset](https://github.com/jaigouk/gpumod/blob/main/presets/llm/gemma4-26b-a4b-q4-multi.yaml)),
@@ -87,7 +95,8 @@ mkdir -p ~/.cache/llama-slots
 ### 1. Start the multi-slot service
 
 No bundled mode includes `gemma4-26b-a4b-q4-multi` any more (`hermes-agent`
-and `code` are both single-slot now), so clear the GPU and start it directly:
+runs the single-slot QAT+MTP preset; `code` mode serves a different model with
+two slots on a shared KV pool), so clear the GPU and start it directly:
 
 ```bash
 gpumod mode switch blank

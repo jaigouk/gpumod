@@ -1,9 +1,17 @@
+---
+last_reviewed: 2026-12-13
+---
+
 # TUI Security Design Document
 
 > **Ticket:** gpumod-edm (P7-S2 SPIKE)
 > **Status:** Complete
 > **Author:** AI Architect Agent
 > **Date:** 2026-02-07
+
+Historical: point-in-time spike design record — the controls it specifies are
+implemented in `src/gpumod/tui.py` and `src/gpumod/validation.py`; read the code for
+current behavior.
 
 ---
 

@@ -1,6 +1,7 @@
 ---
 title: Modes Deep Dive
 description: How mode switching works under the hood — lifecycle ordering, VRAM release, sleep states, and drift recovery.
+last_reviewed: 2026-12-13
 ---
 
 # Modes Deep Dive
@@ -9,7 +10,7 @@ description: How mode switching works under the hood — lifecycle ordering, VRA
 the database and the real world disagree.*
 
 A **mode** is a named bundle of services defined in a YAML file under
-`modes/` (e.g. `code.yaml` lists `qwen38-27b-pi-q4xl-mtp` plus two iGPU
+`modes/` (e.g. `code.yaml` lists `swift-qwen4-35b-gsq-iq3xxs-xhigh-code` plus two iGPU
 sidecars, `gguf-embedding-code-igpu` and `bge-reranker-v2-m3`). Switching modes is the primary day-to-day operation:
 gpumod computes the difference between what's running and what the target
 mode needs, then stops, starts, or wakes services accordingly.
@@ -183,8 +184,10 @@ The incoming model needs more `MemAvailable` than the host currently has —
 see [Host stability](host-stability.md) for why this check refuses rather
 than risks a freeze.
 
-**When in doubt:** `gpumod mode switch blank` stops everything and releases
-all VRAM. It always works and gives you a clean slate.
+**When in doubt:** `gpumod mode switch blank` stops every mode service and
+releases the mode's VRAM. It always works — but if the llama-swap router is
+installed, stop `gpumod-llama-swap.service` too: while it runs, any client request
+can swap its preloaded member back onto the GPU.
 
 ## What happened
 

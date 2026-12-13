@@ -1,9 +1,15 @@
 ---
 title: QA Testing
 description: Manual QA procedure and results for gpumod mode switching, service lifecycle, and template rendering.
+last_reviewed: 2026-12-13
 ---
 
 # QA Testing
+
+Historical: this procedure targets the retired llama-router on :7070
+(`/models/load`); the current host serves code mode via llama.cpp on loopback :7145
+behind llama-swap on :7140 — kept as a record of the QA method and VRAM-race
+resilience tests, not as a runnable checklist.
 
 ## How to QA
 

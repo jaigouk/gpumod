@@ -1,6 +1,7 @@
 ---
 title: Benchmark Your Model
 description: Run multi-hour model benchmarks safely with tmux and a separate monitor session, and read the results JSONs correctly.
+last_reviewed: 2026-12-13
 ---
 
 # Benchmark Your Model
@@ -24,7 +25,12 @@ Stop **all** other GPU services before benchmarking — co-tenant services
 contaminate throughput measurements via PCIe contention and shrink the
 headroom for the model's activations:
 
+If the llama-swap router is installed, stop it first — `mode switch blank` is not
+VRAM isolation while llama-swap runs, because any client request can swap its
+preloaded member back in:
+
 ```bash
+systemctl --user stop gpumod-llama-swap.service   # if installed
 gpumod mode switch blank
 gpumod service start <model-under-test>
 ```
