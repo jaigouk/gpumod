@@ -209,6 +209,21 @@ increase".
    (`systemctl --user start gpumod-llama-swap.service`), and check that the
    LAN port answers.
 
+**Host RAM: the prompt cache (`--cache-ram`).** VRAM is not the only budget.
+llama-server keeps a host-RAM prompt cache, sized by `--cache-ram N` in MiB
+(default 8192 on v1.1.x; `0` disables it, `-1` removes the cap). Its entries
+are anonymous memory, not reclaimable page cache, and preflight RAMCheck does
+not count them: RAMCheck checks `model_size × factor + 1024 MB` once, at start.
+With `--parallel N -kvu`, `--cache-idle-slots` (on by default, and it needs
+cache-ram) saves an idle slot's state to this cache when another request
+takes the slot. That is what makes a resumed conversation cheap, so
+`--cache-ram 0` re-prefills every resumed conversation. A multi-slot serving
+preset therefore pins `--cache-ram` explicitly in `extra_args`, sized against
+the host's MemAvailable and not left at the default. The code member pins
+`--cache-ram CACHE_RAM_TBD`, measured in
+`docs/benchmarks/20261213_code_cache_ram/README.md` (gpumod-m8gu). Bench presets keep the
+default, so that their arms stay comparable.
+
 Runs longer than a few minutes follow the tmux rule in the project's
 `.claude/CLAUDE.md` ("Running Long Benchmarks"): one session for the run, a
 separate one for `nvidia-smi`, `journalctl` and `free -h`.
