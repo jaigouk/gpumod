@@ -226,6 +226,24 @@ def _bound_host(service: Service) -> str | None:
     return str(host)
 
 
+def member_probe(service: Service) -> tuple[int, str | None]:
+    """``(expected_slots, slots_url)`` for a member, as seen from this host.
+
+    The slot count comes from ``--parallel N`` / ``-np N`` in
+    ``unit_vars.extra_args`` (default 1). The ``/slots`` URL uses the same
+    loopback host llama-swap proxies to (``[::1]`` for an ``::1`` member), or
+    is None for a member with no port (gpumod-cfxs.1).
+    """
+    from gpumod.services.concurrency_check import expected_slots_from_args
+
+    unit_vars = service.extra_config.get("unit_vars")
+    extra = str(unit_vars.get("extra_args", "")) if isinstance(unit_vars, dict) else ""
+    if service.port is None:
+        return expected_slots_from_args(extra), None
+    host = "[::1]" if _bound_host(service) == "::1" else "127.0.0.1"
+    return expected_slots_from_args(extra), f"http://{host}:{service.port}/slots"
+
+
 def _model_entry(
     service: Service, member: LlamaSwapMember, listen_port: int, concurrency_limit: int
 ) -> dict[str, Any]:

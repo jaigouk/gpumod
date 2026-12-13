@@ -537,6 +537,51 @@ gpumod llama-swap uninstall --yes
 Exit codes: 0 ok; 1 a bad routing file, an unsafe member, a refused unit write,
 a declined prompt, or a failed `systemctl` call.
 
+### llama-swap check-concurrency
+
+Prove the live endpoint serves several clients at once. It sends `--clients`
+chat completions in parallel, as that many independent clients would (half
+streaming, half not), and polls the member's `/slots` while they run.
+
+```bash
+gpumod llama-swap check-concurrency                 # 16 clients, the preload model
+gpumod llama-swap check-concurrency --clients 40 --max-tokens 32   # probe the 429 limit
+gpumod llama-swap check-concurrency --json-out report.json
+```
+
+Defaults come from the routing file: the URL is `http://127.0.0.1:<listen port>`,
+the model is `preload`, and the 429 threshold is `concurrency_limit`. `--model`
+takes a member's preset id or one of its routing aliases. When the model is a
+member, the expected slot count comes from `--parallel N` in its preset's
+`extra_args`, and `/slots` is read from the member's loopback port. Members bind
+loopback only, so with a `--url` on another host the slot rule is skipped (a
+note says so); run the command on the serving host to check slots.
+
+PASS needs:
+
+- with `--clients` up to `concurrency_limit`: every request returns 200 with tokens;
+- above it: only 200 and 429, at least one 429 and at least `concurrency_limit` 200s;
+- with a `--parallel N` member (N of 2 or more) and at least N clients: N slots
+  seen decoding at once. An unreadable `/slots` is printed as a note, not a failure.
+
+The last line is the verdict, for example
+`PASS clients=16 model=... statuses=[200x16] wall=14.7s aggregate=104.4 tok/s max_busy_slots=2`.
+
+**It refuses to cause a swap.** Before sending load it reads `/v1/models`. If
+the model is not `loaded`, it exits 2 and sends nothing, because a request for
+a non-resident member makes llama-swap swap it in (about 60-70 s) and evicts
+the model other clients are using. Pass `--allow-swap` to accept that. The
+check and the load are not atomic: if another client asks for the other member
+in between, this run's load swaps the model back.
+
+Load is bounded: at most 128 clients and 512 `max_tokens`. A run above
+`concurrency_limit` briefly answers other LAN clients with 429 too, so run it
+when they can tolerate that.
+
+Exit codes: 0 PASS; 1 FAIL; 2 refused or usage error (bad routing file,
+endpoint unreadable, unknown model, model not loaded without `--allow-swap`,
+a `--json-out` directory that does not exist or cannot be written).
+
 ## gpumod model
 
 Manage the ML model registry for VRAM estimation.
