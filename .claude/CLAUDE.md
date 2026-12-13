@@ -163,6 +163,18 @@ The defense stack, in priority order:
 - Swap does NOT satisfy `cudaHostAlloc` directly (page-locked memory is non-swappable), but it CAN absorb anonymous app RSS to free physical RAM for the GGUF page cache. The bd memory `swap-does-not-help-llm-loading-on-this` was corrected 2026-05-25 to clarify this.
 - `cudaHostAlloc` failures hang the driver silently; they do NOT raise OOM. Cgroup `memory.high` and `systemd-oomd` cannot catch them.
 
+## Multi-client serving (code mode, `-kvu`)
+
+LAN clients use ONE port, llama-swap `:7140` (OpenAI format, `model` = preset id).
+The code member runs `--parallel 2 -kvu --cache-ram 4096`: 2 requests at once,
+3-32 queue, 33+ get 429; both slots share one 262144-token KV pool. Operator ruling
+2026-12-13 (gpumod-l25a): **keep `-kvu`**, so a single request can use the full
+262144. Known cost: two requests both still generating that together exceed 262144
+are both failed ("Context size has been exceeded."). Do not switch to the split
+layout (2 x 131072) without a new ruling. Prove it with
+`gpumod llama-swap check-concurrency`. User guide:
+[docs/user-guide/concurrent-requests.md](../docs/user-guide/concurrent-requests.md).
+
 ## Embedding driver
 
 Embeddings on this host run under llama.cpp `--embedding`, not vLLM.

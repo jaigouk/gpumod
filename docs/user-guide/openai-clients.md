@@ -164,6 +164,13 @@ thinking-enabled models (see the gotcha above).
 
 ## Running several clients at once
 
+On the eGPU host, point every client at llama-swap's single LAN port
+(`http://<host>:7140/v1`, `model` = the preset id). Code mode answers 2 requests
+at once on a shared 262144-token context pool (`-kvu`), queues up to 32 and
+returns 429 beyond that. Read
+[Several clients on one port](concurrent-requests.md) for what the shared pool
+means for long sessions.
+
 On the multi-slot preset, all clients share the same base URL and are
 served **concurrently** — up to 3 in parallel, additional requests queue
 briefly. No per-client configuration differs. For persistent per-agent
@@ -181,6 +188,8 @@ the placeholder API key, the single-model `model` field, and budgeting
 
 ## Next steps
 
+- [Several clients on one port](concurrent-requests.md) — how code mode
+  serves concurrent clients and shares its context (`-kvu`)
 - [Multi-agent with cont-batching](multi-agent.md) — serve 3 concurrent
   clients from one model
 - [Pick a mode](../getting-started/pick-a-mode.md) — which model bundle

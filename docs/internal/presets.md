@@ -87,8 +87,8 @@ the template. See the [Multi-slot patterns](#multi-slot-patterns) section.
 
 ## Built-in presets
 
-gpumod ships 40+ presets in `presets/llm/`, `presets/vllm/`, and
-`presets/fastapi/`. The set below is representative; run
+gpumod ships 90+ presets in `presets/llm/`, `presets/embedding/`, and
+`presets/speech/`. The set below is representative; run
 `gpumod service list` for the full current catalog.
 
 ### LLM single-slot (one agent, full per-request bandwidth)
@@ -150,6 +150,16 @@ llama.cpp supports concurrent generation via `--parallel N --cont-batching`
 them. From the operator's perspective each multi-slot preset is still **one
 service / one systemd unit**; the multi-agent fan-out happens inside
 llama-server.
+
+**Shared or split context (`-kvu`).** Without `-kvu`, `context_size` is split
+evenly: each slot gets `context_size / N`, fixed. With `-kvu` the slots share
+one pool of `context_size`, so a single request can use all of it, but two
+requests both still generating that together exceed the pool are **both**
+failed by llama.cpp. Choose `-kvu` when one request must reach the full context
+and long sessions rarely overlap (code mode, gpumod-7ggy.2; the split layout was
+declined in gpumod-l25a). Choose split when every request must be guaranteed its
+share. Either way, pin `--cache-ram` explicitly (gpumod-m8gu). User-facing
+explanation: [Several clients on one port](../user-guide/concurrent-requests.md).
 
 Naming convention: append `-multi` (or `-multi-pN` for an explicit slot
 count) to the preset id.
