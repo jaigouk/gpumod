@@ -395,7 +395,7 @@ service id.
 Slot-progress watchdog for llama.cpp services: catches a server whose decode
 froze while `/health` still answers 200 (gpumod-4vcz). Services opt in with
 `unit_vars.slot_watchdog: alert | restart` (see the
-[presets reference](https://github.com/jaigouk/gpumod/blob/main/docs/internal/presets.md)).
+[presets reference](../internal/presets.md)).
 
 ### watchdog slots
 
@@ -468,7 +468,7 @@ Adding a member: add a `members` entry (the preset id, plus any `aliases`) to
 the routing file for a loopback preset, check it with `gpumod llama-swap render`,
 then run `gpumod llama-swap install --yes` in a GPU window. The whole
 procedure for a new preset, from sizing to routing, is
-[Create or change a preset or mode](https://github.com/jaigouk/gpumod/blob/main/docs/internal/presets-workflow.md).
+[Create or change a preset or mode](../internal/presets-workflow.md).
 
 The config is rendered from a routing file and the preset YAML files (the DB is
 not read). The routing file defaults to `routing/llama-swap.yaml` beside the

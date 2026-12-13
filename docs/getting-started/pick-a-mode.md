@@ -113,5 +113,5 @@ picking a mode is picking a *validated* VRAM budget, not just a model.
 - [OpenAI-compatible clients](../user-guide/openai-clients.md) — connect a
   client once your mode is up
 - [CLI Reference](cli.md#gpumod-mode) — `mode create` for your own bundles
-- [Create or change a preset or mode](https://github.com/jaigouk/gpumod/blob/main/docs/internal/presets-workflow.md#9-create-a-mode)
+- [Create or change a preset or mode](../internal/presets-workflow.md#9-create-a-mode)
   — build your own mode or preset when no bundled one fits
