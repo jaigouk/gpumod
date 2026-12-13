@@ -1,7 +1,7 @@
 ---
 title: Create or change a preset or mode
 description: The canonical how-to for adding or editing a gpumod preset or mode on the eGPU host — upstream recipe, llama.cpp v1.1.x flags, measured-peak VRAM sizing, the fit test, llama-swap routing and going live.
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 ---
 
 # Create or change a preset or mode
@@ -125,7 +125,11 @@ journalctl --user -u <id>.service | grep -i 'offloaded'
 
 `kv_cache_per_1k` is measured, not estimated, and carries a dated comment, for
 example `kv_cache_per_1k: 20  # measured 2026-12-03`. The bench-preset tests
-require the `# measured` comment.
+require the `# measured` comment. Before the first measured peak exists (a
+brand-new preset, section 5), write an estimate from the GGUF metadata and
+mark it as such, for example `kv_cache_per_1k: 110  # estimated from GGUF
+metadata, not measured yet`, and replace it with the measured value and dated
+comment after section 5.
 
 ---
 
@@ -144,7 +148,14 @@ require the `# measured` comment.
   each measurement (date, peak MiB, context, prompt length).
 - **Provisional `vram_mb`:** pick a value that lets real preflight pass on an
   idle card (`vram_mb + MTP overhead + 256 <= 23649`) so you can start the unit
-  and measure. Replace it in section 5.
+  and measure. Replace it in section 5. For a brand-new model, get the starting
+  number from the model registry: `gpumod model register <name> --source gguf
+  --file-path <path>`, then `gpumod model info <name> --context-size <ctx>`. It
+  reports the Base VRAM (weights only); for GGUF-sourced models it shows no
+  KV/1k (`-`), so add your own KV estimate (section 3) and roughly 300 MB of
+  compute buffers, then round up. The registry number is a starting point only
+  — section 5's measured peak replaces it. `gpumod model remove <name>` deletes
+  a scratch registry row.
 
 Example (from `presets/llm/qwen38-27b-pi-q4xl-mtp.yaml`):
 
@@ -273,6 +284,11 @@ hard-coded idle-free value or the code-default margin.
   working-tree YAML into the DB and re-render the unit. So an edit to a
   production preset goes live at the next start or mode switch: park
   production edits until you have a GPU window.
+- **Verify the sync took:** `gpumod service status <id>` (or
+  `gpumod service list --json`, which carries the ids — the `service list`
+  table shows display names only). Do not judge by the sync summary's
+  `inserted` counter: an insert through an extra preset dir is currently
+  reported as `unchanged` (gpumod-iqxz.1).
 - **Re-render everything** to catch preset-matrix bugs the unit tests miss:
 
   ```bash
@@ -298,7 +314,9 @@ request's `model` name to loopback gpumod units. A new member needs:
 
 1. A `members` entry in `routing/llama-swap.yaml`: `preset: <id>` (the preset
    id is the model name) plus any `aliases`. Members must be on loopback; the
-   render refuses others.
+   render refuses others. For a scratch or throwaway preset that must not go
+   into the repo's routing file, write the same shape into a scratch file and
+   use it for both commands below via `--routing <file>.yaml`.
 2. Check the rendered config:
 
    ```bash
