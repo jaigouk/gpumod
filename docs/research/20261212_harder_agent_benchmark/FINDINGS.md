@@ -536,6 +536,37 @@ the suites use stdlib + pytest, which is already in the tree under MIT.
 - **The 200K tier excludes the pi arm** (163,840 ctx), so the C comparison against pi covers
   only two tiers.
 
+## Addendum 2026-12-13: pilot outcome (gpumod-t7rl)
+
+The E4 pilot ran on 2026-12-13 on the eGPU host. Results:
+[docs/benchmarks/20261212_hard_suite_pilot](https://github.com/jaigouk/gpumod/blob/main/docs/benchmarks/20261212_hard_suite_pilot/README.md).
+
+**Operator rulings changed the arms, and two other things.**
+- **Arms.** The pilot evaluated the prod code-mode preset
+  `swift-qwen4-35b-gsq-iq3xxs-xhigh-code` against its Swift bench twin
+  `swift-qwen4-35b-gsq-iq3xxs-xhigh`. The pi arm planned in E4 was dropped. A first attempt
+  on pi was aborted and its data discarded.
+- **R-proj.** The suite B projection is max(sd A, sd C), not sd A alone.
+- **R-knob.** Knob actions are recorded only; no family file was edited.
+
+| Suite | n paired | code preset | bench twin | diff sd | s/item |
+|---|---|---|---|---|---|
+| A (H1-H5 x 4) | 20 | 0.978 | 0.817 | 0.315 | 46-56 |
+| C (64k + 128k) | 20 | 1.000 | 1.000 | 0.000 | 44 |
+
+What this means for the design:
+
+- **Suite A works on the incumbent but nearly saturates on the code preset.**
+  - The bench twin's H1-H3 means range from 0.56 to 0.78.
+  - All five family means on the code preset are above 0.80.
+  - The measured paired sd (0.315) is close to the Q4 planning value. At margin 0.10, that sd gives n = 62.
+- **Suite C, as built, is saturated at 64k and 128k for both arms.**
+  - The 2-3 hop chains with decoys do not separate these arms.
+  - The levers are the 200K tier, deeper chains, and more sub-questions per item. Both arms fit 262,144 ctx, so the 200K tier is runnable.
+- **R-E6 is GO** (0.315 <= 0.35), and suite B was built (gpumod-evnw): four from-scratch families, run in a bwrap sandbox with no network.
+  - It has not been run on GPU yet.
+  - Given the saturation above, B's tasks have to sit above suite A's difficulty for B to be informative.
+
 ## Sources
 
 - `src/gpumod/benchmarks/stats.py`: `n_paired_ni`, `n_binomial_ni`, `paired_*`.
