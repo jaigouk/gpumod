@@ -217,22 +217,32 @@ Tool: `fetch_model_config(repo_id="mistralai/Devstral-Small-2505")`
 **2. Generate preset**
 
 ```
-You: "Generate a preset with 32K context on port 8000"
+You: "Generate a preset for the Q4_K_M GGUF with 32K context"
 ```
 
-Tool: `generate_preset`
+Tool: `generate_preset(repo_id="unsloth/Devstral-Small-2505-GGUF", gguf_file="Devstral-Small-2505-Q4_K_M.gguf", context_size=32768)`
+
+The tool always writes a `llamacpp` preset (the GGUF is served by
+llama-server). The returned `preset` string looks like this (abridged):
 
 ```yaml
-id: devstral-small
-driver: vllm
-port: 8000
-vram_mb: 16000
-model_id: mistralai/Devstral-Small-2505
+id: devstral-small-2505
+driver: llamacpp
+port: 8080
+vram_mb: 8192
+context_size: 32768
+model_id: unsloth/Devstral-Small-2505-GGUF
+model_path: $HOME/bin/models/Devstral-Small-2505-Q4_K_M.gguf
 unit_vars:
-  max_model_len: 32768
+  models_dir: $HOME/bin/models
+  n_gpu_layers: 999
+  ctx_size: 32768
 ```
 
-The generated `vram_mb` is an **estimate**. Before the preset goes into a mode,
+The tool takes no port or VRAM argument: edit `port` (default 8080) before you
+sync, and download the GGUF to `$HOME/bin/models/`.
+
+The generated `vram_mb` (always 8192) is a **placeholder**, not an estimate. Before the preset goes into a mode,
 replace it with a measured peak (`vram_mb = ceil10(peak + 300)`) as described in
 [Create or change a preset or mode](../internal/presets-workflow.md#5-measure-the-peak-then-size-vram_mb).
 

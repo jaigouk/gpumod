@@ -1,7 +1,7 @@
 ---
 title: gpumod CLI Reference
 description: Complete command reference for gpumod — status, service, mode, simulate, model, template, plan, and tui commands for GPU service management.
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 ---
 
 # CLI Reference
@@ -224,7 +224,9 @@ against the DB and inserts new modes or updates changed ones. Calculates
 total VRAM from member service VRAM values, counting only discrete-GPU
 services (iGPU/Vulkan sidecars use system RAM). **Run this after editing any
 mode YAML file or after `template install-all` re-renders service units —
-otherwise `mode switch` may target the stale service set.**
+otherwise `mode switch` may target the stale service set.** It syncs the
+presets first (mode VRAM is read from the services table), without printing a
+preset summary; the printed counts are the mode sync's own work.
 
 ```bash
 gpumod mode sync
@@ -851,7 +853,10 @@ Manage service presets.
 
 Sync YAML preset files into the database. Compares each preset YAML
 against the DB and inserts new services or updates changed ones.
-Unchanged services are skipped.
+Unchanged services are skipped. The printed counts are this command's own work
+(inserted, updated, unchanged, deleted), followed by a warning for any service
+a sync kept instead of deleting (see [What a sync deletes](#what-a-sync-deletes)).
+It then syncs the modes too, without printing a mode summary.
 
 ```bash
 # Sync presets using the default database
