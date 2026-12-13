@@ -1,6 +1,7 @@
 ---
 title: Getting Started with gpumod
 description: Install gpumod, initialize the database, and manage GPU services with uv on Linux/NVIDIA systems.
+last_reviewed: 2026-12-13
 ---
 
 # Getting Started
@@ -148,3 +149,15 @@ gpumod tui
 ```
 
 See the [CLI Reference](cli.md) for all available commands.
+
+## Pointing Clients at the Models
+
+Clients do not talk to llama.cpp units directly. [llama-swap](https://github.com/mostlygeek/llama-swap)
+runs as the infrastructure unit in front of them and listens on one LAN port,
+**:7140**: OpenAI-compatible clients send their requests there with a `model`
+name, and llama-swap routes to the right member. See
+[Pick a mode](pick-a-mode.md) for choosing a bundle of services,
+[Several clients on one port](../user-guide/concurrent-requests.md) for how the
+port serves many clients at once, and
+[Create or change a preset or mode](../internal/presets-workflow.md) for the full
+procedure to add a new model as a preset and a mode.
