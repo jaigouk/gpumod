@@ -283,12 +283,18 @@ def sync_modes_cmd(
     """
     from pathlib import Path
 
-    from gpumod.cli import cli_context, error_handler, run_async
+    from gpumod.cli import _kept_message, cli_context, error_handler, run_async
     from gpumod.templates.modes import sync_modes
+    from gpumod.templates.presets import sync_presets
 
     async def _cmd() -> None:
         resolved_path = Path(db_path) if db_path is not None else None
-        async with cli_context(db_path=resolved_path) as ctx:
+        # gpumod-iqxz.1: no_sync so this command's summary counts what it did,
+        # not what cli_context's auto-sync already did (init, gpumod-hs69.19).
+        async with cli_context(db_path=resolved_path, no_sync=True) as ctx:
+            # gpumod-hs69.27: presets first — mode sync reads the services table.
+            # Unprinted; only the mode summary is user-facing.
+            await sync_presets(ctx.db, ctx.preset_loader)
             result = await sync_modes(ctx.db, ctx.mode_loader)
 
             _console.print(
@@ -298,6 +304,8 @@ def sync_modes_cmd(
                 f"{result.unchanged} unchanged, "
                 f"{result.deleted} deleted."
             )
+            if result.deletes_skipped:
+                _console.print(f"[yellow]{_kept_message(result, 'mode')}[/yellow]")
 
             if result.warnings:
                 _console.print("[yellow]Warnings:[/yellow]")
