@@ -23,11 +23,29 @@ def _project_root() -> Path:
     raise RuntimeError(msg)
 
 
+def _probe_interpreter(candidate: str) -> bool:
+    """A candidate qualifies only if it is 3.13 and has pytest importable."""
+    # A broken candidate (bad shebang, wedged interpreter) must fail the probe,
+    # not escape _pinned_python() as a traceback.
+    try:
+        out = subprocess.run(  # noqa: S603
+            [candidate, "-c", "import sys, pytest; print(sys.version_info[:2])"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        # TimeoutExpired is a SubprocessError, not an OSError.
+        return False
+    return out.returncode == 0 and out.stdout.strip() == "(3, 13)"
+
+
 @lru_cache(maxsize=1)
 def _pinned_python() -> str:
     """Path of the pinned Python 3.13 interpreter used to run pytest."""
     found = shutil.which(f"python{_PINNED_PYTHON_VERSION}")
-    if found:
+    if found and _probe_interpreter(found):
         return found
     uv = shutil.which("uv")
     if uv is None:
@@ -56,7 +74,7 @@ def _pinned_python() -> str:
         prefix = Path(out.stdout.strip().splitlines()[-1])
         for name in (f"python{_PINNED_PYTHON_VERSION}", "python"):
             candidate = prefix / "bin" / name
-            if candidate.is_file():
+            if candidate.is_file() and _probe_interpreter(str(candidate)):
                 return str(candidate)
     msg = (
         f"pinned Python {_PINNED_PYTHON_VERSION} interpreter for PytestValidator not found: "
@@ -147,6 +165,16 @@ class PytestValidator:
                     tests_passed=0,
                     tests_total=0,
                     error="Timeout: code execution exceeded time limit",
+                )
+            except OSError as e:
+                # The message stays path-free: str(e) can carry the interpreter path
+                # into triage JSON committed to this public repo.
+                return ValidationResult(
+                    passed=False,
+                    pass_rate=0.0,
+                    tests_passed=0,
+                    tests_total=0,
+                    error=f"interpreter spawn failed: {type(e).__name__}",
                 )
             except Exception as e:
                 return ValidationResult(

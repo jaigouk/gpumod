@@ -5,6 +5,184 @@ TDD Phase: RED - Write failing tests first.
 
 from __future__ import annotations
 
+import pytest
+
+from gpumod.benchmarks.coding.levels import _pinned_python
+
+
+@pytest.fixture(autouse=True)
+def _clear_pin_cache() -> None:
+    """Freeze and reset the lru_cache around every pin-resolution test."""
+    _pinned_python.cache_clear()
+    yield
+    _pinned_python.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# _pinned_python hardening tests (gpumod-szc9)
+# ---------------------------------------------------------------------------
+
+
+def test_pinned_python_rejects_interpreter_without_pytest(monkeypatch, tmp_path) -> None:
+    """A PATH interpreter without pytest fails the probe; the next candidate wins."""
+    import subprocess
+
+    from gpumod.benchmarks.coding import levels
+
+    env_bin = tmp_path / "bin"
+    env_bin.mkdir()
+    path_hit = env_bin / "path-python3.13"
+    env_python = env_bin / "python3.13"
+    for candidate in (path_hit, env_python):
+        candidate.touch()
+
+    fake_which = {"python3.13": str(path_hit), "uv": str(tmp_path / "uv")}
+    monkeypatch.setattr(levels.shutil, "which", fake_which.get)
+
+    def fake_run(argv, **kwargs):
+        if "pytest" in argv[2]:
+            # The PATH hit has no pytest: probe fails like "No module named pytest".
+            if argv[0] == str(path_hit):
+                return subprocess.CompletedProcess(
+                    argv, 1, stdout="", stderr="No module named pytest"
+                )
+            return subprocess.CompletedProcess(argv, 0, stdout="(3, 13)", stderr="")
+        # uv prefix resolution: print(sys.prefix)
+        return subprocess.CompletedProcess(argv, 0, stdout=f"{tmp_path}\n", stderr="")
+
+    monkeypatch.setattr(levels.subprocess, "run", fake_run)
+
+    assert _pinned_python() == str(env_python)
+
+
+def test_pinned_python_verifies_version(monkeypatch, tmp_path) -> None:
+    """The probe, not the filename, decides: a wrong-version candidate is rejected."""
+    import subprocess
+
+    from gpumod.benchmarks.coding import levels
+
+    env_bin = tmp_path / "bin"
+    env_bin.mkdir()
+    (env_bin / "python3.13").touch()
+    (env_bin / "python").touch()
+
+    fake_which = {"uv": str(tmp_path / "uv")}
+    monkeypatch.setattr(levels.shutil, "which", fake_which.get)
+
+    def fake_run(argv, **kwargs):
+        if "pytest" in argv[2]:
+            # bin/python3.13 reports the wrong version; bin/python reports the right one.
+            version = "(3, 12)" if argv[0].endswith("bin/python3.13") else "(3, 13)"
+            return subprocess.CompletedProcess(argv, 0, stdout=version, stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout=f"{tmp_path}\n", stderr="")
+
+    monkeypatch.setattr(levels.subprocess, "run", fake_run)
+
+    pin = _pinned_python()
+
+    assert pin == str(env_bin / "python")
+    assert pin.endswith("bin/python"), "resolution required the version probe"
+
+
+def test_pinned_python_missing_raises_path_free(monkeypatch, tmp_path) -> None:
+    """With no candidate anywhere the RuntimeError message contains no path."""
+    import subprocess
+
+    from gpumod.benchmarks.coding import levels
+
+    # Scenario 1: nothing on PATH at all.
+    monkeypatch.setattr(levels.shutil, "which", lambda _name: None)
+    with pytest.raises(RuntimeError) as excinfo:
+        _pinned_python()
+    assert "/" not in str(excinfo.value)
+
+    # Scenario 2: uv exists but its fallback resolves nothing usable.
+    monkeypatch.setattr(levels.shutil, "which", {"uv": str(tmp_path / "uv")}.get)
+    monkeypatch.setattr(
+        levels.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 1, stdout="", stderr=""),
+    )
+    with pytest.raises(RuntimeError) as excinfo:
+        _pinned_python()
+    assert "/" not in str(excinfo.value)
+
+
+def test_pinned_python_probe_broken_candidate_falls_through(monkeypatch, tmp_path) -> None:
+    """A PATH hit whose probe raises OSError falls through to the uv prefix candidate."""
+    import subprocess
+
+    from gpumod.benchmarks.coding import levels
+
+    env_bin = tmp_path / "bin"
+    env_bin.mkdir()
+    broken_path_hit = env_bin / "broken-python3.13"
+    prefix_python = env_bin / "python3.13"
+    broken_path_hit.touch()
+    prefix_python.touch()
+
+    fake_which = {"python3.13": str(broken_path_hit), "uv": str(tmp_path / "uv")}
+    monkeypatch.setattr(levels.shutil, "which", fake_which.get)
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == str(broken_path_hit):
+            # exec bit with a bad shebang: spawning the candidate raises OSError.
+            raise FileNotFoundError(2, "No such file or directory")
+        if "pytest" in argv[2]:
+            return subprocess.CompletedProcess(argv, 0, stdout="(3, 13)", stderr="")
+        # uv prefix resolution: print(sys.prefix)
+        return subprocess.CompletedProcess(argv, 0, stdout=f"{tmp_path}\n", stderr="")
+
+    monkeypatch.setattr(levels.subprocess, "run", fake_run)
+
+    assert _pinned_python() == str(prefix_python)
+
+
+def test_pinned_python_probe_hang_rejected(monkeypatch, tmp_path) -> None:
+    """A wedged interpreter that hangs the probe fails resolution with a path-free error."""
+    import subprocess
+
+    from gpumod.benchmarks.coding import levels
+
+    env_bin = tmp_path / "bin"
+    env_bin.mkdir()
+    (env_bin / "python3.13").touch()
+
+    fake_which = {"python3.13": str(env_bin / "python3.13"), "uv": str(tmp_path / "uv")}
+    monkeypatch.setattr(levels.shutil, "which", fake_which.get)
+
+    def fake_run(argv, **kwargs):
+        # Every probe (both the PATH hit and the uv prefix candidates) wedges.
+        if len(argv) > 2 and "pytest" in argv[2]:
+            raise subprocess.TimeoutExpired(argv[0], 60)
+        # uv prefix resolution: print(sys.prefix)
+        return subprocess.CompletedProcess(argv, 0, stdout=f"{tmp_path}\n", stderr="")
+
+    monkeypatch.setattr(levels.subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        _pinned_python()
+    assert "/" not in str(excinfo.value)
+
+
+def test_validator_spawn_oserror_sanitized(monkeypatch) -> None:
+    """An OSError at spawn names the exception type only, with no machine path."""
+    from gpumod.benchmarks.coding import levels
+
+    monkeypatch.setattr(levels, "_pinned_python", lambda: "/opt/fake/pinned/python3.13")
+
+    def fake_run(argv, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(levels.subprocess, "run", fake_run)
+
+    result = levels.PytestValidator().validate("x = 1", "def test_ok(): pass")
+
+    assert result.passed is False
+    assert result.error == "interpreter spawn failed: FileNotFoundError"
+    assert "/" not in (result.error or "")
+
+
 # ---------------------------------------------------------------------------
 # LevelDefinition tests
 # ---------------------------------------------------------------------------
