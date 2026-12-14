@@ -69,6 +69,17 @@ Per-level pass counts (of N iterations) and mean score.
 > results are not re-scored: `result_qwen36-27b-mtp-q4.json`, the artifacts and every number on
 > this page are as first graded. Verdict unchanged: qwen36-27b-mtp-q4 stays near-parity with gemma
 > on coding but loses on TPS and AgentWorld, so it is not a daily-driver replacement.
+>
+> **Erratum (gpumod-bnbi, grader-fix, 2026-12-14):** all 22 stored-fail levels in this bench are
+> grader-fix rows (gpumod-hs69.33: unfenced Python content now graded; gpumod-a7v7: longest
+> parsing fence replaces first-fence-wins; source:
+> `docs/research/20261214_grader_corpus_stored_vs_v1/`). Under the current grader the coding
+> scores correct to: laguna-xs-2.1-q4km 71.0 → 92.7 (per-level L1 15/15, L2 11/15, L3 15/15,
+> L5 14/15), qwen36-35b-a3b-mtp-iq4xs 91.0 → 98.3 (ties gemma4-26b-a4b-qat-q4's 98.3),
+> qwen36-27b-mtp-q4 94.7 → 96.3. The phrases "coding-quality step-down" (qwen36-35b-a3b-mtp)
+> and "disappoints on coding" (laguna-xs) in this README no longer hold. Stored results are
+> not re-scored and every original number above stays as first graded. Verdict unchanged:
+> KEEP gemma4-26b-a4b-qat-q4 stands on AgentWorld (38.6 vs at most 30.7).
 
 ## AgentWorldBench (world-modeling)
 
