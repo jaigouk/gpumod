@@ -67,6 +67,14 @@ Per-level pass counts (of N iterations) and mean score.
 > not re-scored: `result_ornith1-9b-q8.json`, the artifacts and every number on this page are as
 > first graded. Verdict unchanged: ornith1-9b-q8 still trails both Gemma arms on coding and
 > world-modeling and is not a daily-driver upgrade.
+>
+> **Erratum (gpumod-z7pb, 2026-12-14):** The "L1 runaways" attribution above for
+> `ornith1-35b-q4km` was a grader artifact, not generation runaways. 5 of the 6 L1 failures
+> (iter_01, 02, 11, 12, 14) are grader-fix rows (gpumod-a7v7: the first fence of the reasoning
+> was a draft). Corrected under the current grader: ornith1-35b-q4km L1 9/15 → 14/15, coding
+> mean 90.0 → 98.3; ornith1-9b-q8 coding mean 88.0 → 89.7 (iter_11 L1 also passes). Stored
+> results are not re-scored; the table above keeps the as-first-graded numbers. Verdict
+> unchanged: ornith1-35b-q4km still has no edge over Gemma 26B (99.3).
 
 ## AgentWorldBench (world-modeling)
 
