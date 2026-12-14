@@ -97,6 +97,19 @@ The per-level pattern is counterintuitive — acing the *harder* L3/L4 while flu
 - **L5 (composition) is a genuine miss: 0/15.** The hardest level (compose `Job` + `RetryPolicy` + `JobQueue`, source-inspected) never passed. This is a real capability gap, consistent with the peers' near-perfect L5.
 - **Net read:** AgentWorld can write correct standalone data structures (L3/L4 = 15/15) but is weakly aligned with instruct-style interface conventions and cannot do the multi-component composition the peers handle. That is exactly what you'd expect from an **environment-simulation world model** rather than a code/instruct model.
 
+> **Erratum (gpumod-yxi4, 2026-12-14):** 37 of agentworld-35b-a3b-q4's failed levels above were
+> grader artifacts (class grader-fix, see
+> [docs/research/20261214_grader_corpus_stored_vs_v1/FINDINGS.md](../../research/20261214_grader_corpus_stored_vs_v1/FINDINGS.md)),
+> not real misses: the model writes unfenced code in the `content` field, and the pre-gpumod-hs69.33
+> normaliser graded reasoning+content together (a draft fence from the reasoning). Under the current
+> grader those levels pass: L1 15/15, L2 13/15, L5 15/15, coding mean 50.0 → 96.7 — so the
+> "AgentWorld is not a coding model" premise above rests on grading artifacts. The peers also gain
+> under the current grader: qwen36-35b-a3b 98.67 → 100.0, qwen36-35b-a3b-mtp-iq4xs 96.67 → 100.0;
+> gemma stays 100. Stored results, artifacts and every number on this page are as first graded and
+> are not re-scored. Operator ruling, verbatim: the "do not adopt" recommendation STANDS — the 50.0
+> premise is gone, but AgentWorld is still last on coding (96.7 vs 100) and it is a world model not
+> built for agent/code modes.
+
 ## Methodology caveats
 
 - **AgentWorld is off-domain.** It is a "native language world model" for long-horizon environment simulation; a coding suite measures something it was not built for. The 50/100 quantifies "don't use it for code," not "the model is bad."
