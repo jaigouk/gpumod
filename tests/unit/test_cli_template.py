@@ -14,6 +14,7 @@ from gpumod.cli_template import _build_settings, _get_unit_name
 from gpumod.models import DriverType, Service
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 runner = typer.testing.CliRunner()
@@ -244,6 +245,20 @@ class TestTemplateGenerate:
 class TestTemplateInstall:
     """Tests for `gpumod template install <service_id>` command."""
 
+    @pytest.fixture(autouse=True)
+    def _no_real_systemctl(self) -> Iterator[None]:
+        """gpumod-qgh9: never shell out to the host's systemd from these tests.
+
+        Simulates a host without ``systemctl`` (a container, a CI runner without a
+        user bus): a test that forgets to stub ``_daemon_reload`` fails everywhere,
+        instead of passing on a dev box by running a real ``daemon-reload``.
+        """
+        with patch(
+            "gpumod.cli_template.subprocess.run",
+            side_effect=FileNotFoundError(2, "No such file or directory", "systemctl"),
+        ):
+            yield
+
     def test_template_install_writes_unit_file(self) -> None:
         import tempfile
         from pathlib import Path
@@ -262,6 +277,7 @@ class TestTemplateInstall:
                     "gpumod.cli_template._SYSTEMD_UNIT_DIR",
                     install_dir,
                 ),
+                patch("gpumod.cli_template._daemon_reload"),
             ):
                 result = runner.invoke(app, ["template", "install", "svc-1", "--yes"])
 
@@ -378,6 +394,7 @@ class TestTemplateInstall:
                     "gpumod.cli_template._SYSTEMD_UNIT_DIR",
                     install_dir,
                 ),
+                patch("gpumod.cli_template._daemon_reload"),
             ):
                 result = runner.invoke(app, ["template", "install", "svc-1", "--yes"])
 
@@ -414,6 +431,7 @@ class TestTemplateInstall:
                     "gpumod.cli_template._SYSTEMD_UNIT_DIR",
                     install_dir,
                 ),
+                patch("gpumod.cli_template._daemon_reload"),
             ):
                 result = runner.invoke(app, ["template", "install", "svc-1", "--yes"])
 
