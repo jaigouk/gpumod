@@ -60,6 +60,12 @@ Per-level pass counts (of N iterations) and mean score.
 > not re-scored: `result_laguna-s-2.1-q2kxl.json`, the artifacts and every number on this page are
 > as first graded. Verdict unchanged: laguna-s-2.1-q2kxl still loses to gemma4-26b-a4b-qat-q4 on
 > coding, TPS and AgentWorld.
+>
+> **Erratum (gpumod-qeh0, grader-fix, 2026-12-14):** `laguna-s-2.1-q2kxl/iter_14/L1` was stored as a
+> SyntaxError, but it is a grader-fix row (gpumod-a7v7): the stored code passes under both the
+> fence-v1 and fence-v2 rules, re-validated 2026-12-14 under Python 3.13. Corrected: L1 13/15 → 14/15;
+> coding mean 77.0 → 78.7. Stored results are not re-scored. Verdict unchanged: laguna-s-2.1-q2kxl
+> still loses on every axis.
 
 ## AgentWorldBench (world-modeling)
 
