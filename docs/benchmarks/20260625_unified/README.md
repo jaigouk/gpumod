@@ -95,6 +95,8 @@ Per-level pass counts (of 15 iterations) and mean score.
 
 The 26 B is effectively saturated (one L5 miss in 75 level-attempts). The 2.3 B is **respectable for its size** — it holds L1 and L4 outright and only collapses on L5 (multi-component composition, the hardest level). The σ 19.86 reflects that L2/L3/L5 are coin-flips for it.
 
+> **Erratum (gpumod-q59w, 2026-12-14):** The E2B coding score of **80.3** above is stated as the fine-tune retention baseline/floor. Of its stored-fail L3 rows, two (iter_01, iter_08) are grader-fix rows (gpumod-hs69.33: unfenced content) that pass under the current grader, so the corrected retention baseline is **83.7** (80.3 + the two recovered L3 passes). A third row, iter_08 L2, passes only under Python 3.14 (its annotation names an unbound `Callable`) and is **NOT counted** — see the interpreter-dependence follow-up. Source: `docs/research/20261214_grader_corpus_stored_vs_v1/` (gpumod-6csp).
+
 ## AgentWorldBench (world-modeling)
 
 Five-dimensional reference-grounded judge, 0-100 per domain. **n = 2 per domain (14 total)** — treat per-domain cells as texture; the **Overall** column (n=14) is the robust signal.
