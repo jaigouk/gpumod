@@ -37,6 +37,9 @@ Descriptive results (no decision power):
 Errata / context:
 
 1. **One of the three failed levels is partial credit scored 0** (the grading-script artifact family disclosed in 20261210): K it3 L5 (4/5 tests, 0/10). The other two are genuine: pi it3 L1 (its code did not terminate; execution timeout) and S-x it3 L3 (0/3 tests). Stored results are not re-scored. Re-scoring K's level would not change anything; K is never adoptable.
+
+   > **Erratum (gpumod-07zz, 2026-12-14):** K's miss is not part of an artifact family. `qwen4-35b-gsq-iq3xxs-xhigh-mtp/iter_03/L5` was graded at run time by fence-v2 on its only answer fence (stored grade: rule `first_python`, fence 0 of 1) and passed 4/5 tests: a genuine failure. All three failed levels in this screen are genuine. The 20261210 "artifact family" this item points to was itself corrected (gpumod-ckpk, and gpumod-07zz in that bench's verdict section): two of its three misses were fence-selection errors, the third a real failure. Stored results are not re-scored, and the item above stays as first written. Nothing changes: K is a knowledge arm and is never adoptable.
+
 2. **This is the screen report, not a final run.** 5 iterations per arm (25 levels). Nothing is A1-eligible, so no final round follows.
 3. pi scores AW 52.1 here, against 58.9 in 20261210 and 53.6 in the 20261211 nvdriver report, under the same `non_thinking` recipe. At n = 14 the paired standard error is about 6–8 points, so S-h's 9.6-point gap is about 1.2–1.6 SE: directional, not conclusive. A1 is a rule on means and was applied as written.
 4. **pi ran 163840 ctx with MTP n2; the Qwen4 arms ran 262144 ctx with MTP n1.** That is the adopted block from the smoke ladder (probe M), the same for all three Qwen4 arms. The A1 speed caps compare time to a finished answer, so each arm's drafting setup is part of what is measured.
