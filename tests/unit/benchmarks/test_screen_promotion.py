@@ -324,3 +324,54 @@ def test_paths_stored_relative(tmp_path: Path) -> None:
     data = json.loads(out.read_text())
     assert data["probes"] == "bench/smoke/probes.jsonl"
     assert str(tmp_path) not in out.read_text()
+
+
+# ---------------------------------------------------------------------------
+# gpumod-t7x0: --check refuses a non-pre-registered allowance / floor; the rule
+# string follows the allowance
+# ---------------------------------------------------------------------------
+
+
+def test_cli_check_refuses_non_preregistered_aw_allowance(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    d, probes = _bench()
+    out = d / "promotion.json"
+    assert main([*_write_args(d, probes, out), "--aw-allowance", "20"]) == 0
+    capsys.readouterr()
+
+    assert main(["--results-dir", str(d), "--check", str(out)]) == 1
+    err = capsys.readouterr().err
+    assert "aw_allowance" in err
+    assert "is not the pre-registered" in err
+
+
+def test_cli_check_refuses_non_preregistered_ctx_floor(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    d, probes = _bench()
+    out = d / "promotion.json"
+    assert main([*_write_args(d, probes, out), "--ctx-floor", "65536"]) == 0
+    capsys.readouterr()
+
+    assert main(["--results-dir", str(d), "--check", str(out)]) == 1
+    err = capsys.readouterr().err
+    assert "ctx_floor" in err
+    assert "is not the pre-registered" in err
+
+
+def test_cli_check_accepts_deliberate_deviation_with_flag() -> None:
+    d, probes = _bench()
+    out = d / "promotion.json"
+    assert main([*_write_args(d, probes, out), "--aw-allowance", "20"]) == 0
+    assert json.loads(out.read_text())["rule"] == "screen:25/25+E2+AW>=pi-20"
+
+    assert main(["--results-dir", str(d), "--check", str(out), "--aw-allowance", "20"]) == 0
+
+
+def test_rule_string_follows_aw_allowance() -> None:
+    pi = _pi()
+    t06 = _load(T06, _coding(_ALL), _aw(60.0))
+    probes = "smoke/probes.jsonl"
+    assert promote(pi, [t06], aw_allowance=20).to_file(probes).rule == "screen:25/25+E2+AW>=pi-20"
+    assert promote(pi, [t06]).to_file(probes).rule == "screen:25/25+E2+AW>=pi-10"

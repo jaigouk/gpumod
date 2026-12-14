@@ -48,7 +48,8 @@ restores the stored one):
   registered before that screen ran: PASS + E2 as here, but E1 gets a 10-point
   allowance (``AW >= AW(pi) - 10``) and the speed caps are inclusive ``Tc <= 2x``
   and ``Ta <= 2x``. Knowledge arms (``--knowledge-arm``, e.g. the S2 pi-xhigh arm)
-  are measured but never adoptable.
+  are measured but never adoptable; ``--from-verdict`` restores them from their
+  ``KNOWLEDGE_REASON``.
 
 Usage::
 
@@ -617,6 +618,23 @@ def _collect_stamps(
     return stamps
 
 
+def refuse_unregistered(path: Path, *fields: tuple[str, float, float | None, float]) -> str:
+    """The refusal for a value read from ``path`` that is not the pre-registered one.
+
+    Each field is ``(name, value, flag, preregistered)``; ``flag`` is the CLI value
+    (``None`` when absent). A value taken from the file (no flag) that differs from
+    the pre-registered one is refused; passing the flag makes the deviation deliberate
+    (gpumod-t7x0). Returns the stderr text, or ``""`` when nothing is refused.
+    """
+    lines = [
+        f"MISMATCH {path}: {name} {value:g} is not the pre-registered {pre:g}; "
+        f"pass --{name.replace('_', '-')} {value:g} to check a deliberate deviation\n"
+        for name, value, flag, pre in fields
+        if flag is None and value != pre
+    ]
+    return "".join(lines)
+
+
 def json_diff(expected: dict[str, Any], actual: dict[str, Any], prefix: str = "") -> list[str]:
     diffs: list[str] = []
     for key in sorted(set(expected) | set(actual)):
@@ -647,8 +665,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.ctx_floor is not None
             else (prior.ctx_floor if prior else CTX_FLOOR)
         )
+        if prior is not None:
+            refusal = refuse_unregistered(
+                args.from_verdict, ("ctx_floor", ctx_floor, args.ctx_floor, CTX_FLOOR)
+            )
+            if refusal:
+                sys.stderr.write(refusal)
+                return 1
         rule = args.rule or (prior.rule if prior else RULE)
-        knowledge = args.knowledge_arms or []
+        knowledge = args.knowledge_arms or (
+            [a for a, arm in prior.arms.items() if KNOWLEDGE_REASON in arm.reasons]
+            if prior
+            else []
+        )
         probes_path = args.probes or (
             Path(prior.probes) if prior else args.results_dir / "smoke" / "probes.jsonl"
         )

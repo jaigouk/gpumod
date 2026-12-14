@@ -832,7 +832,7 @@ def test_ru5q_cli_writes_and_reproduces(tmp_path: Path) -> None:
     assert main(_ru5q_args(d, probes, out)) == 0
     data = json.loads(out.read_text())
     assert data["rule"] == RU5Q
-    # --from-verdict restores the rule; the knowledge arm must be passed again.
+    # --from-verdict restores the rule and the knowledge arms; passing one again is accepted.
     check = [
         "--results-dir",
         str(d),
@@ -844,3 +844,43 @@ def test_ru5q_cli_writes_and_reproduces(tmp_path: Path) -> None:
         str(out),
     ]
     assert main(check) == 0
+
+
+# ---------------------------------------------------------------------------
+# gpumod-t7x0: --from-verdict refuses a non-pre-registered ctx_floor and restores
+# knowledge arms
+# ---------------------------------------------------------------------------
+
+
+def test_cli_from_verdict_refuses_non_preregistered_ctx_floor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    d, probes = _bench(tmp_path)
+    out = tmp_path / "verdict.json"
+    assert main([*_write_args(d, probes, out), "--ctx-floor", "65536"]) == 0
+    capsys.readouterr()
+
+    args = ["--results-dir", str(d), "--probes", str(probes)]
+    assert main([*args, "--from-verdict", str(out), "--check", str(out)]) == 1
+    err = capsys.readouterr().err
+    assert "ctx_floor" in err
+    assert "is not the pre-registered" in err
+
+
+def test_cli_from_verdict_accepts_explicit_ctx_floor(tmp_path: Path) -> None:
+    d, probes = _bench(tmp_path)
+    out = tmp_path / "verdict.json"
+    assert main([*_write_args(d, probes, out), "--ctx-floor", "65536"]) == 0
+
+    args = ["--results-dir", str(d), "--probes", str(probes), "--ctx-floor", "65536"]
+    assert main([*args, "--from-verdict", str(out), "--check", str(out)]) == 0
+
+
+def test_cli_from_verdict_restores_knowledge_arms(tmp_path: Path) -> None:
+    d, probes = _bench(tmp_path)
+    out = tmp_path / "verdict.json"
+    assert main([*_write_args(d, probes, out), "--knowledge-arm", Q]) == 0
+    assert v.KNOWLEDGE_REASON in json.loads(out.read_text())["arms"][Q]["reasons"]
+
+    args = ["--results-dir", str(d), "--probes", str(probes)]
+    assert main([*args, "--from-verdict", str(out), "--check", str(out)]) == 0

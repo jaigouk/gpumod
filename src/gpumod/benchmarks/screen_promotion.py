@@ -42,13 +42,21 @@ from gpumod.benchmarks.verdict import (
     load_arm,
     load_probes,
     rank_key,
+    refuse_unregistered,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-RULE = "screen:25/25+E2+AW>=pi-10"
 AW_ALLOWANCE = 10.0
+
+
+def rule_for(aw_allowance: float) -> str:
+    """The promotion rule string; the one owner of its format (gpumod-t7x0)."""
+    return f"screen:25/25+E2+AW>=pi-{aw_allowance:g}"
+
+
+RULE = rule_for(AW_ALLOWANCE)
 MAX_FINALISTS = 2
 INCUMBENT_REASON = "incumbent: not subject to promotion"
 
@@ -108,7 +116,7 @@ class Promotion:
 
     def to_file(self, probes: str) -> PromotionFile:
         return PromotionFile(
-            rule=RULE,
+            rule=rule_for(self.aw_allowance),
             incumbent=self.incumbent,
             challengers=list(self.challengers),
             ctx_floor=self.ctx_floor,
@@ -232,6 +240,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.aw_allowance is not None
             else (prior.aw_allowance if prior else AW_ALLOWANCE)
         )
+        if prior is not None:
+            refusal = refuse_unregistered(
+                args.check,
+                ("aw_allowance", aw_allowance, args.aw_allowance, AW_ALLOWANCE),
+                ("ctx_floor", ctx_floor, args.ctx_floor, CTX_FLOOR),
+            )
+            if refusal:
+                sys.stderr.write(refusal)
+                return 1
         probes_path = args.probes or (
             Path(prior.probes) if prior else args.results_dir / "smoke" / "probes.jsonl"
         )
