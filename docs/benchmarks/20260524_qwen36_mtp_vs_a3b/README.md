@@ -97,6 +97,15 @@ Both MTP variants now sit firmly at the 90 ceiling. Enable has one 65 outlier an
 > graded. Verdict unchanged: 27B-MTP still loses to 35B-A3B-MTP on TPS and variance, and the
 > recommendation does not change.
 
+> **Erratum (gpumod-yu3z, 2026-12-14):** 5 stored-fail L1 levels in this folder are grader-fix rows
+> (gpumod-a7v7 / gpumod-hs69.33; see `docs/research/20261214_grader_corpus_stored_vs_v1/`). Under
+> corrected coding the four arm totals in this folder would read: qwen36-35b-a3b-mtp-iq4xs
+> 89.0 -> 90.7, -preserve 88.3 -> 90.0, -preserve.no-pinned 86.7 -> 90.0, qwen36-27b-mtp-q4
+> 87.3 -> 89.0. One further row, `qwen36-35b-a3b-mtp-iq4xs` iter_11 L5, is class other — a stored
+> pass on the pre-gpumod-pdtn L5 — and needs no correction. Stored results are not re-scored;
+> every number above is as first graded. Verdict unchanged: the swap to 35B-A3B-MTP preserve
+> stands.
+
 ### MTP-Specific Metrics
 
 | Model                            | n_max | Mean draft acceptance | Total drafts | Drafts accepted |
