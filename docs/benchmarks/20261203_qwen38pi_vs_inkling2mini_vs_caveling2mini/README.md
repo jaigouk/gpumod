@@ -116,6 +116,15 @@ names hs69.33, the fix). The original files are in git history.
 > `result_qwen36-27b-mtp-q4-b96k.json`, the artifacts, `REPORT.md`, `verdict.md` and every number
 > on this page are as first graded. Verdict unchanged: the verdict below does not rest on this
 > arm's single L4 level.
+>
+> **Erratum (gpumod-eig8, 2026-12-14):** `qwen36-27b-mtp-q4-b96k/iter_11/L1` was stored as a
+> fail by the gpumod-hs69.34 re-score above. It is a grader-fix row (gpumod-a7v7, the
+> longest-parsing-fence fix, landed after that re-score): both the fence-v1 and fence-v2
+> graders pass it, re-validated under Python 3.13 on 2026-12-14. Corrected: L1 14/15 → 15/15
+> and this arm's coding mean 96.0 → 97.7. This closes the gpumod-ckpk erratum above, which
+> restated no arm total. Stored results are not re-scored; every other number on this page is
+> as first graded. Verdict unchanged: coding is saturated and the pick rests on time to a
+> finished answer, not on this arm's coding mean.
 
 The 95% CI is mean ± t·s/√n over the 15 iteration scores and is not clipped at the 100-point
 maximum, so an upper bound can exceed 100 (101.9 for two arms below).
