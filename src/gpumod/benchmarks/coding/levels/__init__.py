@@ -2,11 +2,67 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
-import sys
 import tempfile
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
+
+_PINNED_PYTHON_VERSION = "3.13"
+# shortcut: pinned to 3.13, drop when the requires-python floor reaches 3.14 or
+# grade provenance records the interpreter
+
+
+def _project_root() -> Path:
+    """Walk up from this file to the directory holding pyproject.toml."""
+    for parent in Path(__file__).resolve().parents:
+        if (parent / "pyproject.toml").is_file():
+            return parent
+    msg = "pyproject.toml not found above the gpumod package"
+    raise RuntimeError(msg)
+
+
+@lru_cache(maxsize=1)
+def _pinned_python() -> str:
+    """Path of the pinned Python 3.13 interpreter used to run pytest."""
+    found = shutil.which(f"python{_PINNED_PYTHON_VERSION}")
+    if found:
+        return found
+    uv = shutil.which("uv")
+    if uv is None:
+        msg = (
+            f"pinned Python {_PINNED_PYTHON_VERSION} interpreter for PytestValidator not found: "
+            f"no python{_PINNED_PYTHON_VERSION} on PATH and no uv on PATH"
+        )
+        raise RuntimeError(msg)
+    out = subprocess.run(  # noqa: S603
+        [
+            uv,
+            "run",
+            "--python",
+            _PINNED_PYTHON_VERSION,
+            "--directory",
+            str(_project_root()),
+            "python",
+            "-c",
+            "import sys; print(sys.prefix)",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if out.returncode == 0 and out.stdout.strip():
+        prefix = Path(out.stdout.strip().splitlines()[-1])
+        for name in (f"python{_PINNED_PYTHON_VERSION}", "python"):
+            candidate = prefix / "bin" / name
+            if candidate.is_file():
+                return str(candidate)
+    msg = (
+        f"pinned Python {_PINNED_PYTHON_VERSION} interpreter for PytestValidator not found: "
+        f"no python{_PINNED_PYTHON_VERSION} on PATH and the uv fallback failed"
+    )
+    raise RuntimeError(msg)
 
 
 @dataclass
@@ -71,7 +127,7 @@ class PytestValidator:
             try:
                 result = subprocess.run(  # noqa: S603
                     [
-                        sys.executable,
+                        _pinned_python(),
                         "-m",
                         "pytest",
                         str(test_file),

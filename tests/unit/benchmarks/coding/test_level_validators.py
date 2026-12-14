@@ -275,3 +275,90 @@ class TestDefaultLevelPrompts:
             level = LEVEL_REGISTRY[level_num]
             assert len(level.prompt) >= 500, f"Level {level_num} prompt too short"
             assert "def test_" in level.test_code, f"Level {level_num} missing tests"
+
+
+# ---------------------------------------------------------------------------
+# Interpreter pin tests (gpumod-x91u)
+# ---------------------------------------------------------------------------
+
+# Canonical bad-annotation code (20260603 gemma4-12b row snippet): typing.Callable
+# rejects a bare list at def time on Python <= 3.13; 3.14 defers annotations (PEP 649).
+_BAD_ANNOTATION_CODE = (
+    "from typing import Callable\n\n\n"
+    "def run(cb: Callable[[dict]]) -> dict:\n"
+    "    return cb({'n': 1})\n"
+)
+
+
+def test_pytest_validator_pins_interpreter(monkeypatch, tmp_path) -> None:
+    """The pytest subprocess argv uses the pinned 3.13 binary, not sys.executable."""
+    import subprocess
+    import sys
+
+    from gpumod.benchmarks.coding import levels
+
+    pin = levels._pinned_python()
+    assert "3.13" in pin
+
+    captured = []
+
+    def fake_run(argv, **kwargs):
+        captured.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout="1 passed", stderr="")
+
+    monkeypatch.setattr(levels.subprocess, "run", fake_run)
+
+    result = levels.PytestValidator().validate(
+        "x = 1", "def test_ok():\n    from solution import x\n    assert x == 1\n"
+    )
+
+    assert result.passed is True
+    assert captured, "validate did not run a subprocess"
+    assert captured[0][0] == pin
+    assert captured[0][0] != sys.executable
+
+
+def test_annotation_split_by_interpreter(tmp_path) -> None:
+    """The same bad-annotation code fails under the pinned 3.13 and imports under 3.14."""
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from gpumod.benchmarks.coding.levels import PytestValidator, _pinned_python
+
+    pin = _pinned_python()
+
+    # Under the pinned 3.13 the validator fails the code: the annotation is
+    # evaluated at def time and importing the solution raises.
+    result = PytestValidator().validate(
+        _BAD_ANNOTATION_CODE,
+        "def test_run():\n    from solution import run\n    assert run({'n': 1}) == {'n': 1}\n",
+    )
+    assert result.passed is False
+    assert result.error is not None
+
+    # Import-level split, identical mechanism on both interpreters.
+    (tmp_path / "solution.py").write_text(_BAD_ANNOTATION_CODE)
+    run = subprocess.run
+    under_313 = run(
+        [pin, "-c", "import solution"],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        check=False,
+    )
+    assert under_313.returncode != 0
+    assert "TypeError" in under_313.stderr
+
+    py314 = shutil.which("python3.14")
+    if py314 is None:
+        pytest.skip("no Python 3.14 interpreter available")
+    under_314 = run(
+        [py314, "-c", "import solution"],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        check=False,
+    )
+    assert under_314.returncode == 0, under_314.stderr
