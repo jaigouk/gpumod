@@ -35,6 +35,16 @@ agent-style tasks. See [Verdict](#verdict). Tables and charts: [REPORT.md](REPOR
 > `verdict-section.md`, `verdict.json` and every number on this page are as first graded.
 > Verdict unchanged: KEEP pi; GSQ high still misses the world-modeling bar (46.4 < 48.93), and no
 > Qwen4 arm meets it.
+>
+> **Erratum (gpumod-vzb2, 2026-12-14):** The test counts in the preceding erratum are wrong. The
+> stored validations say: pi `qwen38-27b-pi-q4xl-mtp-nb/iter_03/L4` is tests_passed **1 of 2**
+> (`screen/result_qwen38-27b-pi-q4xl-mtp-nb.json`, iterations[2].levels[3]), and GSQ high
+> `qwen4-35b-gsq-iq3xxs/iter_04/L2` is tests_passed **2 of 3**
+> (`screen/result_qwen4-35b-gsq-iq3xxs.json`, iterations[3].levels[1]) — not 4/5 → 5/5 in either
+> case. The knock-on numbers in the preceding erratum were re-derived from the stored result JSONs
+> plus the grader-corpus fence-v2 regrade rows (both levels pass under fence-v2, rule
+> `final_self_contained`) and hold as stated: pi levels 24/25 → 25/25, coding 97.0 → 100.0; GSQ
+> high levels 24/25 → 25/25, coding 95.0 → 100.0. Verdict unchanged.
 
 ## What happened
 
