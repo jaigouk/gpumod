@@ -66,6 +66,18 @@ VRAM isolation: all other GPU-resident services stopped throughout. Only the mod
 
 Both ceilings are 90. The full -5.0 mean delta is accounted for by **3 extra 65s** in the heretic run — and all four heretic 65s come from L1 failures (same failure mode as the baseline's single 65).
 
+> **Erratum (gpumod-jcnj, 2026-12-14):** The -5.0 score gap above is a grader artifact, not a
+> model gap. All four heretic L1 failures (iter_01, 03, 04, 15) are grader-fix rows: the stored
+> content had no fence, so the run-time grader took the first fence of the reasoning (a draft)
+> and scored it 65. Under the current grader those four rows pass, so the heretic total is 90.0.
+> The baseline's single L1 65 (20260524 qwen36-35b-a3b-mtp-iq4xs-preserve iter_04) is also a
+> grader-fix row, so the baseline is 90.0 too. Corrected gap: **0.0**; the L1
+> "conversation accumulation" explanation in Key Finding 1 is not supported. The standalone L1
+> smoke (18/20 vs 19/20) is unaffected. The "Do not swap" recommendation rests on non-score
+> reasons — the Q3_K_L vs UD-IQ4_XS quant gap, the unaudited uncensored fine-tune, and the
+> -2.7pp draft acceptance — and we do not swap on those grounds. See
+> docs/research/20261214_grader_corpus_stored_vs_v1/ (FINDINGS.md, classes.jsonl).
+
 ### Level Pass Rates (15 iterations × 5 levels)
 
 | Level | Task | Pts | Baseline preserve | Heretic preserve |
