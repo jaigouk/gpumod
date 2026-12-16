@@ -10,12 +10,19 @@ from typing import Any
 
 @dataclass
 class LevelResult:
-    """Result for a single benchmark level."""
+    """Result for a single benchmark level.
+
+    ``invalid`` marks a generation truncated at the token/context wall
+    (``finish_reason == "length"``, gpumod-dkvl): it is NOT a legitimate 0 score
+    and must not be averaged in silently. Invalid levels are surfaced in the
+    report and excluded from the mean.
+    """
 
     level: int
     name: str
     points: int
     passed: bool
+    invalid: bool = False
 
 
 @dataclass
@@ -35,6 +42,11 @@ class BenchmarkResult:
     def levels_passed(self) -> int:
         """Number of levels passed."""
         return sum(1 for level in self.levels if level.passed)
+
+    @property
+    def n_invalid(self) -> int:
+        """Number of levels truncated at the wall (gpumod-dkvl)."""
+        return sum(1 for level in self.levels if level.invalid)
 
 
 def calculate_stats(scores: Sequence[int | float]) -> dict[str, float]:

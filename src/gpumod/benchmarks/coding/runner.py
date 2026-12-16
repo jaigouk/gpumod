@@ -192,6 +192,23 @@ class BenchmarkRunner:
                     ttft_seconds=duration * 0.1,  # Estimate TTFT as 10% of total
                 )
 
+            # gpumod-dkvl: a generation cut off at the token/context wall
+            # (finish_reason == "length") is an invalid sample, not a legitimate
+            # 0. Mark it invalid, skip the validator (the answer is incomplete),
+            # and let generate_report exclude it from the mean.
+            finish_reason = getattr(self._client, "last_finish_reason", None)
+            if finish_reason == "length":
+                level_results.append(
+                    LevelResult(
+                        level=level.level,
+                        name=level.name,
+                        points=0,
+                        passed=False,
+                        invalid=True,
+                    )
+                )
+                continue
+
             passed = level.validator(response)
             points = level.points if passed else 0
 
@@ -216,12 +233,29 @@ class BenchmarkRunner:
             msg = "No results. Call run() first."
             raise RuntimeError(msg)
 
-        scores = [r.total_score for r in self._results]
-        stats = calculate_stats(scores)
-        ci = calculate_confidence_interval(scores)
+        # gpumod-dkvl: iterations containing a truncated (invalid) level are
+        # excluded from the mean so a wall-cut generation is not averaged in as
+        # a legitimate 0. The exclusion count is surfaced in the report.
+        valid_results = [r for r in self._results if r.n_invalid == 0]
+        invalid_count = sum(r.n_invalid for r in self._results)
+        scores = [r.total_score for r in valid_results]
+        if scores:
+            stats: dict[str, float] | None = calculate_stats(scores)
+            ci: dict[str, float] | None = calculate_confidence_interval(scores)
+        else:
+            stats = None
+            ci = None
 
         # Aggregate metrics across iterations
         metrics = self._aggregate_metrics()
+
+        caveat = None
+        if invalid_count:
+            caveat = (
+                f"{invalid_count} level(s) truncated at the token/context wall "
+                "(finish_reason=='length') were excluded from the mean as invalid "
+                "samples, not scored as legitimate 0s."
+            )
 
         return {
             "model_id": self.config.model_id,
@@ -231,11 +265,15 @@ class BenchmarkRunner:
             "stats": stats,
             "confidence_interval": ci,
             "metrics": metrics,
+            "n_invalid": invalid_count,
+            "n_valid_iterations": len(valid_results),
+            "caveat": caveat,
             "results": [
                 {
                     "iteration": r.iteration,
                     "total_score": r.total_score,
                     "levels_passed": r.levels_passed,
+                    "n_invalid": r.n_invalid,
                 }
                 for r in self._results
             ],

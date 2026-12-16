@@ -69,6 +69,11 @@ class LlamaCppClient:
         # Thinking-mode models (Qwen3.6) emit chain-of-thought in
         # `message.reasoning_content`. Resets per call.
         self.last_reasoning_content: str = ""
+        # gpumod-dkvl: OpenAI ``finish_reason`` of the last response
+        # ("stop" | "length" | ...). "length" means the generation was cut off
+        # at the token/context wall, so it is an invalid sample, not a real 0.
+        # Resets per call.
+        self.last_finish_reason: str | None = None
 
     async def generate(self, prompt: str, **kwargs: Any) -> str:
         """Generate text from prompt.
@@ -97,6 +102,7 @@ class LlamaCppClient:
         self.last_timing = None
         self.last_usage = None
         self.last_reasoning_content = ""
+        self.last_finish_reason = None
 
         client = self._get_client()
         url = f"{self.base_url}/v1/chat/completions"
@@ -130,7 +136,43 @@ class LlamaCppClient:
         message: dict[str, Any] = choices[0].get("message", {})
         content: str = message.get("content", "") or ""
         self.last_reasoning_content = message.get("reasoning_content", "") or ""
+        # gpumod-dkvl: surface finish_reason so callers can flag truncated
+        # generations ("length") as invalid samples instead of real 0 scores.
+        self.last_finish_reason = choices[0].get("finish_reason")
         return content
+
+    async def get_n_ctx(self) -> int | None:
+        """Return the served context window (``n_ctx``) from ``/props``, else None."""
+        client = self._get_client()
+        try:
+            response = await client.get(f"{self.base_url}/props")
+            data = response.json()
+        except (httpx.HTTPError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        n_ctx = data.get("n_ctx")
+        if n_ctx is None:
+            cfg = data.get("config")
+            if isinstance(cfg, dict):
+                n_ctx = cfg.get("n_ctx")
+        return int(n_ctx) if isinstance(n_ctx, int) else None
+
+    async def warn_max_tokens_vs_ctx(self, max_tokens: int) -> str | None:
+        """gpumod-dkvl fix #3: warn when ``max_tokens`` meets/exceeds served ``n_ctx``.
+
+        Returns a warning string if the request budget meets/exceeds the served
+        context window (a misconfiguration that silently truncates), else None.
+        """
+        n_ctx = await self.get_n_ctx()
+        if n_ctx is None:
+            return None
+        if max_tokens >= n_ctx:
+            return (
+                f"max_tokens={max_tokens} >= served n_ctx={n_ctx}: request budget "
+                "meets/exceeds the context window - misconfiguration."
+            )
+        return None
 
     def _extract_timing(
         self,

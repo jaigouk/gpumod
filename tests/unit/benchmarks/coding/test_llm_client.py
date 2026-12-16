@@ -893,3 +893,64 @@ class TestNoModelFieldPinned:
         from gpumod.benchmarks.model_registry import ModelSpec
 
         assert "request_model" not in {f.name for f in dataclasses.fields(ModelSpec)}
+
+
+class TestLlamaCppClientFinishReason:
+    """gpumod-dkvl: finish_reason surfaced for truncation detection."""
+
+    @pytest.mark.asyncio
+    async def test_generate_surfaces_finish_reason(self) -> None:
+        from gpumod.benchmarks.coding.llm_client import LlamaCppClient
+
+        client = LlamaCppClient(base_url="http://localhost:8080")
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "choices": [{"message": {"content": "x"}, "finish_reason": "length"}]
+        }
+        mock_response.headers = {}
+        client._client = AsyncMock()
+        client._client.post = AsyncMock(return_value=mock_response)
+        await client.generate("p")
+        assert client.last_finish_reason == "length"
+
+    @pytest.mark.asyncio
+    async def test_finish_reason_none_when_absent(self) -> None:
+        from gpumod.benchmarks.coding.llm_client import LlamaCppClient
+
+        client = LlamaCppClient(base_url="http://localhost:8080")
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"choices": [{"message": {"content": "x"}}]}
+        mock_response.headers = {}
+        client._client = AsyncMock()
+        client._client.post = AsyncMock(return_value=mock_response)
+        await client.generate("p")
+        assert client.last_finish_reason is None
+
+
+class TestWarnMaxTokensVsCtx:
+    """gpumod-dkvl fix #3: warn when max_tokens meets/exceeds served n_ctx."""
+
+    @pytest.mark.asyncio
+    async def test_warns_when_max_tokens_ge_n_ctx(self) -> None:
+        from gpumod.benchmarks.coding.llm_client import LlamaCppClient
+
+        client = LlamaCppClient(base_url="http://localhost:8080")
+        props = MagicMock()
+        props.json.return_value = {"n_ctx": 24576}
+        client._client = AsyncMock()
+        client._client.get = AsyncMock(return_value=props)
+        msg = await client.warn_max_tokens_vs_ctx(32768)
+        assert msg is not None
+        assert "24576" in msg
+
+    @pytest.mark.asyncio
+    async def test_no_warn_when_under_n_ctx(self) -> None:
+        from gpumod.benchmarks.coding.llm_client import LlamaCppClient
+
+        client = LlamaCppClient(base_url="http://localhost:8080")
+        props = MagicMock()
+        props.json.return_value = {"n_ctx": 32768}
+        client._client = AsyncMock()
+        client._client.get = AsyncMock(return_value=props)
+        msg = await client.warn_max_tokens_vs_ctx(16384)
+        assert msg is None

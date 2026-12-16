@@ -309,3 +309,48 @@ class TestRunnerProtocolStampAndGrading:
         assert serialized["grade"] == lv.grade
         # The fenced code was extracted through the same grading path.
         assert lv.code == "def add_job(self, job): pass"
+
+
+class _FinishReasonClient:
+    """Client exposing last_finish_reason from a per-call sequence (gpumod-dkvl)."""
+
+    def __init__(self, reasons: list[str], response: str = "def add_job(self, job): pass") -> None:
+        self._reasons = reasons
+        self._i = 0
+        self.last_finish_reason = None
+        self.last_timing = None
+        self.last_reasoning_content = ""
+        self._response = response
+
+    async def generate(self, prompt: str, **kwargs: Any) -> str:
+        self.last_finish_reason = self._reasons[min(self._i, len(self._reasons) - 1)]
+        self._i += 1
+        return self._response
+
+
+class TestTruncationHandling:
+    """gpumod-dkvl: finish_reason=='length' marks invalid samples excluded from the mean."""
+
+    @pytest.mark.asyncio
+    async def test_all_length_excluded_from_mean(self) -> None:
+        config = BenchmarkConfig(model_id="m", iterations=2)
+        runner = BenchmarkRunner(config)
+        runner.set_client(_FinishReasonClient(["length"]))
+        await runner.run()
+        report = runner.generate_report()
+        assert report["stats"] is None
+        assert report["n_invalid"] == 10  # 5 levels x 2 iterations
+        assert report["n_valid_iterations"] == 0
+        assert report["caveat"] is not None
+
+    @pytest.mark.asyncio
+    async def test_one_length_excludes_that_iteration(self) -> None:
+        config = BenchmarkConfig(model_id="m", iterations=2)
+        runner = BenchmarkRunner(config)
+        runner.set_client(_FinishReasonClient(["length"] + ["stop"] * 9))
+        await runner.run()
+        report = runner.generate_report()
+        assert report["n_invalid"] == 1
+        assert report["n_valid_iterations"] == 1
+        assert report["stats"] is not None
+        assert report["caveat"] is not None
