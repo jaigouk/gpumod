@@ -167,11 +167,17 @@ for q in "${QUANTS[@]}"; do
       needles=$(grep -c '"found": true' "$OUT/needles_${q}_${shape}.jsonl" 2>/dev/null || echo 0)
       if [ "$p" = "2" ]; then
         cf=0
+        c2_pids=""
         for i in 1 2; do
           curl -s -o "$SP/c2_$i.json" -w "%{http_code}" -m 300 "http://127.0.0.1:$PORT/v1/chat/completions" \
             -H 'Content-Type: application/json' \
             -d "{\"model\":\"mg15-fit\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply OK-$i\"}],\"max_tokens\":512}" > "$SP/c2_$i.code" &
-        done; wait
+          c2_pids="$c2_pids $!"
+        done
+        # gpumod-ako5 (2026-12-19 stall): bare `wait` also waits for the SERVER
+        # background job — which never exits — so the arm never ends. Wait on the
+        # curl PIDs only.
+        for p in $c2_pids; do wait "$p" 2>/dev/null; done
         for i in 1 2; do [ "$(cat "$SP/c2_$i.code")" = "200" ] || cf=1; done
         conc2=$([ "$cf" = "0" ] && echo "2x200" || echo FAIL)
       fi
