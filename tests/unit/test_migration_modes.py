@@ -25,10 +25,10 @@ RTX_4090_VRAM_MB = 24000
 
 EXPECTED_MODES: dict[str, dict[str, object]] = {
     "code": {
+        # gpumod-f57c cutover (operator decision 2026-12-19, after the
+        # gpumod-ysa9 ADOPT): single member, sidecars dropped.
         "services": [
-            "gguf-embedding-code-igpu",
-            "bge-reranker-v2-m3",
-            "swift-qwen4-35b-gsq-iq3xxs-xhigh-code",
+            "mg15-q4xl-low-3x349k",
         ],
         # Description is a long YAML folded-scalar — not a single line. We
         # assert structural properties instead in TestModeDescriptions.
@@ -135,16 +135,21 @@ class TestModeServiceLists:
             f"{mode_id}: services {data['services']} != {expected}"
         )
 
-    def test_code_uses_swift_xhigh_code_preset(self) -> None:
-        """Code mode serves Swift Qwen4 xhigh at 262144 ctx on :7121 (gpumod-oic2).
+    def test_code_uses_mg15_3x349k_preset(self) -> None:
+        """Code mode serves Muse-Glimmer-1.5 3x349k on :7149, alias "code"
+        (gpumod-f57c).
 
-        Operator decision 2026-12-12, after the gpumod-v1rx report (was the pi
-        preset qwen38-27b-pi-q4xl-mtp, gpumod-4us0). No Gemma preset may be listed:
-        the Gemma -multi model file is absent on the eGPU host.
+        Operator decision 2026-12-19, after the gpumod-ysa9 ADOPT (was Swift
+        xhigh, gpumod-oic2; before that pi, gpumod-4us0). Sidecars dropped from
+        the mode (same decision); no pi member and no Gemma preset (the Gemma
+        -multi model file is absent on the eGPU host).
         """
         code = _load_mode_yaml("code")
-        assert "swift-qwen4-35b-gsq-iq3xxs-xhigh-code" in code["services"]
+        assert "mg15-q4xl-low-3x349k" in code["services"]
+        assert "swift-qwen4-35b-gsq-iq3xxs-xhigh-code" not in code["services"]
         assert "qwen38-27b-pi-q4xl-mtp" not in code["services"]
+        assert "gguf-embedding-code-igpu" not in code["services"]
+        assert "bge-reranker-v2-m3" not in code["services"]
         gemma = [sid for sid in code["services"] if "gemma" in sid]
         assert gemma == [], f"code mode still lists Gemma presets: {gemma}"
 
@@ -182,12 +187,11 @@ class TestModeVramFit:
         )
 
     EXPECTED_VRAM: dict[str, int] = {
-        # Declared sum: swift-qwen4-35b-gsq-iq3xxs-xhigh-code (21250, 2 slots -kvu,
-        # gpumod-7ggy.2) + iGPU sidecars gguf-embedding-code-igpu (1400) +
-        # bge-reranker-v2-m3 (700) = 23350 (22850 at 1 slot, gpumod-oic2). The 4090
-        # only sees the 21250 Swift; test_fits_rtx_4090 excludes the iGPU sidecars.
-        # Was 25500 with the pi preset (gpumod-4us0).
-        "code": 23350,
+        # Declared: mg15-q4xl-low-3x349k (23140, 3 slots kv_unified false,
+        # measured 2026-12-19 f57c smoke: peak 23132). The 4090 sees all of it.
+        # Was 23350 with Swift + iGPU sidecars (gpumod-oic2); sidecars dropped
+        # from the mode by gpumod-f57c (they were never on the 4090 anyway).
+        "code": 23140,
         "rag": 7500,
         "hacker": 22500,
         "speak": 22000,
