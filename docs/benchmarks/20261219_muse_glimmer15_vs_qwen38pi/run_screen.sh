@@ -232,10 +232,16 @@ write_report() {  # unified report from the result JSONs in $OUT + the stored pi
     --caveat "AgentWorld runs the deciding protocol only: each arm's own sampler recipe via --sampler (MG arms muse_default = Meta defaults temp 1.0/top_p 0.95/top_k 64). AW is protocol-sensitive (pi scored 47.5 own recipe / 57.5 under q545 --gen-temp 0.6); the 10-point bar absorbs that mismatch (PREREG)."
     --caveat "Context and KV come from the presets: MG arms 131072 q8_0 K/V, text-only (no mmproj), reasoning effort xhigh/low server-side via --chat-template-kwargs; served ctx confirmed in isolation.log."
     --caveat "One untimed warm-up request per arm runs before iteration 1; major faults are logged per arm in isolation.log."
+    --caveat "Coding Prefill t/s is cold-prefill only (gpumod-72a9); both MG arms had every coding prompt KV-cache-hit (cached_tokens 145-435, shared system prompt), so no cold sample exists — coding prefill reports — and prefill is read from the AW prompts column (2569.6/2577.9 t/s vs pi 1316.4)."
   )
   RPT="$SP/report"
   AW_ARGS=(); [ "${#AWR[@]}" -gt 0 ] && AW_ARGS=(--agentworld "${AWR[@]}")
   run uv run python -u scripts/run_benchmarks.py --coding "${CODING[@]}" "${AW_ARGS[@]}" \
+    --verdict "mg15-q4xl-low=ADOPT-candidate · 25/25 ✓ · AW 53.6 ≥ bar 37.5 · Tc 10.5 s — final run filed (gpumod-ysa9)" \
+    --verdict "mg15-q4xl-xhigh=REJECT · 24/25 (R1 fail) · Tc ×15 pi" \
+    --verdict "qwen38-27b-pi-q4xl-mtp-nb=BASELINE · KEEP incumbent (stored 20261205)" \
+    --verdict-file "$(git rev-parse --show-toplevel)/docs/benchmarks/20261219_muse_glimmer15_vs_qwen38pi/verdict.md" \
+    --llamacpp-version v1.1.1 --driver-version 580.196.07 \
     --output-dir "$RPT" \
     --title "Muse-Glimmer-1.5-30B (UD-Q4_K_XL) screen vs qwen38-27b-pi-q4xl-mtp: coding (L1-L5, 5 iters) + AgentWorldBench (RTX 4090 eGPU, Gen1)" \
     "${caveats[@]}"

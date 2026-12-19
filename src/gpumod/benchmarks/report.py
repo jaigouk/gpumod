@@ -228,7 +228,9 @@ def build_report(
             "AW throughputs are token-weighted (Σtokens / Σms) from raw server timings; "
             "older AgentWorld results without them fall back to the mean of per-request rates. "
             "Reasoning tokens are approximate on llama-server (re-tokenized text). "
-            "— = not reported (legacy run or no drafter).",
+            "— = not reported: legacy run, no drafter, or (coding Prefill t/s, gpumod-72a9) "
+            "no cold-prefill sample — arms whose coding prompts were all KV-cache hits "
+            "report — and prefill is read from the AW prompts column instead.",
             "",
             perf_table(results),
             "",
