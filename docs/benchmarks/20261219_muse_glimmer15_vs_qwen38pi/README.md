@@ -45,3 +45,17 @@ annotated in the verdict; the rule anticipated it (25/25 required of challengers
   check); per-arm contamination watchdog (0 CONTAMINATION); restore verified
   (:7140 and :7145 /health 200).
 - Baseline pi: stored 20261205 screen JSONs — not re-served.
+
+## Erratum (additive, gpumod-ztvm — 2026-12-19)
+
+Follow-up ticket gpumod-ztvm extended this report with a 1M-context window in
+`smoke/1m/` (nothing above was edited): **Muse-Glimmer-1.5 fits 1M context on
+the 24 GB card** — needles 3/3 found at depth 0.1/0.5/0.9 @1048576, peak
+23380 MiB (1184 MiB free) at `--ubatch-size 256` (default ubatch OOMs the
+~2.1 GiB pp buffer; prefill costs speed: ~461 t/s, ~38 min per 1M prompt). The
+concurrency variant `mg15-q4xl-low-4x256k` (4 × 262144 slots, `kv_unified
+'false'` confirmed) peaks 23134 MiB with 3/3 needles at slot ctx 262144. The
+`mg15-q4xl-low-1m` id is routed through llama-swap :7140 (on-demand member;
+evidence `smoke/1m/routing_evidence.md`). Caveat: a 902 MiB driver Reserved
+bucket currently leaves 23649 usable, so both presets declare measured peaks
+without the +300 sizing margin — clearable via `sudo nvidia-smi --gpu-reset`.
