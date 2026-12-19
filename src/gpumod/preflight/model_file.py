@@ -11,6 +11,7 @@ Key Requirement: Downloads are NEVER automatic. User MUST confirm.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 from collections.abc import Callable
@@ -63,6 +64,7 @@ class DownloadInfo:
     repo_id: str
     filename: str
     file_size_bytes: int = 0
+    expected_sha256: str | None = None
 
     @property
     def download_url(self) -> str:
@@ -265,6 +267,28 @@ class ModelFileCheck:
         # Check if file exists
         model_path = Path(models_dir) / model_file
         if model_path.exists():
+            expected = unit_vars.get("expected_sha256")
+            if isinstance(expected, str) and expected:
+                actual = _sha256_file(model_path)
+                if actual != expected.lower():
+                    return CheckResult(
+                        passed=False,
+                        severity="error",
+                        message=(
+                            f"Model file sha256 mismatch: {model_path} "
+                            f"(expected {expected.lower()}, got {actual})"
+                        ),
+                        remediation=(
+                            "Do not trust the existing file: re-download it "
+                            f"from HuggingFace and re-verify:\n  "
+                            f"sha256sum {model_path}"
+                        ),
+                    )
+                return CheckResult(
+                    passed=True,
+                    severity="info",
+                    message=f"Model file exists and sha256 verified: {model_path}",
+                )
             return CheckResult(
                 passed=True,
                 severity="info",
@@ -272,11 +296,13 @@ class ModelFileCheck:
             )
 
         # File missing - create download info
+        expected = unit_vars.get("expected_sha256")
         self._last_download_info = DownloadInfo(
             local_path=model_path,
             repo_id=model_id,
             filename=model_file,
             file_size_bytes=0,  # Will be fetched later if needed
+            expected_sha256=expected if isinstance(expected, str) and expected else None,
         )
 
         return CheckResult(
@@ -445,6 +471,16 @@ class ModelDownloader:
                     f"expected {info.file_size_bytes}, got {actual_size}"
                 )
 
+        # Step 6: Verify content hash (gpumod-i0og) — size alone cannot
+        # distinguish two quants or a swapped blob.
+        if info.expected_sha256:
+            actual = _sha256_file(info.local_path)
+            if actual != info.expected_sha256.lower():
+                raise ValueError(
+                    f"Downloaded file sha256 mismatch: "
+                    f"expected {info.expected_sha256.lower()}, got {actual}"
+                )
+
     async def _do_download(self, info: DownloadInfo) -> None:
         """Perform the actual download with progress.
 
@@ -477,6 +513,15 @@ class ModelDownloader:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _sha256_file(path: Path) -> str:
+    """Streamed sha256 of a (possibly multi-GB) model file."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _format_bytes(size_bytes: int) -> str:

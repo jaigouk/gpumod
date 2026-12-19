@@ -145,6 +145,42 @@ class TestModelFileCheck:
         check = ModelFileCheck()
         assert check.name == "model_file"
 
+    # gpumod-i0og: expected_sha256 enforcement
+
+    @staticmethod
+    def _sha256(data: bytes) -> str:
+        import hashlib
+
+        return hashlib.sha256(data).hexdigest()
+
+    async def test_check_passes_when_sha256_matches(
+        self, mock_service: MagicMock, tmp_models_dir: Path
+    ) -> None:
+        content = b"fake gguf content"
+        (tmp_models_dir / "Qwen3-Coder-Next-UD-Q4_K_M.gguf").write_bytes(content)
+        mock_service.extra_config["unit_vars"]["expected_sha256"] = self._sha256(content)
+        result = await ModelFileCheck().check(mock_service)
+        assert result.passed is True
+        assert "sha256" in result.message.lower()
+
+    async def test_check_fails_when_sha256_mismatches(
+        self, mock_service: MagicMock, tmp_models_dir: Path
+    ) -> None:
+        (tmp_models_dir / "Qwen3-Coder-Next-UD-Q4_K_M.gguf").write_bytes(b"tampered")
+        mock_service.extra_config["unit_vars"]["expected_sha256"] = self._sha256(b"original")
+        result = await ModelFileCheck().check(mock_service)
+        assert result.passed is False
+        assert result.severity == "error"
+        assert "sha256" in result.message.lower()
+        assert result.remediation is not None
+
+    async def test_check_passes_without_pin(
+        self, mock_service: MagicMock, tmp_models_dir: Path
+    ) -> None:
+        (tmp_models_dir / "Qwen3-Coder-Next-UD-Q4_K_M.gguf").write_bytes(b"anything")
+        result = await ModelFileCheck().check(mock_service)
+        assert result.passed is True
+
     # gpumod-ixs1: split GGUF (model_path names shard 1 of N)
 
     @staticmethod
@@ -488,6 +524,40 @@ class TestModelDownloader:
 
             with pytest.raises(ValueError, match="size mismatch"):
                 await downloader.download(download_info)
+
+    async def test_verifies_sha256_after_download(
+        self, download_info: DownloadInfo, tmp_models_dir: Path
+    ) -> None:
+        """gpumod-i0og: a downloaded file whose sha256 differs is rejected."""
+        import hashlib
+
+        confirm_fn = MagicMock(return_value=True)
+        disk_checker = MagicMock()
+        disk_checker.check.return_value = MagicMock(sufficient=True)
+        download_info.file_size_bytes = len(b"tampered content")
+        download_info.expected_sha256 = hashlib.sha256(b"correct content").hexdigest()
+        download_info.local_path.write_bytes(b"tampered content")
+
+        with patch.object(ModelDownloader, "_do_download", new_callable=AsyncMock):
+            downloader = ModelDownloader(confirm_fn=confirm_fn, disk_checker=disk_checker)
+            with pytest.raises(ValueError, match="sha256 mismatch"):
+                await downloader.download(download_info)
+
+    async def test_accepts_sha256_match_after_download(
+        self, download_info: DownloadInfo, tmp_models_dir: Path
+    ) -> None:
+        import hashlib
+
+        confirm_fn = MagicMock(return_value=True)
+        disk_checker = MagicMock()
+        disk_checker.check.return_value = MagicMock(sufficient=True)
+        download_info.file_size_bytes = len(b"good content")
+        download_info.expected_sha256 = hashlib.sha256(b"good content").hexdigest()
+        download_info.local_path.write_bytes(b"good content")
+
+        with patch.object(ModelDownloader, "_do_download", new_callable=AsyncMock):
+            downloader = ModelDownloader(confirm_fn=confirm_fn, disk_checker=disk_checker)
+            await downloader.download(download_info)
 
 
 # ---------------------------------------------------------------------------
