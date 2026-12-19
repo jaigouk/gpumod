@@ -124,20 +124,23 @@ probe_arm() {  # $1=arm key  $2=service  $3=port  $4=effort
   iso "SMOKE_BEGIN $key effort=$effort port=$port MemAvailable=$(awk '/^MemAvailable:/{printf "%d",$2/1024}' /proc/meminfo) MiB"
   CURRENT_SVC="$svc"
   quiet "start_$svc" uv run gpumod service start "$svc" \
-    || { iso "SMOKE_START_FAIL $key"; CURRENT_SVC=""; return 1; }
+    || { iso "SMOKE_START_FAIL $key"; CURRENT_SVC=""; sleep 30; return 1; }
   if [ "$DRY_RUN" != "1" ]; then
     for _ in $(seq 1 "$HEALTH_TRIES"); do curl -sf "http://127.0.0.1:$port/health" >/dev/null && break; sleep 5; done
-    curl -sf "http://127.0.0.1:$port/health" >/dev/null || { iso "SMOKE_HEALTH_TIMEOUT $key"; quiet "stop_$svc" uv run gpumod service stop "$svc"; CURRENT_SVC=""; return 1; }
+    curl -sf "http://127.0.0.1:$port/health" >/dev/null || { iso "SMOKE_HEALTH_TIMEOUT $key"; quiet "stop_$svc" uv run gpumod service stop "$svc"; CURRENT_SVC=""; sleep 30; return 1; }
   else
     echo "DRY-RUN: poll http://127.0.0.1:$port/health (${HEALTH_TRIES} x 5 s)"
   fi
-  # (1) template / kwarg check: the journal must not show a template init failure.
+  # (1) template / kwarg check: FAILURE lines only (v1.1.1 logs a benign
+  # "chat template supports preserving reasoning" INFO line — never match it;
+  # invalid chat-template kwargs refuse at init in v1.1.1, so a failed start is
+  # itself the failure signal, and the chat probe below exercises the template).
   if [ "$DRY_RUN" != "1" ]; then
     if journalctl --user -u "$svc.service" --since "$(ts)" --no-pager -o cat 2>/dev/null \
-       | grep -qiE 'chat template|template init|invalid.*kwarg|unknown.*kwarg|failed to render'; then
+       | grep -qiE '(failed|invalid|unknown|refused|error).*(template|kwarg)|(template|kwarg).*(failed|invalid|unknown|refused)'; then
       journalctl --user -u "$svc.service" --since "$(ts)" --no-pager -o cat 2>/dev/null \
-        | grep -iE 'chat template|template init|kwarg|failed to render' | head -5 >> "$OUT/template_$key.err"
-      iso "SMOKE_TEMPLATE_FAIL $key (see smoke/template_$key.err)"; quiet "stop_$svc" uv run gpumod service stop "$svc"; CURRENT_SVC=""; return 1
+        | grep -iE 'template|kwarg' | grep -viE 'preserving reasoning' | head -5 >> "$OUT/template_$key.err"
+      iso "SMOKE_TEMPLATE_FAIL $key (see smoke/template_$key.err)"; quiet "stop_$svc" uv run gpumod service stop "$svc"; CURRENT_SVC=""; sleep 30; return 1
     fi
     iso "TEMPLATE_OK $key"
   fi
@@ -145,7 +148,7 @@ probe_arm() {  # $1=arm key  $2=service  $3=port  $4=effort
   if [ "$DRY_RUN" != "1" ]; then
     curl -fsS -m 900 "http://127.0.0.1:$port/v1/chat/completions" -H 'Content-Type: application/json' \
       -d '{"messages":[{"role":"user","content":"What is 17*23? Think briefly."}],"max_tokens":2048}' \
-      > "$SP/chat_$key.json" || { iso "SMOKE_CHAT_FAIL $key"; quiet "stop_$svc" uv run gpumod service stop "$svc"; CURRENT_SVC=""; return 1; }
+      > "$SP/chat_$key.json" || { iso "SMOKE_CHAT_FAIL $key"; quiet "stop_$svc" uv run gpumod service stop "$svc"; CURRENT_SVC=""; sleep 30; return 1; }
     uv run python -I - "$SP/chat_$key.json" "$key" "$effort" <<'PYEOF' >> "$OUT/probes.jsonl" || { iso "SMOKE_EFFORT_FAIL $key"; quiet "stop_$svc" uv run gpumod service stop "$svc"; CURRENT_SVC=""; return 1; }
 import json, sys
 d = json.load(open(sys.argv[1])); u = d["usage"]
@@ -157,6 +160,7 @@ print(json.dumps(row))
 PYEOF
     iso "CHAT_OK $key"
   fi
+  # (1b) start is up and the chat probe passed: the template + effort kwarg are live.
   # VRAM peak sampler in background for the needles.
   if [ "$DRY_RUN" != "1" ]; then
     ( local_peak=0
