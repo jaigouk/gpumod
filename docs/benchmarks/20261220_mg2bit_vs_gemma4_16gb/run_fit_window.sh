@@ -16,7 +16,8 @@
 # flux reconcile --with-source. Signal-hardened; RESTORE_ONLY=1 recovery path.
 #
 # PREREQUISITES (operator, ON THIS HOST):
-#   - desktop quiesced (this window takes the card + RAM for ~1.5-2.5 h)
+#   - desktop stays UP (it runs on the amdgpu iGPU); this window takes only
+#     the dGPU via flux reclaim and caps server RSS at 10240 MiB (watchdog)
 #   - the three GGUFs downloaded to $HOME/bin/models/Muse-Glimmer-1.5-30B/
 #     (sha256-verified against the repo SHA256SUMS) and the v1.1.1 llama-server
 #     at $HOME/bin/llama.cpp-v1.1.1/build/bin/llama-server (--version checked)
@@ -82,7 +83,7 @@ for q in "${QUANTS[@]}"; do
   f="$MODELS_DIR/Muse-Glimmer-1.5-30B-$q.gguf"
   [ -s "$f" ] || die "missing quant file: $f (download + sha256-verify first)"
 done
-[ "${ACK_RECLAIM:-0}" = "1" ] || die "set ACK_RECLAIM=1 after quiescing the desktop (this window takes the card + RAM)"
+[ "${ACK_RECLAIM:-0}" = "1" ] || die "set ACK_RECLAIM=1 to confirm the dGPU reclaim (desktop stays up; RSS cap 10240 MiB)"
 
 # ---- reclaim (flux suspend FIRST) ------------------------------------------
 flux suspend kustomization "$FLUX_KS" >> "$SP/flux.log" 2>&1 || die "flux suspend failed"
