@@ -115,6 +115,10 @@ XID_BASE=$(journalctl -k --since "-3 hours" --no-pager 2>/dev/null | grep -cE 'N
 for q in "${QUANTS[@]}"; do
   model="$MODELS_DIR/Muse-Glimmer-1.5-30B-$q.gguf"
   for si in 0 1 2; do
+    # gpumod-ako5 lesson (2026-12-19 hard reboot): the first window froze this host with
+    # OOM because the RSS watchdog only ran during the boot-health poll — needles
+    # prefill (touching the full mmap'd weights) and the conc probe ran unwatched.
+    # The watchdog below covers the WHOLE arm: boot, needles and the conc probe.
     shape="${SHAPES[$si]}"; c="${SHAPE_C[$si]}"; p="${SHAPE_P[$si]}"
     log "ARM $q shape=$shape (-c $c --parallel $p)"
     ( while [ ! -f "$SP/stop_$q$shape" ]; do
@@ -133,17 +137,26 @@ for q in "${QUANTS[@]}"; do
       > "$SP/server_$q$shape.log" 2>&1 &
     SERVER_PID=$!
     boot=FAIL
+    rss_cap_breached=0
     for i in $(seq 1 60); do
       curl -sf "http://127.0.0.1:$PORT/health" >/dev/null && { boot=OK; break; }
       kill -0 "$SERVER_PID" 2>/dev/null || break   # died during load
-      # RSS cap watchdog: kill early rather than flirt with the desktop cap
       rss=$(awk '/VmRSS:/{print int($2/1024)}' "/proc/$SERVER_PID/status" 2>/dev/null)
-      [ -n "$rss" ] && [ "$rss" -gt "$RSS_CAP_MB" ] && { kill "$SERVER_PID"; log "RSS-CAP-BREACH $q$shape rss=${rss}MiB"; break; }
+      [ -n "$rss" ] && [ "$rss" -gt "$RSS_CAP_MB" ] && { kill "$SERVER_PID"; rss_cap_breached=1; log "RSS-CAP-BREACH $q$shape rss=${rss}MiB"; break; }
       sleep 5
     done
     notes=""
     needles="n/a"; conc2="n/a"; vpeak=NA; rpeak=NA
     if [ "$boot" = "OK" ]; then
+      # Whole-arm RSS watchdog (covers needles prefill + conc probe, not just boot).
+      ( while kill -0 "$SERVER_PID" 2>/dev/null; do
+          rss=$(awk '/VmRSS:/{print int($2/1024)}' "/proc/$SERVER_PID/status" 2>/dev/null)
+          if [ -n "$rss" ] && [ "$rss" -gt "$RSS_CAP_MB" ]; then
+            log "RSS-CAP-BREACH $q$shape rss=${rss}MiB — killing server before the OOM killer does"
+            kill "$SERVER_PID"; rss_cap_breached=1; break
+          fi
+          sleep 2
+        done ) & WATCH_PID=$!
       grep -oE 'n_slots = [0-9]+|n_ctx_slot = [0-9]+|kv_unified = .[a-z]+.' "$SP/server_$q$shape.log" | tail -3 > "$OUT/journal_${q}_${shape}.txt"
       for depth in 0.1 0.5 0.9; do
         slot_ctx=$(( c / p ))
@@ -164,6 +177,7 @@ for q in "${QUANTS[@]}"; do
       fi
     fi
     touch "$SP/stop_$q$shape"; wait $PEAK_PID 2>/dev/null
+    kill "$WATCH_PID" 2>/dev/null; wait "$WATCH_PID" 2>/dev/null
     if [ -s "$SP/vram_$q$shape.samples" ]; then
       vpeak=$(sort -n "$SP/vram_$q$shape.samples" | tail -1)
     fi
@@ -172,6 +186,7 @@ for q in "${QUANTS[@]}"; do
     rpeak="${rss_peak:-NA}"
     [ "$boot" = "OK" ] || notes="no-boot (load fail or RSS cap)"
     [ "$boot" = "OK" ] && [ "$vpeak" != "NA" ] && [ "$vpeak" -lt $((CARD_TOTAL_MB - 1000)) ] || notes="${notes} vram-bar-miss"
+    [ "$rss_cap_breached" = "1" ] && notes="${notes} rss-cap-breach"
     [ "$boot" = "OK" ] && [ "$rpeak" != "NA" ] && [ "$rpeak" -le "$RSS_CAP_MB" ] || notes="${notes} rss-bar-miss"
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s/3\t%s\t%s\n' "$(ts)" "$q" "$shape" "$boot" "$vpeak" "$((CARD_TOTAL_MB - vpeak))" "$rpeak" "$needles" "$conc2" "$notes" >> "$FIT_TSV"
     log "ARM_END $q shape=$shape boot=$boot vram_peak=$vpeak rss_peak=$rpeak needles=$needles/3 conc2=$conc2 newXids=$(xid_watch)"
