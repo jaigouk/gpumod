@@ -1,0 +1,188 @@
+<reasoning_content>
+The user wants a fixed implementation. Let me analyze the race conditions carefully.
+
+Race conditions:
+1. TOCTOU check-then-act: `if job_id not in self.jobs` then read `self.jobs[job_id]` — another thread could delete it in between → KeyError.
+2. Two threads processing the same job → both compute, both write results, one overwrites; and `del` could raise KeyError.
+3. Non-atomic operations on dicts across threads (though CPython dict ops are atomic-ish under GIL, compound sequences are not).
+4. `get_result` should be consistent.
+
+Fix: use `threading.RLock` and a lock, or better: atomically pop the job from `jobs` under the lock, process outside the lock (so processor doesn't block other threads), then write result under lock.
+
+Careful: processing outside the lock means the job is claimed by popping. That's the standard approach: claim under lock, process outside lock, store result under lock. That preserves concurrency while eliminating the race.
+
+Also should consider that `results` write should be guarded. Also `get_result` — dict reads are fine but let's guard for consistency (or use a lock anyway). Using a single lock for both dicts keeps invariants simple.
+
+Potential additional concern: exceptions in processor should release the claim? If the processor raises, the job was popped, so it's lost. Maybe restore job on failure. Let's handle: on exception, put job back? Hmm, but that could double-process. Better to just let it propagate but re-insert? I think a reasonable design: pop under lock; try processor; on exception, re-queue the job and re-raise. Actually maybe simply store the exception? Keep it simple but mention behavior.
+
+Also could add: only one thread processes each job — `pop` guarantees that.
+
+Let me also consider using `threading.Condition` for waiting on results — optional, maybe provide `wait_for_result`. Might be nice, but keep focused. I'll include a small optional `wait_for_job`/`wait_for_result` using Condition since it's a natural improvement but keep it optional and clearly marked. Actually, keep the implementation tight; maybe add condition variable as a bonus since it's genuinely useful for a job queue. I'll include it but keep code readable.
+
+Let me write the code.
+
+```python
+import threading
+
+
+class JobQueue:
+    """Thread-safe job queue.
+
+    Invariants:
+      * A job exists in either `jobs` (pending) or `results` (done) — never both,
+        never neither after being claimed (unless the processor raised).
+      * Exactly one thread ever processes a given job_id.
+    """
+
+    def __init__(self):
+        self._jobs = {}
+        self._results = {}
+        self._lock = threading.Lock()
+        self._done = threading.Condition(self._lock)  # shares the same lock
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self._jobs[job_id] = data
+            self._done.notify_all()  # not needed but harmless
+        return job_id
+```
+
+Hmm, the condition is for waiting on results, so notify when a result is stored. Let me implement:
+
+```python
+    def add_job(self, job_id, data):
+        with self._lock:
+            self._jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        with self._lock:
+            if job_id not in self._jobs:
+                return False
+            data = self._jobs.pop(job_id)   # atomic claim
+
+        try:
+            result = processor(data)
+        except Exception:
+            with self._lock:
+                self._jobs[job_id] = data   # re-queue so the job isn't lost
+                self._done.notify_all()
+            raise
+
+        with self._lock:
+            self._results[job_id] = result
+            self._done.notify_all()
+        return True
+```
+
+Wait — re-queuing on failure could be surprising; but it avoids losing work. Alternatively don't requeue. I'll requeue and note the alternative. Actually hmm, a failing processor would loop forever if retried. I'll note that behavior in a comment: choose to re-queue so a job isn't silently lost; if you prefer fail-fast, drop the except branch. Let me think about which is more "correct" for the asked fix. The asked fix: lock properly. Re-queueing is extra. I'll keep it but mention it. Maybe simpler: don't re-queue, just let exception propagate and note the job was consumed. I think re-queue is nicer for a queue. I'll include it with a brief comment.
+
+Also `get_result`:
+
+```python
+    def get_result(self, job_id):
+        with self._lock:
+            return self._results.get(job_id)
+```
+
+Add `wait_for_result(job_id, timeout=None)`:
+
+```python
+    def wait_for_result(self, job_id, timeout=None):
+        with self._done:
+            return self._done.wait_for(lambda: job_id in self._results, timeout)
+```
+
+That returns whether result exists. Fine.
+
+Also maybe add `pending_count`, `__len__`? Not needed. Keep focused.
+
+Note: `self._done = threading.Condition(self._lock)` — Condition sharing the lock, so `with self._done` acquires `self._lock`. Good; notify_all requires holding the lock. Correct.
+
+Should I explain the race condition explanation? Yes, brief: the check-then-act and non-atomic multi-step updates. Mention that GIL makes single dict ops atomic but not compound sequences, so still buggy.
+
+I'll present: 1) what's wrong (bulleted, concise), 2) fixed code, 3) short notes on design choices (why processing outside the lock, why pop is the claim).
+
+Keep it tight. No excessive headers. Use a couple of short sections.
+</reasoning_content>
+
+<content>
+## What's actually broken
+
+1. **Check-then-act (TOCTOU):** `if job_id not in self.jobs` → `data = self.jobs[job_id]` is two steps. Another thread can delete the job in between, so `self.jobs[job_id]` raises `KeyError`.
+2. **Double processing:** two threads can both pass the check and both run `processor(data)` on the same job.
+3. **Non-atomic multi-step mutation:** the `results[job_id] = ...` + `del jobs[job_id]` pair isn't atomic, so `results`/`jobs` can drift out of sync (e.g., job deleted while another thread still sees it as pending).
+
+The GIL makes *individual* dict operations atomic, but none of the above are single operations — so locking is required.
+
+## Fixed implementation
+
+```python
+import threading
+
+
+class JobQueue:
+    """Thread-safe job queue.
+
+    Invariants:
+      * A job_id lives in either `jobs` (pending) or `results` (done), never both.
+      * Exactly one thread ever processes a given job_id.
+    """
+
+    def __init__(self):
+        self._jobs = {}
+        self._results = {}
+        # One lock guards both dicts, so they can only change together.
+        self._lock = threading.Lock()
+        # Condition shares the same lock; used only to wait for results.
+        self._done = threading.Condition(self._lock)
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self._jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        # Atomic claim: pop under the lock, so only one thread can win job_id.
+        with self._lock:
+            if job_id not in self._jobs:
+                return False
+            data = self._jobs.pop(job_id)
+
+        # Run the processor *outside* the lock so slow work doesn't block
+        # add_job / other process_job callers.
+        try:
+            result = processor(data)
+        except Exception:
+            # Don't silently lose the job; re-queue it and propagate.
+            # (Drop this block if you'd rather fail-fast and discard.)
+            with self._lock:
+                self._jobs[job_id] = data
+                self._done.notify_all()
+            raise
+
+        with self._lock:
+            self._results[job_id] = result
+            self._done.notify_all()
+        return True
+
+    def get_result(self, job_id):
+        with self._lock:
+            return self._results.get(job_id)
+
+    def wait_for_result(self, job_id, timeout=None):
+        """Block until a result exists. Returns False on timeout."""
+        with self._done:
+            return self._done.wait_for(lambda: job_id in self._results, timeout)
+
+    def is_pending(self, job_id):
+        with self._lock:
+            return job_id in self._jobs
+```
+
+## Key points
+
+- **`pop` is the claim.** Replacing "check membership, then read" with a single `pop` under the lock makes the decision and the removal one indivisible step — no `KeyError`, no double processing.
+- **Processor runs unlocked.** Holding the lock during `processor(data)` would serialize all job execution and could deadlock if a processor calls back into the queue. The `RLock` would fix the reentrancy but not the serialization, so locking around only the state transitions is the better design.
+- **Both dicts behind one lock.** Two separate locks would let `jobs` and `results` be observed mid-transition (job gone from `jobs` but not yet in `results`); one lock keeps the invariant observable-consistent.
+</content>

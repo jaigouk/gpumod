@@ -587,6 +587,21 @@ REGISTRY: dict[str, ModelSpec] = {
         service_id="qwen4-35b-a3b-strata-bal-loop",
         sampler=QWEN4_THINKING,
     ),
+    # gpumod-6npq bench: Strata Compact pack. Balanced (23.2 GB) overflowed bench
+    # RAM on engine load and hung the box; Compact (15.3 GB pack, ~11.5 GB weights)
+    # fits the 16 GB card whole, so VRAM-resident with no RAM overflow. Served on
+    # :7131; Strata ignores the request model field; QWEN4_THINKING sampler.
+    "qwen4-35b-a3b-strata-compact": ModelSpec(
+        id="qwen4-35b-a3b-strata-compact",
+        name="Qwen4-35B-A3B Strata Compact (thinking)",
+        architecture="moe-35B-A3B+engram",
+        repo="strata-engine/Qwen4-35B-A3B-Strata",
+        quant="Strata-Compact",
+        file="Qwen4-35B-A3B-Compact.strata",
+        port=7131,
+        service_id="qwen4-35b-a3b-strata-compact",
+        sampler=QWEN4_THINKING,
+    ),
     # gpumod-95i6 GSQ-RCO IQ3_XXS bench arms (3-bit class, sibling of the bqt2
     # retune epic). Non-uniform 3.25 bpw quant; the n-gram table (20.5B params)
     # ships separately and is attached via --ple (Q8_0 build; card measured the
@@ -659,6 +674,33 @@ REGISTRY: dict[str, ModelSpec] = {
         file="Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
         port=7141,
         service_id="swift-qwen4-35b-gsq-iq3xxs-xhigh",
+        sampler=QWEN4_THINKING,
+    ),
+    # gpumod-6npq follow-up: same weights/sampler as -xhigh but served from bench with
+    # PARTIAL MoE offload (-n-cpu-moe 20 + --moe-cache-mib 2048) instead of -ot exps=CPU.
+    # Isolates the offload lever: baseline ~31 t/s (all experts DDR5) vs this arm.
+    "swift-qwen4-35b-gsq-iq3xxs-xhigh-moe": ModelSpec(
+        id="swift-qwen4-35b-gsq-iq3xxs-xhigh-moe",
+        name="Swift Qwen4-35B-A3B GSQ-RCO IQ3_XXS (thinking, effort xhigh, partial MoE offload)",
+        architecture="moe-35B-A3B+engram-ngram",
+        repo="ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF",
+        quant="IQ3_XXS + ngram Q8_0",
+        file="Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+        port=7129,
+        service_id="qwen4-35b-a3b-gsq-rco-iq3xxs-bench-moe",
+        sampler=QWEN4_THINKING,
+    ),
+    # gpumod-6npq speed probe: IQ2_S FULL-GPU offload (all experts on the 4060 Ti).
+    # Tests whether dropping to Q2 buys decode speed over the ~56 t/s partial-MoE arm.
+    "swift-qwen4-35b-gsq-iq2s-xhigh": ModelSpec(
+        id="swift-qwen4-35b-gsq-iq2s-xhigh",
+        name="Swift Qwen4-35B-A3B GSQ-RCO IQ2_S (thinking, effort xhigh, full MoE offload)",
+        architecture="moe-35B-A3B+engram-ngram",
+        repo="ukisai/Swift-Qwen4-35B-A3B-GGUF",
+        quant="IQ2_S + ngram Q8_0",
+        file="Swift-Qwen4-35B-A3B-GSQ-RCO-IQ2_S.gguf",
+        port=7130,
+        service_id="qwen4-35b-a3b-gsq-rco-iq2s-bench",
         sampler=QWEN4_THINKING,
     ),
     # gpumod-t7rl: the prod code-mode preset (modes/code.yaml, presets/llm/...-code.yaml)

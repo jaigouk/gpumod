@@ -49,7 +49,11 @@ The service we want is registered as `vllm-embedding-code` (from
 ### 2. Install the systemd unit
 
 gpumod renders a systemd user unit from the preset — you never write unit
-files by hand:
+files by hand. Every command the unit execs (`ExecStart`, `ExecStartPre`) is
+resolved to an absolute path at generation time (k3s-setup-4zva), so the unit
+survives reboots and D-Bus-activated user managers that don't inherit your
+login PATH; a binary missing from PATH fails the install loudly rather than
+emitting a bare name that would 203/EXEC later:
 
 ```bash
 gpumod template install vllm-embedding-code --yes

@@ -1,0 +1,144 @@
+<reasoning_content>
+The user wants a fix for the race condition. The race condition: two threads calling process_job with same job_id both can pass the `job_id not in self.jobs` check (TOCTOU), then both process and both write results, and `del self.jobs[job_id]` could raise KeyError.
+
+Fix: use an RLock (or Lock) with atomic check-and-remove. Best approach: atomically pop the job under lock, then process outside the lock (so processor doesn't hold the lock), then store result under lock.
+
+Also add result retrieval, maybe an atomic pop. Let me write a complete implementation with threading.Lock, atomic claim via `self.jobs.pop(job_id, _MISSING)`, and results dict protected by lock. Note dict operations are atomic under GIL in CPython but not guaranteed across implementations; use locks explicitly.
+
+Also consider: get_result should lock. Provide a `has_result`/`wait_for_result`? Keep it focused but complete. Maybe add optional convenience: `process_job` returns True only for the thread that claimed the job — that's the key semantic fix (exactly-once processing).
+
+Let me write the code with docstrings and explanation.
+
+I'll include:
+
+```python
+import threading
+
+_MISSING = object()
+
+class JobQueue:
+    def __init__(self):
+        self.jobs = {}
+        self.results = {}
+        self._lock = threading.Lock()
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self.jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        with self._lock:
+            if job_id not in self.jobs:
+                return False
+            data = self.jobs.pop(job_id)   # atomic claim
+        result = processor(data)  # outside lock
+        with self._lock:
+            self.results[job_id] = result
+        return True
+
+    def get_result(self, job_id):
+        with self._lock:
+            return self.results.get(job_id)
+```
+
+Optionally mention RLock not needed since no reentrancy. If processor needs to call back into queue, use RLock. Mention that.
+
+Also note: exception handling — if processor raises, the job was already removed; optionally requeue. I could add a `requeue on failure` variant, but keep main implementation clean; maybe add try/except to restore job? Let's include a note with optional handling.
+
+Also mention that if a worker thread dies mid-processing, job is lost — could add pending/claimed state. Keep it concise but thorough.
+
+Let me also add a `wait_for_result` maybe not necessary. I'll add optional extras briefly.
+
+Write final answer with explanation of the bug and fix.
+</reasoning_content>
+
+<content>
+## The bug
+
+Two problems compound here:
+
+1. **TOCTOU (check‑then‑act)**: `if job_id not in self.jobs` and the subsequent `del self.jobs[job_id]` are separate, non-atomic steps. Two threads can both pass the check, both run the processor, and the second `del` raises `KeyError` (and results get clobbered).
+2. **Compound operations aren't atomic**: even with the GIL, a sequence of dict operations can be interleaved by other threads.
+
+The fix: **claim the job atomically** — pop it from `jobs` while holding the lock, so exactly one thread wins the claim — then run the processor *outside* the lock (otherwise you serialize all work), then write the result under the lock.
+
+```python
+import threading
+
+
+class JobQueue:
+    """Thread-safe single-consumption job queue.
+
+    Guarantees:
+      * A job is handed to at most one worker (exactly-once dispatch).
+      * Reads/writes of `jobs` and `results` never interleave.
+      * The `processor` callback runs without holding the lock.
+    """
+
+    def __init__(self):
+        self.jobs = {}
+        self.results = {}
+        # Plain Lock is enough: no method re-enters another locked section.
+        self._lock = threading.Lock()
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self.jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        """Return True if this thread claimed and processed the job."""
+        # Atomic claim: pop under the lock so only one thread can win.
+        with self._lock:
+            if job_id not in self.jobs:
+                return False
+            data = self.jobs.pop(job_id)
+
+        # Heavy work outside the lock — other threads keep queueing/reading.
+        result = processor(data)
+
+        with self._lock:
+            self.results[job_id] = result
+        return True
+
+    def get_result(self, job_id):
+        with self._lock:
+            return self.results.get(job_id)
+
+    def has_job(self, job_id):
+        with self._lock:
+            return job_id in self.jobs
+
+    def pending_count(self):
+        with self._lock:
+            return len(self.jobs)
+```
+
+### Why this is correct
+
+- `jobs.pop(job_id)` inside the lock is a single critical section, so the "loser" thread sees the job already gone and returns `False` instead of double-processing or crashing on `del`.
+- Holding the lock only around dict access keeps contention near zero; the processor (potentially slow, user-supplied code) is never run under it.
+- `results[job_id] = result` under the lock pairs cleanly with `get_result`, so readers never observe a partially updated state.
+
+### Optional hardening
+
+If the processor can raise, the job is already dequeued and lost. Decide explicitly whether to requeue:
+
+```python
+        try:
+            result = processor(data)
+        except Exception:
+            with self._lock:
+                self.jobs[job_id] = data  # requeue; or move to a retry/dead-letter list
+            raise
+        with self._lock:
+            self.results[job_id] = result
+        return True
+```
+
+Two further notes:
+
+- If `processor` is ever something that calls back into the queue (e.g. `add_job`), switch `threading.Lock()` → `threading.RLock()` to avoid self-deadlock.
+- If a worker thread dies mid-processing, the claimed job is still lost. For crash resilience, track a `claimed` dict keyed by worker id and requeue incomplete claims on shutdown.
+</content>

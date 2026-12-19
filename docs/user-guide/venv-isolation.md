@@ -4,7 +4,7 @@ last_reviewed: 2026-12-13
 
 # Per-driver venv isolation
 
-For services backed by Python-based drivers (vllm, fastapi/uvicorn), the systemd unit's `ExecStart` invokes a driver binary. By default, gpumod auto-detects that binary via `shutil.which` and uses whatever your shell PATH finds (typically a global interpreter).
+For services backed by Python-based drivers (vllm, fastapi/uvicorn), the systemd unit's `ExecStart` invokes a driver binary. By default, gpumod auto-detects that binary via `shutil.which` at unit-generation time and renders the resolved ABSOLUTE path into the unit (k3s-setup-4zva) — a bare command name would fail with 203/EXEC after a reboot, because the D-Bus-activated user manager does not inherit your login shell's PATH. A binary that cannot be resolved fails the render loudly instead of emitting a name that breaks later.
 
 A shared global interpreter works fine until a transitive dependency drifts. For example: vllm pins one version range of `transformers`, but another tool installed later upgrades `huggingface-hub`, which transformers refuses to import with — and the next time the vllm service restarts it crashloops. Repeated systemd `Restart=on-failure` cycles over an idle window can fragment the kernel's page allocator badly enough to trigger a silent hang on the next large CUDA-pinned allocation.
 

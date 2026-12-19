@@ -53,7 +53,9 @@ def test_clean_exits_zero(tmp_path: Path, registered) -> None:
     unit_dir = tmp_path / "units"
     unit_dir.mkdir()
     rendered = TemplateEngine().render_service_unit(
-        svc, {}, unit_vars=svc.extra_config["unit_vars"]
+        svc,
+        {"llamacpp_bin": "/opt/test-env/bin/llama-server"},
+        unit_vars=svc.extra_config["unit_vars"],
     )
     (unit_dir / "svc-a.service").write_text(rendered)
     (unit_dir / "hand-written.service").write_text("[Unit]\nDescription=mine\n")

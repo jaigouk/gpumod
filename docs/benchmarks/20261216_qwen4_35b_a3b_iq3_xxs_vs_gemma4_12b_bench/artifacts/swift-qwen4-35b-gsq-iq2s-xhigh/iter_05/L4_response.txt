@@ -1,0 +1,254 @@
+<reasoning_content>
+The user wants a fixed implementation with proper locking. Let me think carefully about the race conditions present.
+
+Race conditions in the original code:
+1. `add_job` and `process_job`: `if job_id not in self.jobs` check then reading `self.jobs[job_id]` — TOCTOU race. Two threads could both pass the check.
+2. `del self.jobs[job_id]` — if two threads process the same job, one will raise KeyError.
+3. `self.results[job_id] = result` — dict writes; in CPython dict operations are atomic-ish under the GIL, but the compound sequence isn't atomic.
+4. `get_result` reading `self.results` without lock — needs lock for consistency (and for memory visibility guarantees in other languages).
+
+Design considerations:
+- Hold lock only briefly: check-and-pop job atomically under lock, run the processor *outside* the lock (so slow processors don't block the queue), then write result under lock.
+- Use atomic pop: under lock, `if job_id in self.jobs: data = self.jobs.pop(job_id)` else return False. This makes the check-and-remove atomic, so only one thread can claim a job.
+- Write results under lock.
+- Optionally use a reentrant lock? Not needed if processor is called outside lock. But if processor calls back into JobQueue methods (e.g., get_result), a plain Lock would deadlock. Consider mentioning RLock as a defensive option. Actually a good design: use `threading.Lock` for state, and note that processor runs outside the lock, so callbacks into the queue work fine. But if the processor calls add_job/get_result — those use the lock, which is fine since it's released. So Lock is OK. I'll mention RLock as an alternative if you want to run processor under lock (bad for concurrency).
+
+Also consider `add_job` returning job_id — should it overwrite? Perhaps return False or raise if duplicate? Keep the semantics but make it thread-safe. Maybe guard against overwriting an existing job (idempotency) — but that changes semantics. I'll keep overwrite semantics but note it, or optionally return False if already exists. Let's keep the original semantics (overwrite) to be minimal, but note it. Actually, a subtle race: if add_job overwrites a job that's being processed... With atomic pop, the job is removed when claimed, so add_job after claim would re-add it — fine, separate semantics.
+
+Also add an optional timeout for processing? Not needed.
+
+Let me write clean code:
+
+```python
+import threading
+
+
+class JobQueue:
+    """Thread-safe job queue.
+
+    Invariants:
+      * A job_id has at most one owner: the thread that successfully pops it.
+      * `results` is only mutated while holding `_lock`.
+      * The user-supplied processor is never called while holding the lock,
+        so a slow (or re-entrant) processor cannot block or deadlock the queue.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._jobs = {}
+        self._results = {}
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            if job_id in self.jobs:  # ... hmm, rename to self._jobs
+                # idempotent? Let's just overwrite.
+                pass
+            self._jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        with self._lock:
+            if job_id not in self._jobs:
+                return False
+            data = self._jobs.pop(job_id)  # atomic claim
+
+        try:
+            result = processor(data)
+        except Exception:
+            return False   # or re-raise?
+
+        with self._lock:
+            self._results[job_id] = result
+        return True
+```
+
+Hmm — should exceptions propagate? Original propagates exceptions (the job stays in queue). If I swallow, semantics change and the job was already popped. Better: re-raise, or keep it in queue on failure? Let's re-raise but note the job was claimed. Actually more careful design: on failure, put the job back? That could allow duplicate processing. Simplest: let exception propagate, and document that the job was consumed. Or add a `failed` set. I'll re-raise and document.
+
+Also get_result should read under lock (and optionally distinguish "not yet processed" from "processed as None"). Add `has_result`.
+
+Maybe also add a `process_pending` helper for worker loops? Keep it focused. Also possibly a `wait_for_result` with Event? Might be scope creep. I'll add optional extras briefly: `get_result` and `has_result`, and maybe `results_snapshot()`. Keep concise but complete.
+
+Let me also explain the race conditions clearly, and note about the GIL: dict item assignment under CPython's GIL is atomic, so the "simultaneous write" claim in the original comment is somewhat overstated; the real bug is the non-atomic compound sequence (check-then-read-then-delete), which yields double processing and KeyError. That's a good, accurate note.
+
+Let me write the final answer with explanation of the fix and complete code.
+
+I'll include a small demonstration/test maybe. Include a brief note about why the processor is outside the lock.
+
+Let me write final code:
+
+```python
+import threading
+
+
+class JobQueue:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._jobs: dict = {}
+        self._results: dict = {}
+
+    # --- producers -------------------------------------------------------
+    def add_job(self, job_id, data):
+        with self._lock:
+            self._jobs[job_id] = data
+        return job_id
+
+    # --- consumers -------------------------------------------------------
+    def process_job(self, job_id, processor):
+        with self._lock:
+            if job_id not in self._jobs:
+                return False
+            data = self._jobs.pop(job_id)      # claim atomically
+
+        try:
+            result = processor(data)
+        except Exception:
+            raise                              # job already consumed
+
+        with self._lock:
+            self._results[job_id] = result
+        return True
+
+    # --- readers ---------------------------------------------------------
+    def get_result(self, job_id):
+        with self._lock:
+            return self._results.get(job_id)
+
+    def has_result(self, job_id):
+        with self._lock:
+            return job_id in self._results
+
+    def snapshot(self):
+        with self._lock:
+            return dict(self._results)
+```
+
+Hmm, `try/except: raise` is pointless. Just call processor directly without try/except. But document semantics. Let me simplify.
+
+Also note: original code had `self.jobs` and `self.results` public-ish. Renaming to underscore is fine but if someone depends on them, mention backward compat. I'll keep names as `_jobs`/`_results` and mention it; or keep original names to avoid breaking callers. I think I'll keep the original public names for drop-in compatibility but note the lock is private. Hmm, better: keep `self.jobs` / `self.results` names so it's a drop-in replacement, and note they must not be touched outside the lock. Actually, encapsulation is better practice. I'll go with underscore-private and note the rename. Let me just do underscore and mention it clearly. Actually simpler for a "drop-in fix": keep names. I'll keep original names to minimize diff surprise, and mention the invariant. Hmm, I think private names with a note is cleaner and safer against external mutation. I'll go with private and mention that any external code touching `.jobs`/`.results` should migrate. Let me just note it briefly.
+
+Also add optional wait helper? A short example showing concurrent workers and that each job runs exactly once. I'll include a compact verification snippet.
+
+Explain races:
+1. TOCTOU: two threads can both pass `job_id not in self.jobs` and both run the processor → duplicate side effects.
+2. `del self.jobs[job_id]` → KeyError for the loser.
+3. Non-atomic result write combined with read in `get_result` → readers can observe intermediate states (e.g., result present but job still queued), and in free-threaded Python (3.13+ no GIL) plain dict writes can corrupt.
+
+Fix: single lock guarding check-and-pop; processor outside lock.
+
+Write it up.
+</reasoning_content>
+
+<content>
+## The actual race conditions
+
+The comment in the code points at the wrong line. Writing `self.results[job_id] = result` is not really the danger (a single dict item store is atomic under CPython's GIL). The real bugs are the **compound, non-atomic sequence**:
+
+1. **TOCTOU on the claim.** Two threads can both pass `if job_id not in self.jobs`, then both read `self.jobs[job_id]` and both run `processor(data)`. Duplicate processing = duplicate side effects.
+2. **`del self.jobs[job_id]` throws.** Whichever thread loses the race hits `KeyError`, and `process_job` returns an exception instead of a clean "not claimed" signal.
+3. **Unlocked reads.** `get_result` can observe half-applied state (result stored while the job is still queued), and on a free-threaded build (3.13+, `--disable-gil`) unsynchronized dict writes can genuinely corrupt.
+
+## Fix
+
+Guard the *check-and-pop* as one atomic critical section, and run the processor **outside** the lock so a slow callback never blocks the queue and re-entrant callbacks don't deadlock.
+
+```python
+import threading
+
+
+class JobQueue:
+    """Thread-safe job queue.
+
+    Invariants:
+      * Every job_id has at most one claimer: the thread whose pop succeeded.
+      * _jobs / _results are only mutated while holding _lock.
+      * The user-supplied processor is never invoked under the lock, so slow
+        processors don't block producers/readers, and processors may safely
+        call back into this queue.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._jobs = {}     # job_id -> pending data
+        self._results = {}  # job_id -> processed result
+
+    # ---------------- producers ----------------
+    def add_job(self, job_id, data):
+        with self._lock:
+            self._jobs[job_id] = data
+        return job_id
+
+    # ---------------- consumers ----------------
+    def process_job(self, job_id, processor):
+        # Atomic claim: only one thread ever gets True for a given job_id.
+        with self._lock:
+            if job_id not in self._jobs:
+                return False
+            data = self._jobs.pop(job_id)
+
+        # Outside the lock: processor may be slow, may call queue methods.
+        # If it raises, the job was already consumed and the exception
+        # propagates to the caller (no duplicate processing on retry).
+        result = processor(data)
+
+        with self._lock:
+            self._results[job_id] = result
+        return True
+
+    # ---------------- readers ----------------
+    def get_result(self, job_id):
+        with self._lock:
+            return self._results.get(job_id)
+
+    def has_result(self, job_id):
+        with self._lock:
+            return job_id in self._results
+
+    def snapshot(self):
+        """Consistent copy of all results taken under the lock."""
+        with self._lock:
+            return dict(self._results)
+
+    def pending_count(self):
+        with self._lock:
+            return len(self._jobs)
+```
+
+Key points:
+
+- `pop` inside the lock replaces `check + read + del`, collapsing three racy steps into one atomic claim.
+- `add_job` writing under the lock prevents a torn dict from a concurrent `pop`.
+- `Lock` (not `RLock`) is correct *because* the processor runs unlocked; if you ever move the processor inside the lock, use `RLock` or you'll deadlock on the first re-entrant call.
+- If external code still touches `.jobs` / `.results` directly, rename to `_jobs` / `_results` at call sites — the lock is the only legal way in.
+
+## Verification
+
+```python
+import threading
+
+q = JobQueue()
+q.add_job("j1", {"n": 1})
+calls = []
+lock = threading.Lock()
+
+def processor(data):
+    with lock:
+        calls.append(data["n"])
+    return data["n"] * 100
+
+results = []
+def worker():
+    results.append(q.process_job("j1", processor))
+
+ts = [threading.Thread(target=worker) for _ in range(8)]
+for t in ts: t.start()
+for t in ts: t.join()
+
+assert sum(results) == 1          # exactly one claimer
+assert len(calls) == 1            # processor ran exactly once
+assert q.get_result("j1") == 100
+assert q.process_job("j1", processor) is False
+assert q.has_result("j1")
+```
+
+One semantics note: `add_job` still overwrites an existing id (original behavior). If you'd rather reject duplicates, add `if job_id in self._jobs: return False` inside the lock — still atomic, since the check and the insert are in the same critical section.
+</content>

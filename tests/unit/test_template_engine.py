@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from jinja2 import TemplateNotFound, UndefinedError
@@ -59,6 +61,12 @@ def default_settings() -> dict[str, str]:
         "user": "gpumod",
         "cuda_devices": "0",
         "hf_home": "/data/.cache/huggingface",
+        # k3s-setup-4zva: renders must be host-independent, so every binary the
+        # templates exec is pinned here to a fake absolute path. Renders that
+        # exercise resolution-from-PATH build their own settings dict.
+        "vllm_bin": "/opt/test-env/bin/vllm",
+        "llamacpp_bin": "/opt/test-env/bin/llama-server",
+        "gpumod_bin": "/opt/test-env/bin/gpumod",
     }
 
 
@@ -205,16 +213,19 @@ class TestRenderVllmUnit:
         result = engine.render_service_unit(vllm_service, settings)
         assert "ExecStart=/usr/local/bin/vllm" in result
 
-    def test_falls_back_to_path_lookup_when_neither_provided(
+    def test_unset_bin_resolved_via_which(
         self, vllm_service: Service, default_settings: dict[str, str]
     ) -> None:
-        """No unit_vars + no settings.vllm_bin → render bare `vllm` (PATH lookup at start)."""
+        """No unit_vars + no settings.vllm_bin → the engine resolves the default
+        name through shutil.which so the unit gets an absolute path (k3s-setup-4zva).
+        """
         from gpumod.templates.engine import TemplateEngine
 
         engine = TemplateEngine()
-        # default_settings doesn't include vllm_bin
-        result = engine.render_service_unit(vllm_service, default_settings)
-        assert "ExecStart=vllm serve" in result
+        bins_only = {k: v for k, v in default_settings.items() if not k.endswith("_bin")}
+        with patch("shutil.which", return_value="/opt/from-path/vllm"):
+            result = engine.render_service_unit(vllm_service, bins_only)
+        assert "ExecStart=/opt/from-path/vllm serve" in result
 
     def test_extra_env_variables(
         self, vllm_service: Service, default_settings: dict[str, str]
@@ -1217,7 +1228,9 @@ class TestRenderMethods:
         )
         ctx: dict[str, Any] = {
             "service": svc,
-            "settings": {"user": "root"},
+            # k3s-setup-4zva: direct render() bypasses render_service_unit's
+            # binary resolution; templates now REQUIRE the resolved key.
+            "settings": {"user": "root", "vllm_bin": "/opt/test-env/bin/vllm"},
             "unit_vars": {},
             "extra_env": {},
         }
@@ -1305,7 +1318,11 @@ class TestRenderValidatesServiceId:
         service = Service(
             id="laguna-s-2.1-q2kxl", name="n", driver=DriverType.LLAMACPP, port=7000, vram_mb=1
         )
-        out = TemplateEngine().render_service_unit(service, {}, unit_vars={"model_path": "/m"})
+        out = TemplateEngine().render_service_unit(
+            service,
+            {"llamacpp_bin": "/opt/test-env/bin/llama-server"},
+            unit_vars={"model_path": "/m"},
+        )
         assert "ExecStart=" in out
 
 
@@ -1333,7 +1350,11 @@ class TestOwnershipMarker:
         service = Service(
             id="laguna-s-2.1-q2kxl", name="n", driver=DriverType.LLAMACPP, port=7000, vram_mb=1
         )
-        out = TemplateEngine().render_service_unit(service, {}, unit_vars={"model_path": "/m"})
+        out = TemplateEngine().render_service_unit(
+            service,
+            {"llamacpp_bin": "/opt/test-env/bin/llama-server"},
+            unit_vars={"model_path": "/m"},
+        )
         first = out.split("\n", 1)[0]
         assert is_gpumod_managed(out)
         assert "laguna-s-2.1-q2kxl" in first
@@ -1439,3 +1460,192 @@ def test_llamacpp_preflight_refusal_not_restarted(default_settings: dict[str, st
     assert "Restart=on-failure" not in lines
     assert "RestartSec=30" in lines
     assert "ExecStartPre=/usr/local/bin/gpumod preflight all --service-id llama-refuse" in lines
+
+
+# ── k3s-setup-4zva: absolute ExecStart/ExecStartPre paths ────────────────
+
+
+class TestAbsoluteExecPaths:
+    """k3s-setup-4zva: generated units must never emit bare ExecStart /
+    ExecStartPre command names.
+
+    A bare name (``ExecStart=llama-server``) resolves against the systemd
+    user manager's PATH at START time, and the D-Bus-activated manager does
+    not inherit the login shell's PATH (~/.local/bin) — so the unit fails
+    with 203/EXEC "Unable to locate executable" after a reboot. The engine
+    therefore resolves every command the unit will exec to an ABSOLUTE path
+    at generation time, and a binary it cannot resolve fails the render
+    LOUDLY (BinaryResolutionError naming the binary) instead of silently
+    emitting a name that breaks days later on a fresh manager.
+    """
+
+    _WHICH: dict[str, str] = {
+        "vllm": "/opt/test-env/bin/vllm",
+        "llama-server": "/opt/test-env/bin/llama-server",
+        "gpumod": "/opt/test-env/bin/gpumod",
+    }
+
+    @staticmethod
+    def _exec_commands(rendered: str) -> list[str]:
+        """First token of every ExecStart/ExecStartPre line."""
+        return [
+            line.split("=", 1)[1].split()[0]
+            for line in rendered.splitlines()
+            if line.startswith(("ExecStart=", "ExecStartPre="))
+        ]
+
+    def test_llamacpp_exec_lines_are_absolute(self, llamacpp_service: Service) -> None:
+        """llamacpp unit: every Exec* command starts with '/' (preflight hooks on)."""
+        from gpumod.models import DriverType, Service
+        from gpumod.templates.engine import TemplateEngine
+
+        service = Service(
+            id=llamacpp_service.id,
+            name=llamacpp_service.name,
+            driver=DriverType.LLAMACPP,
+            port=llamacpp_service.port,
+            vram_mb=llamacpp_service.vram_mb,
+            preflight_required=True,
+        )
+        with patch("shutil.which", side_effect=lambda n: self._WHICH.get(n)):
+            rendered = TemplateEngine().render_service_unit(
+                service, {}, unit_vars={"model_path": "/m/gguf"}
+            )
+        cmds = self._exec_commands(rendered)
+        assert cmds, "expected ExecStart/ExecStartPre lines"
+        assert all(c.startswith("/") for c in cmds), cmds
+        assert "ExecStartPre=/opt/test-env/bin/gpumod preflight all --service-id llama-code" in (
+            rendered
+        )
+        assert "ExecStart=/opt/test-env/bin/llama-server " in rendered
+
+    def test_vllm_exec_lines_are_absolute(self, vllm_service: Service) -> None:
+        """vllm unit: every Exec* command starts with '/' (preflight hooks on)."""
+        from gpumod.models import DriverType, Service
+        from gpumod.templates.engine import TemplateEngine
+
+        service = Service(
+            id=vllm_service.id,
+            name=vllm_service.name,
+            driver=DriverType.VLLM,
+            port=vllm_service.port,
+            vram_mb=vllm_service.vram_mb,
+            model_id=vllm_service.model_id,
+            preflight_required=True,
+        )
+        with patch("shutil.which", side_effect=lambda n: self._WHICH.get(n)):
+            rendered = TemplateEngine().render_service_unit(service, {})
+        cmds = self._exec_commands(rendered)
+        assert cmds, "expected ExecStart/ExecStartPre lines"
+        assert all(c.startswith("/") for c in cmds), cmds
+        assert "ExecStart=/opt/test-env/bin/vllm serve" in rendered
+
+    def test_no_bare_exec_command_names_anywhere(
+        self, llamacpp_service: Service, vllm_service: Service
+    ) -> None:
+        """Invariant: no rendered Exec* line begins with a bare command name."""
+        from gpumod.templates.engine import TemplateEngine
+
+        engine = TemplateEngine()
+        bare = re.compile(r"^[^/\s]+$")  # a first token with no '/' in it
+        with patch("shutil.which", side_effect=lambda n: self._WHICH.get(n)):
+            llama_out = engine.render_service_unit(
+                llamacpp_service, {}, unit_vars={"model_path": "/m/gguf"}
+            )
+            vllm_out = engine.render_service_unit(vllm_service, {})
+        for rendered in (llama_out, vllm_out):
+            for cmd in self._exec_commands(rendered):
+                assert not bare.match(cmd), f"bare Exec command name: {cmd!r}"
+
+    def test_unit_vars_bare_name_resolved_via_which(self, llamacpp_service: Service) -> None:
+        """A bare unit_vars.llamacpp_bin (preset convenience) is absolutized,
+        not passed through to the unit."""
+        from gpumod.templates.engine import TemplateEngine
+
+        engine = TemplateEngine()
+        with patch("shutil.which", side_effect=lambda n: self._WHICH.get(n)):
+            rendered = engine.render_service_unit(
+                llamacpp_service,
+                {"llamacpp_bin": "/settings/bin/llama-server"},
+                unit_vars={"model_path": "/m/gguf", "llamacpp_bin": "llama-server"},
+            )
+        assert "ExecStart=/opt/test-env/bin/llama-server " in rendered
+
+    def test_missing_binary_fails_loud(self, llamacpp_service: Service) -> None:
+        """Unresolvable llama-server → BinaryResolutionError naming the binary."""
+        from gpumod.binary_settings import BinaryResolutionError
+        from gpumod.templates.engine import TemplateEngine
+
+        engine = TemplateEngine()
+        with (
+            patch("shutil.which", return_value=None),
+            pytest.raises(BinaryResolutionError, match="llama-server") as excinfo,
+        ):
+            engine.render_service_unit(llamacpp_service, {}, unit_vars={"model_path": "/m/gguf"})
+        assert "203/EXEC" in str(excinfo.value)
+
+    def test_relative_which_result_fails_loud(self, tmp_path, monkeypatch) -> None:
+        """k3s-setup-4zva r1 WH hardening: ``shutil.which('./vllm')`` returns
+        ``'./vllm'`` UNCHANGED (a path with a directory part is checked
+        directly, not against PATH) — so a relative ./-style value slips past
+        the ``resolved`` check and would be written into ExecStart verbatim,
+        failing at unit-load on a fresh manager and baking the generation-time
+        CWD into the unit. It must raise BinaryResolutionError, not resolve —
+        which is why this test uses a real temp executable instead of mocking
+        ``shutil.which``.
+        """
+        from gpumod.binary_settings import BinaryResolutionError, absolutize_binary
+
+        exe = tmp_path / "vllm"
+        exe.write_text("#!/bin/sh\nexit 0\n")
+        exe.chmod(0o755)
+        monkeypatch.chdir(tmp_path)
+
+        # Precondition: shutil.which genuinely returns the relative string
+        # unchanged for an existing ./-style executable.
+        assert shutil.which("./vllm") == "./vllm"
+
+        with pytest.raises(BinaryResolutionError) as excinfo:
+            absolutize_binary("./vllm", setting_key="vllm_bin")
+        msg = str(excinfo.value)
+        assert "./vllm" in msg
+        assert "RELATIVE" in msg
+        assert "GPUMOD_VLLM_BIN" in msg
+
+    def test_missing_gpumod_bin_fails_loud_when_preflight_required(
+        self, llamacpp_service: Service
+    ) -> None:
+        """Preflight hooks need gpumod; if it is nowhere to be found the render
+        must fail loudly rather than emit ``ExecStartPre=gpumod``."""
+        from gpumod.binary_settings import BinaryResolutionError
+        from gpumod.models import DriverType, Service
+        from gpumod.templates.engine import TemplateEngine
+
+        service = Service(
+            id=llamacpp_service.id,
+            name=llamacpp_service.name,
+            driver=DriverType.LLAMACPP,
+            port=llamacpp_service.port,
+            vram_mb=llamacpp_service.vram_mb,
+            preflight_required=True,
+        )
+        with (
+            patch("shutil.which", return_value=None),
+            patch("gpumod.templates.engine.gpumod_self_path", return_value=None),
+            pytest.raises(BinaryResolutionError, match="gpumod"),
+        ):
+            TemplateEngine().render_service_unit(service, {}, unit_vars={"model_path": "/m/gguf"})
+
+    def test_mcp_server_exec_start_is_absolute(self) -> None:
+        """mcp-server unit: ExecStart runs the interpreter by absolute path."""
+        from gpumod.templates.engine import TemplateEngine
+
+        rendered = TemplateEngine().render(
+            "mcp-server.service.j2",
+            {
+                "python_bin": "/opt/venv/bin/python",
+                "venv_bin": "/opt/venv/bin",
+                "working_dir": "/opt/gpumod",
+            },
+        )
+        assert "ExecStart=/opt/venv/bin/python -m gpumod.mcp_main" in rendered

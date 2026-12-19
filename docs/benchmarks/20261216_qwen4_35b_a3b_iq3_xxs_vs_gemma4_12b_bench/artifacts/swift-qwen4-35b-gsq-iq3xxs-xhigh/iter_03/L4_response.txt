@@ -1,0 +1,161 @@
+<reasoning_content>
+We need to fix the race condition in the JobQueue. Let me analyze the race conditions:
+
+1. `add_job` — dict writes, potentially concurrent.
+2. `process_job` — check-then-act race: two threads could both see `job_id in self.jobs`, both process, both write results, and one `del` raises KeyError.
+3. `get_result` — read while writing.
+
+The main bug flagged is in `process_job`. Proper fix: use an `threading.Lock` (or RLock) protecting `self.jobs` and `self.results` mutations, and do the "pop" atomically so only one thread claims the job. Important: run the processor outside the lock to avoid holding lock during potentially long work, but then we need to handle the case where processor raises — should the job be restored? Let's keep it reasonable: claim job atomically via `pop`, process outside lock, then write result under lock. Optionally handle exceptions by re-inserting the job or marking failed. Keep behavior: return True on success, False if job not present.
+
+Let me write clean implementation with docstring explaining. Also note that dict operations in CPython are individually atomic under GIL, but check-then-act across multiple operations is not. Using lock is still correct and future-proof.
+
+Provide the complete fixed implementation:
+
+```python
+import threading
+
+
+class JobQueue:
+    """Thread-safe job queue.
+
+    All state is guarded by a single re-entrant lock.  A job is *claimed*
+    atomically with ``dict.pop`` so exactly one thread can ever process it.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.jobs = {}
+        self.results = {}
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self.jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        with self._lock:
+            # Atomic claim: remove + read in one step.
+            # Only the thread that succeeds gets `data`; everyone else sees None.
+            try:
+                data = self.jobs.pop(job_id)
+            except KeyError:
+                return False
+
+        # Processor runs *outside* the lock so long work doesn't block others.
+        result = processor(data)
+
+        with self._lock:
+            self.results[job_id] = result
+        return True
+
+    def get_result(self, job_id):
+        with self._lock:
+            return self.results.get(job_id)
+```
+
+Should I handle processor exceptions? Add try/except to put job back? Mentioning it as optional improvement. Maybe include an optional failure path that re-queues the job so it isn't lost. I'll keep primary implementation clean and mention optional extension briefly. Actually, I could include it in a way that doesn't change semantics much... Better to keep the main answer focused, then a short note.
+
+Also mention using `RLock` if processor calls back into queue — but then processor outside lock so no re-entrancy needed; still, use RLock to be safe if subclass overrides? Keep Lock.
+
+Add a brief explanation of the race and the fix. Maybe include a small test demonstrating single execution.
+
+I'll write it concisely with explanation of the bug (check-then-act / TOCTOU, double processing, KeyError on del), the fix (atomic pop under lock, process outside lock), notes.
+
+Let me include a quick verification snippet showing with e.g. 8 threads racing on same job, only one processes.
+
+Format: code block with full implementation, short bullet explanation. Not too long.
+</reasoning_content>
+
+<content>
+## The bug
+
+It's a **check‑then‑act (TOCTOU) race**. `job_id not in self.jobs` and `del self.jobs[job_id]` are two separate operations, so between them another thread can interleave:
+
+- Two threads both pass the `if` check → the job is **processed twice**.
+- The second thread's `del` raises `KeyError` (or deletes a job another thread just added).
+- `self.results[job_id] = result` and `get_result()` can observe partially-updated state.
+
+The fix is to **claim the job atomically** with `dict.pop()` under a lock, and to run the (potentially slow) processor *outside* the lock so it doesn't serialize the whole queue.
+
+## Fixed implementation
+
+```python
+import threading
+
+
+class JobQueue:
+    """Thread-safe job queue.
+
+    All shared state (``jobs``, ``results``) is guarded by ``self._lock``.
+    A job is *claimed* atomically with ``dict.pop()``, which guarantees that
+    exactly one thread can ever process a given ``job_id``.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.jobs = {}
+        self.results = {}
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self.jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        # Atomic claim: read + remove in a single locked operation.
+        # Only one thread gets the data; every other racer sees KeyError -> False.
+        with self._lock:
+            try:
+                data = self.jobs.pop(job_id)
+            except KeyError:
+                return False
+
+        # Process outside the lock so long-running work doesn't block add_job /
+        # get_result. This is safe: ownership of `job_id` was already transferred.
+        result = processor(data)
+
+        with self._lock:
+            self.results[job_id] = result
+
+        return True
+
+    def get_result(self, job_id):
+        with self._lock:
+            return self.results.get(job_id)
+```
+
+## Why this is correct
+
+| Operation | Protection |
+|---|---|
+| `add_job` | single locked dict write — no lost updates |
+| `process_job` | `pop()` under lock = atomic "test and take"; the loser of the race gets `False`, never a `KeyError`, and the job is never double-processed |
+| `get_result` | locked read, so it never observes a half-applied update |
+
+## Quick verification
+
+```python
+import threading
+
+q = JobQueue()
+q.add_job("a", 1)
+calls = []
+lock = threading.Lock()
+
+def work(data):
+    with lock:
+        calls.append(data)
+    return data * 10
+
+threads = [threading.Thread(target=q.process_job, args=("a", work)) for _ in range(8)]
+for t in threads: t.start()
+for t in threads: t.join()
+
+assert len(calls) == 1          # exactly-once processing
+assert q.get_result("a") == 10
+assert sum(q.process_job("a", work) for _ in range(8)) == 0   # losers return False
+print("OK")
+```
+
+Optional hardening: if `processor` may raise, wrap it and re-queue the job inside a locked `try/except` (`self.jobs.setdefault(job_id, data)`) so a failing job isn't silently dropped.
+</content>

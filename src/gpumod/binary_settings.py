@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -31,6 +33,66 @@ _BINARY_KEYS: dict[str, str | None] = {
     # `gpumod preflight ram --service-id <id>` for direct-start safety.
     "gpumod_bin": "gpumod",
 }
+
+
+class BinaryResolutionError(RuntimeError):
+    """A command a generated unit must exec cannot be resolved to an absolute path."""
+
+
+def absolutize_binary(value: str, *, setting_key: str) -> str:
+    """Return an ABSOLUTE path for a command a generated unit will exec.
+
+    k3s-setup-4zva: systemd USER units must carry absolute ExecStart /
+    ExecStartPre paths. A bare command name resolves against the user
+    manager's PATH at START time, and the D-Bus-activated manager does not
+    inherit the login shell's PATH (~/.local/bin) — so bare names fail with
+    203/EXEC "Unable to locate executable" after a reboot. Values that are
+    already absolute pass through unchanged; bare names go through
+    ``shutil.which``. An unresolvable binary raises BinaryResolutionError
+    (fail loud) instead of silently emitting a name that breaks later.
+    """
+    if os.path.isabs(value):
+        return value
+    resolved = shutil.which(value)
+    if resolved:
+        if not os.path.isabs(resolved):
+            # k3s-setup-4zva WH hardening: ``shutil.which('./vllm')`` returns
+            # ``'./vllm'`` unchanged — a relative path with a slash passes the
+            # ``resolved`` check above and would be written into ExecStart
+            # verbatim, breaking at unit-load/manager-start time (and baking
+            # the generation-time CWD into the unit). Fail loud; never
+            # silently ``Path.resolve()`` — the unit must not depend on the
+            # CWD the generator happened to run from.
+            raise BinaryResolutionError(
+                f"cannot use {setting_key}={value!r}: shutil.which returned the RELATIVE "
+                f"path {resolved!r}. Relative paths (even ./-style) fail at unit-load — "
+                "the D-Bus-activated user manager has no CWD to resolve them against, so "
+                "the unit's ExecStart would break. Fix: set "
+                f"GPUMOD_{setting_key.upper()}=/full/path/to/{value} or an absolute path "
+                f"in the preset's unit_vars.{setting_key}."
+            )
+        return resolved
+    raise BinaryResolutionError(
+        f"cannot resolve {setting_key}={value!r}: not found on PATH and not an absolute path. "
+        "Generated systemd user units need absolute ExecStart/ExecStartPre paths — a bare "
+        "command name fails with 203/EXEC after a reboot because the D-Bus-activated user "
+        f"manager does not inherit the login PATH. Fix: install {value!r} on PATH, set "
+        f"GPUMOD_{setting_key.upper()}=/full/path/to/{value}, or use an absolute path in "
+        f"the preset's unit_vars.{setting_key}."
+    )
+
+
+def gpumod_self_path() -> str | None:
+    """Absolute path of the running ``gpumod`` console script, if present.
+
+    The console script lives in the same scripts directory as the running
+    interpreter (``sys.executable``'s parent) — that is where pip/uv installs
+    it — so this works even when PATH is minimal (k3s-setup-4zva).
+    """
+    candidate = Path(sys.executable).parent / "gpumod"
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return str(candidate)
+    return None
 
 
 async def resolve_binary_settings(db: Database) -> dict[str, str]:

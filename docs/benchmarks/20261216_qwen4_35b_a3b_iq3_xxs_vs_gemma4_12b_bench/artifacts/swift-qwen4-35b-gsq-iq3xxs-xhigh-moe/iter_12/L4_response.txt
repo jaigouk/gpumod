@@ -1,0 +1,159 @@
+<reasoning_content>
+The user wants a fixed implementation. Let me think about what race conditions exist.
+
+The class `JobQueue` has `jobs` and `results` dicts, mutated by multiple threads. Issues:
+
+1. `add_job` — dict writes are atomic under GIL for single ops, but not thread-safe as compound operations; also concurrent modification during iteration elsewhere.
+2. `process_job` — check-then-act race: two threads can both pass `job_id not in self.jobs`, both process, both write results, and one `del` raises KeyError. This is the critical TOCTOU race.
+3. `get_result` — reading results while writes happen; also `results.get(job_id)` returning None is ambiguous.
+
+Fix: use an `threading.RLock` guarding all mutations and reads, plus atomic pop to make process_job idempotent. Best approach: pop atomically under lock (or rely on the lock) so only one thread can claim the job.
+
+Let me write a clean implementation:
+
+```python
+import threading
+
+
+class JobQueue:
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._jobs = {}
+        self._results = {}
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self._jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        with self._lock:
+            if job_id not in self._jobs:
+                return False
+            data = self._jobs.pop(job_id)  # atomic claim: exactly one thread wins
+
+        # Run the processor OUTSIDE the lock so slow work doesn't block the queue.
+        result = processor(data)
+
+        with self._lock:
+            self._results[job_id] = result
+        return True
+
+    def get_result(self, job_id):
+        with self._lock:
+            return self._results.get(job_id)
+```
+
+Hmm, but there's a subtlety: should `processor(data)` run inside the lock or outside? Running outside the lock is better for throughput, but it means that `add_job` for the same job_id could happen concurrently while processing — that's fine because we popped it. Actually if someone re-adds the same job_id while processing, then result overwrite... edge case, acceptable.
+
+But careful: if `processor` raises an exception, we've already removed the job. Original code also would have removed the job never (it would crash before del, leaving job in place). Actually original: exception in processor → job stays in jobs, results not set. With my version, the job is popped and lost. Should I preserve? Maybe re-queue on failure? That changes semantics. Let me keep it simple but note it — actually, I could restore the job on failure to preserve original semantics:
+
+Hmm, that might be over-engineering. But it's a nice touch. Let me mention it briefly as an option rather than complicating. Actually a small try/except restoring the job is cheap and preserves semantics... but it adds a race-ish wrinkle (if the job was re-added meanwhile, re-inserting overwrites). I'll keep it simple: I'll note it in a comment but not do it. Actually, let me just keep behavior identical-ish and mention it.
+
+Also consider: should the lock be a Lock or RLock? RLock needed if `process_job` is called from within another locked method. Not currently, but harmless and safer for subclasses. I'll use RLock and explain.
+
+Also consider exposing a snapshot method `list_jobs()` maybe. Keep it focused.
+
+Also there's the issue: `get_result` uses `.get` which can't distinguish missing from None result. Could use a sentinel. Minor improvement; I'll mention optionally. Maybe I'll add a `has_result`? Keep it minimal — I'll keep `.get` to preserve API but mention it.
+
+Let me also explain the races found:
+1. TOCTOU in `process_job`: double-processing + `KeyError` on `del`.
+2. Non-atomic compound ops across `jobs`/`results` — e.g., a reader seeing job gone but result not yet stored (interleaving), and dict mutation during iteration in a future `snapshot()` would raise RuntimeError.
+3. `add_job` racing with `process_job`.
+
+Note about GIL: individual dict ops are atomic, but the sequence isn't.
+
+Also worth mentioning: the result write and the delete are non-atomic, so an observer can see inconsistent state (job removed but no result), and two threads could both compute the result and one's `del` raises KeyError — the bug is real, not theoretical.
+
+Let me write the final answer with the code and a short explanation, plus maybe a test demonstrating it. Keep it reasonably concise.
+
+I'll provide:
+- What's actually broken (bullet list)
+- Fixed implementation
+- Notes on design choices (lock scope, atomic claim)
+
+Optionally a quick verification snippet showing N threads competing for one job → exactly one winner.
+
+I'll write it.
+</reasoning_content>
+
+<content>
+## What's actually broken
+
+The bug isn't just "simultaneous writes" — there are three distinct races:
+
+1. **TOCTOU in `process_job`** (the real bug): two threads can both pass the `job_id not in self.jobs` check before either deletes. Both process the job, both write a result, and the loser's `del self.jobs[job_id]` raises `KeyError` — so the job silently disappears from `jobs` while the caller gets a traceback.
+2. **Non-atomic compound state transitions**: `del self.jobs[job_id]` and `self.results[job_id] = result` are two separate steps. A concurrent `get_result()` can observe "job gone, no result yet" — an inconsistent intermediate state.
+3. **`add_job` vs `process_job`**: a dict write and a `del` interleaving can drop a freshly added job or resurrect a stale one.
+
+The GIL makes *single* dict operations atomic, not *sequences* of them, so none of the above is safe.
+
+## Fixed implementation
+
+```python
+import threading
+
+
+class JobQueue:
+    """Thread-safe job queue.
+
+    All shared state is guarded by a single lock. `process_job` uses
+    `pop()` to *claim* a job atomically, so exactly one thread can ever
+    process a given job_id.
+    """
+
+    def __init__(self):
+        # RLock: safe if a subclass/method calls another locked method.
+        self._lock = threading.RLock()
+        self._jobs = {}      # job_id -> pending data
+        self._results = {}   # job_id -> result
+
+    def add_job(self, job_id, data):
+        with self._lock:
+            self._jobs[job_id] = data
+        return job_id
+
+    def process_job(self, job_id, processor):
+        with self._lock:
+            # Atomic claim: only the thread whose pop() succeeds proceeds.
+            if job_id not in self._jobs:
+                return False
+            data = self._jobs.pop(job_id)
+
+        # Processor runs OUTSIDE the lock so slow work doesn't block
+        # add_job / get_result / other workers.
+        result = processor(data)
+
+        with self._lock:
+            self._results[job_id] = result
+        return True
+
+    def get_result(self, job_id):
+        with self._lock:
+            return self._results.get(job_id)
+
+    def snapshot(self):
+        """Consistent view of both dicts (never a torn state)."""
+        with self._lock:
+            return dict(self._jobs), dict(self._results)
+```
+
+## Why this shape
+
+- **`pop()` instead of `del`** turns the check-then-act into a single atomic claim under the lock. Duplicate processing is impossible; the `KeyError` is gone.
+- **Processor outside the lock** keeps the critical sections O(1). Holding the lock across user code is the usual mistake here — it serializes all work and invites deadlock if `processor` calls back into the queue (an `RLock` mitigates self-deadlock, but not the throughput loss).
+- **`snapshot()`** demonstrates the payoff: both dicts read together under one lock, so callers never see the half-transitioned state.
+
+One semantic note: if `processor(data)` raises, the job has already been popped and is lost. The original code left it in place on exception. If you want the old behavior, wrap it:
+
+```python
+        try:
+            result = processor(data)
+        except Exception:
+            with self._lock:
+                self._jobs.setdefault(job_id, data)  # requeue on failure
+            raise
+```
+
+Also worth knowing: `get_result` can't distinguish "no result" from "result is `None`". If that matters, return a sentinel or expose `job_id in self._results` under the lock.
+</content>

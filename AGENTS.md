@@ -2,16 +2,6 @@
 
 This project uses **bd** (beads) for issue tracking. Run `bd onboard` to get started.
 
-## Quick Reference
-
-```bash
-bd ready              # Find available work
-bd show <id>          # View issue details
-bd update <id> --claim  # Claim work atomically
-bd close <id>         # Complete work
-bd dolt push          # Push beads data to remote
-```
-
 ## Non-Interactive Shell Commands
 
 **ALWAYS use non-interactive flags** with file operations to avoid hanging on confirmation prompts.
@@ -63,6 +53,12 @@ read the cluster-setup repo's eGPU guide before any GPU work. The rules that hav
   snapshot paths) lives in machine-local `.notes/<date>/*.md` files — keep it out of
   committed files; this repo and the tracker are PUBLIC (PII gate enforces).
 
+## Detailed Project Guidance
+
+The detailed AI-agent guidance lives in [`.claude/CLAUDE.md`](.claude/CLAUDE.md).
+Read that first — it contains the full architecture, conventions, testing
+matrix, long-benchmark protocol, and stability rules.
+
 ## How Work Gets Done (gated workflow)
 
 Work moves through four stages, each backed by a beads ticket:
@@ -86,6 +82,8 @@ own checks rather than reading its report.
   and the ledger lifecycle. Tracked and harness-neutral, so every agent and every
   clone gets it. **Read this before writing or flipping a gate.** It is authoritative
   where it and the docs disagree.
+- **Command definitions** -- under whichever agent harness you run (`.claude/commands/`
+  here); gitignored, so they are not in the search index and not reviewable in a diff.
 - **Searchable** -- indexed locally under `qmd://gpumod/docs/workflow.md`;
   `qmd query "<question>"` finds it. The index is machine-local, so re-run
   `qmd update && qmd embed` after any change under `docs/`.
@@ -93,6 +91,81 @@ own checks rather than reading its report.
 Two rules that catch most mistakes: never flip a checkbox by hand (the checker does
 it, and writes the evidence), and archive the ledger to `.gates-archive/` on close --
 a leftover gate file blocks every later turn in the same directory.
+
+## Build & Test
+
+```bash
+uv sync                                 # install dependencies
+uv run pytest tests/unit/ -q            # unit tests (must pass before close)
+uv run ruff check src/ tests/           # lint
+uv run ruff format --check src/ tests/  # format check
+uv run mypy src/ --strict               # type check
+```
+
+The pre-commit hook at [scripts/pre-commit-check.sh](scripts/pre-commit-check.sh)
+runs all four gates automatically.
+
+## Architecture Overview
+
+- **CLI** (Typer) → [src/gpumod/cli.py](src/gpumod/cli.py)
+- **MCP server** (FastMCP) → `python -m gpumod.mcp_main`
+- **Service drivers** → [src/gpumod/services/drivers/](src/gpumod/services/drivers/) (vllm, llamacpp, fastapi, docker)
+- **Systemd templates** → [src/gpumod/templates/systemd/*.j2](src/gpumod/templates/systemd/) (sandboxed Jinja2)
+- **Presets** → [presets/](presets/) (YAML service definitions)
+- **Modes** → [modes/](modes/) (YAML service bundles)
+- **DB** → aiosqlite via [src/gpumod/db.py](src/gpumod/db.py)
+- **Preflight** → [src/gpumod/preflight/](src/gpumod/preflight/) (RAM/VRAM/model-file checks; runs from `ExecStartPre`)
+- **Doctor** → [src/gpumod/cli_doctor.py](src/gpumod/cli_doctor.py) (`sysctl`, `oom-protection`, `venv` subcommands)
+- **Host-protection drop-ins** → [scripts/oom-protection/](scripts/oom-protection/), [scripts/install-gpumod-sysctl.sh](scripts/install-gpumod-sysctl.sh)
+
+See [docs/architecture/index.md](docs/architecture/index.md) for the full
+system design (arc42 format).
+
+## Fleet / Hosts
+
+Two hosts; keep them separate — they share a failure vocabulary but not hardware.
+Named by role (this is a public repo; no machine brand/model or hostnames here —
+specific identifiers live in the gitignored `.notes/hardware.md`).
+
+- **The benchmark host** — now an **RTX 4060**. Historical 4090-era numbers in
+  older benchmark READMEs (e.g. the ~140 t/s / 99.3 coding crown) do **not** hold
+  on the 4060; treat them as point-in-time.
+- **The eGPU host** — **RTX 4090 (24 GB)** over OCuLink, **pinned to PCIe Gen1**
+  (above Gen1 the link silently corrupts DMA; a boot service caps it and an
+  integrity check gates GPU work — see the cluster-setup repo's eGPU guide).
+  **~28.6 GB usable RAM, not 32 GB**: this host also serves embedding + reranking
+  on its iGPU via Vulkan, and that GTT is carved from the same DDR5. The LLM RAM
+  budget shares with those sidecars — see
+  [docs/research/20260525_oom_protection_findings/FINDINGS.md](docs/research/20260525_oom_protection_findings/FINDINGS.md)
+  (2026-07-28 addendum) for the CPU/GPU-split MoE RAM class and the per-preset
+  `mmap_overhead_factor` override.
+
+## Conventions & Patterns
+
+- **TDD mandatory** — write the failing test first; no production code
+  without a failing test.
+- **SOLID** for module design — Single Responsibility, Open/Closed, etc.
+- **Beads** (`bd`) for ALL task tracking — never TodoWrite, never markdown
+  TODO lists.
+- **Privacy** — the remote is a **PUBLIC** GitHub repo; everything committed is
+  published. No home directory paths, usernames, real names, or machine
+  brand/model in committed files (including `.beads/issues.jsonl`, which the bd
+  hook commits). A PII gate ([scripts/check-pii.sh](scripts/check-pii.sh), wired
+  into `.beads/hooks/pre-commit`) **blocks** commits containing PII; exact
+  forbidden strings live in the gitignored `.pii-blocklist`. See
+  [.claude/CLAUDE.md](.claude/CLAUDE.md) Privacy section.
+- **Quality gates** — all four (lint, format, types, tests) must pass
+  before any ticket closes.
+- **Long benchmarks** — always run inside `tmux` with a separate monitor
+  session (see [.claude/CLAUDE.md](.claude/CLAUDE.md) "Running Long
+  Benchmarks").
+- **Template-touching tickets** — always run `uv run gpumod template
+  install-all --yes` as part of acceptance. The test suite covers the
+  template engine but not the full preset matrix; running install-all
+  surfaces latent preset bugs that pytest misses.
+
+For everything else (commit messages, file ownership rules, MCP tool
+patterns, etc.) refer to [`.claude/CLAUDE.md`](.claude/CLAUDE.md).
 
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:970c3bf2 -->
 ## Beads Issue Tracker

@@ -227,7 +227,7 @@ FLUX_KS=${FLUX_KS:-apps}                # the Kustomization that owns the GPU de
 # SMOKE: 1 iteration into a throwaway subdir, so a smoke result can never be mistaken for
 # a real one by the resumability check, and no report is generated.
 if [ "${SMOKE:-0}" = "1" ]; then
-  OUT="$BENCH_DIR/smoke"; ITERS=1; SAMPLE=1
+  OUT="${OUT:-$BENCH_DIR/smoke}"; ITERS=1; SAMPLE=1
   echo "### SMOKE MODE: ITERS=1 SAMPLE=1 OUT=$OUT — no report will be generated"
 else
   OUT="$BENCH_DIR"

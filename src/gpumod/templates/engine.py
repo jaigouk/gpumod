@@ -7,12 +7,14 @@ missing variables at render time.
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from jinja2 import StrictUndefined
 from jinja2.sandbox import SandboxedEnvironment
 
+from gpumod.binary_settings import absolutize_binary, gpumod_self_path
 from gpumod.validation import validate_service_id
 
 if TYPE_CHECKING:
@@ -30,6 +32,55 @@ _DRIVER_TEMPLATE_MAP: dict[str, str] = {
 _SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9_\-]+\.[a-zA-Z0-9_.]+$")
 
 _TEMPLATES_DIR = Path(__file__).parent / "systemd"
+
+
+def _resolve_exec_binaries(
+    service: Service,
+    settings: dict[str, str],
+    unit_vars: dict[str, Any],
+) -> dict[str, str]:
+    """Resolve every command the unit's Exec* lines will emit to an absolute path.
+
+    k3s-setup-4zva: bare command names in systemd USER units fail with
+    203/EXEC after a reboot — the D-Bus-activated user manager does not
+    inherit the login shell's PATH (~/.local/bin) — so resolution must
+    happen here, at generation time. A binary that cannot be resolved
+    raises BinaryResolutionError (fail loud) rather than silently emitting
+    a bare name. Covers the drivers whose templates render via this engine
+    with configurable exec commands: llamacpp and vllm (gpumod_bin feeds the
+    ExecStartPre hooks of every driver). fastapi/whisper drivers keep their
+    template-side behavior (residual, documented).
+
+    Precedence mirrors the historical template default chains:
+    unit_vars.<bin> > settings.<bin> (vulkan branch: settings.
+    llamacpp_vulkan_bin > settings.llamacpp_bin) > shutil.which(<name>).
+    """
+    resolved: dict[str, str] = {}
+
+    # gpumod_bin feeds every ExecStartPre hook (doctor venv / preflight all):
+    # explicit setting > PATH lookup > the running install's console script.
+    if service.compat or service.preflight_required:
+        raw = (
+            settings.get("gpumod_bin") or shutil.which("gpumod") or gpumod_self_path() or "gpumod"
+        )
+        resolved["gpumod_bin"] = absolutize_binary(raw, setting_key="gpumod_bin")
+
+    driver_key = str(service.driver)
+    if driver_key == "llamacpp":
+        if unit_vars.get("backend") == "vulkan":
+            raw = (
+                unit_vars.get("llamacpp_bin")
+                or settings.get("llamacpp_vulkan_bin")
+                or settings.get("llamacpp_bin")
+                or "llama-server"
+            )
+        else:
+            raw = unit_vars.get("llamacpp_bin") or settings.get("llamacpp_bin") or "llama-server"
+        resolved["llamacpp_bin"] = absolutize_binary(raw, setting_key="llamacpp_bin")
+    elif driver_key == "vllm":
+        raw = unit_vars.get("vllm_bin") or settings.get("vllm_bin") or "vllm"
+        resolved["vllm_bin"] = absolutize_binary(raw, setting_key="vllm_bin")
+    return resolved
 
 
 class TemplateEngine:
@@ -147,7 +198,14 @@ class TemplateEngine:
 
         context: dict[str, Any] = {
             "service": service,
-            "settings": settings,
+            # k3s-setup-4zva: resolved absolute exec paths override the raw
+            # settings so no template can emit a bare command name.
+            "settings": {
+                **settings,
+                **_resolve_exec_binaries(
+                    service, settings, unit_vars if unit_vars is not None else {}
+                ),
+            },
             "unit_vars": unit_vars if unit_vars is not None else {},
             "extra_env": extra_env if extra_env is not None else {},
         }

@@ -1,0 +1,393 @@
+<reasoning_content>
+The user wants a basic job queue implementation. I should write clean Python code. Let me implement a JobQueue class with add_job, get_result, and some processing mechanism (worker/process method). No explanations, just code.
+
+Let me write a reasonable implementation using a thread-based worker or a simple synchronous process method.
+
+I'll use a `queue.Queue` and threading for processing, plus a `process_job`/`run` mechanism. But the example says "After processing... result = queue.get_result("job1")" — so processing needs to happen somehow. I'll provide both a manual `process_next()` and an optional background worker thread.
+
+Keep it reasonably concise but functional. Use dataclasses or simple dicts. Include type hints.
+
+Let me write:
+
+```python
+from __future__ import annotations
+
+import threading
+import uuid
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Optional
+
+
+@dataclass
+class Job:
+    job_id: str
+    data: dict
+    result: Optional[dict] = None
+    error: Optional[str] = None
+    done: bool = False
+
+
+class JobQueue:
+    def __init__(self, handler: Optional[Callable[[dict], dict]] = None, auto_start: bool = False):
+        ...
+```
+
+Hmm, maybe simpler: keep the deque, threading.Lock, dict of jobs. Add `process_next()` that pops the oldest job, runs handler (default: return {"job_id":..., "data":..., "status": "done"}), stores result, returns result. `get_result` returns result dict or None if not completed/unknown.
+
+Also provide `run()` to drain the queue, and optional worker threads.
+
+I'll write it carefully with a start/stop for background workers.
+
+Implementation:
+
+```python
+from __future__ import annotations
+
+import threading
+from collections import deque
+from typing import Callable, Dict, Optional
+
+
+class JobQueue:
+    """A simple in-memory FIFO job queue."""
+
+    def __init__(self, handler: Callable[[dict], dict] | None = None, num_workers: int = 0):
+        self._pending: deque[str] = deque()
+        self._jobs: Dict[str, dict] = {}
+        self._lock = threading.Lock()
+        self._work = threading.Condition(self._lock)
+        self._handler = handler or self._default_handler
+        self._workers: list[threading.Thread] = []
+        self._running = False
+        self._shutdown = False
+        if num_workers:
+            self.start(num_workers)
+
+    @staticmethod
+    def _default_handler(data: dict) -> dict:
+        return {"status": "completed", "echo": data}
+
+    def add_job(self, job_id: str, data: dict) -> str:
+        with self._lock:
+            if job_id in self._jobs:
+                raise ValueError(f"Duplicate job_id: {job_id}")
+            self._jobs[job_id] = {"job_id": job_id, "data": data, "result": None, "done": False}
+            self._pending.append(job_id)
+        self._work.notify()   # careful: notify requires lock held... Condition.notify can be called with lock acquired
+        return job_id
+```
+
+Actually `Condition.notify()` requires the lock to be held (it raises RuntimeError if not). But it's fine to call notify while holding the lock. So put notify inside the `with self._lock` block. That's valid since `self._lock` is the same lock the condition uses (Condition(self._lock) acquires _lock as its internal lock). Calling notify while the underlying lock is held is allowed.
+
+Better: use `with self._work:` as the context manager for clarity.
+
+Then:
+
+```python
+    def get_result(self, job_id: str) -> dict | None:
+        with self._work:
+            job = self._jobs.get(job_id)
+            if job is None or not job["done"]:
+                return None
+            return dict(job["result"])
+```
+
+Hmm but "Get the result of a completed job" — maybe also wait for completion with timeout. I could add `get_result(job_id, timeout=None)` that waits. That'd be nice but signature specified as `get_result(job_id: str) -> dict | None`. I'll keep it simple, but maybe add an optional timeout param with default None — that still matches the signature. I'll add `wait=True`? Keep it simple: optional `timeout` param.
+
+Actually to keep the code simple and matching requirements, I'll do get_result(job_id) plain, plus `process_next()` and `run_until_empty()`, plus worker threads.
+
+process_next:
+
+```python
+    def process_next(self) -> str | None:
+        with self._work:
+            while True:
+                if self._pending:
+                    job_id = self._pending.popleft()
+                    break
+                if self._shutdown:
+                    return None
+                self._work.wait()
+        job = self._jobs[job_id]
+        try:
+            result = self._handler(dict(job["data"]))
+        except Exception as exc:
+            result = {"status": "failed", "error": str(exc)}
+        with self._work:
+            job["result"] = result
+            job["done"] = True
+            self._work.notify_all()
+        return job_id
+```
+
+Hmm — handler call outside lock is good, but the pop happens under lock which is fine.
+
+Wait: pending jobs could also store the job dict; but we need the job dict for the handler. Fine.
+
+start workers:
+
+```python
+    def start(self, num_workers: int = 1) -> None:
+        with self._work:
+            self._running = True
+            self._shutdown = False
+            for _ in range(num_workers):
+                t = threading.Thread(target=self._worker_loop, daemon=True, name=f"job-worker")
+                self._workers.append(t)
+                t.start()
+
+    def stop(self, timeout: float | None = None) -> None:
+        with self._work:
+            self._shutdown = True
+            self._work.notify_all()
+        for t in self._workers:
+            t.join(timeout)
+        self._workers.clear()
+```
+
+Also `run_pending()` synchronous drain:
+
+```python
+    def run_pending(self) -> None:
+        while True:
+            with self._work:
+                if not self._pending:
+                    return
+                # need to check if there's a pending; process_next handles
+            self.process_next()
+```
+
+Simpler: 
+```python
+    def run_pending(self) -> int:
+        count = 0
+        while self.process_next() is not None:
+            count += 1
+        return count
+```
+But process_next blocks waiting if empty... need non-blocking version. Let me make process_next take a `timeout` or add a `try_process_next` non-blocking. Alternatively check `_has_pending` then process. Race conditions in threads, but fine for basic. Let's make process_next signature: `process_next(self, block: bool = True, timeout: float | None = None) -> str | None`.
+
+Hmm, but then the handler runs outside the lock — that's fine.
+
+Let me restructure process_next:
+
+```python
+    def process_next(self, timeout: float | None = None, block: bool = True) -> str | None:
+        job_id = self._dequeue(block, timeout)
+        if job_id is None:
+            return None
+        job = self._jobs[job_id]
+        try:
+            result = self._handler(dict(job["data"]))
+        except Exception as exc:
+            result = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+        with self._work:
+            job["result"] = result
+            job["done"] = True
+            self._work.notify_all()
+        return job_id
+
+    def _dequeue(self, block, timeout):
+        deadline = None if timeout is None else time.monotonic() + timeout
+        with self._work:
+            while True:
+                if self._pending:
+                    return self._pending.popleft()
+                if self._shutdown and not block:
+                    return None
+                if not block:
+                    return None
+                if deadline is None:
+                    self._work.wait()
+                else:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return None
+                    self._work.wait(remaining)
+```
+
+Also add `pending` property and `size`, `__len__`.
+
+Also handle duplicate job_id: maybe auto-generate if None given. The spec says add_job(job_id, data) -> str. I'll allow job_id=None to auto-generate? Signature says str. Keep it raising ValueError on duplicate — reasonable. Or auto-generate when empty string. I'll just raise ValueError on duplicates.
+
+Also add `wait_for_result(job_id, timeout=None)` blocking helper.
+
+Include `__repr__`? Not needed.
+
+Also `if __name__ == "__main__":` demo. The instruction: "Write only the Python code, no explanations." A small demo is code; I'll include a minimal one maybe. I'll include a small demo guarded by __main__ — it's code, acceptable. Maybe keep it minimal.
+
+Type hints: use `Optional[Callable[[dict], dict]]` for compatibility, or `dict | None` with `from __future__ import annotations`. Python 3.10+ supports `dict | None` at runtime anyway. I'll use `from __future__ import annotations` and modern syntax.
+
+Let me finalize the code.
+
+Also, the result of get_result for unknown job returns None — good.
+
+Write final code.
+</reasoning_content>
+
+<content>
+```python
+from __future__ import annotations
+
+import threading
+import time
+import uuid
+from collections import deque
+from typing import Callable, Dict, Optional
+
+Handler = Callable[[dict], dict]
+
+
+class JobQueue:
+    """A simple in-memory FIFO job queue with optional background workers."""
+
+    def __init__(self, handler: Optional[Handler] = None, num_workers: int = 0) -> None:
+        self._pending: deque[str] = deque()
+        self._jobs: Dict[str, dict] = {}
+        self._work = threading.Condition()
+        self._handler: Handler = handler or self._default_handler
+        self._workers: list[threading.Thread] = []
+        self._shutdown = False
+        if num_workers:
+            self.start(num_workers)
+
+    # ------------------------------------------------------------------ public
+
+    @staticmethod
+    def _default_handler(data: dict) -> dict:
+        return {"status": "completed", "data": dict(data)}
+
+    def add_job(self, job_id: str, data: dict) -> str:
+        """Enqueue a job and return its job_id."""
+        with self._work:
+            if job_id in self._jobs:
+                raise ValueError(f"duplicate job_id: {job_id!r}")
+            self._jobs[job_id] = {
+                "job_id": job_id,
+                "data": dict(data),
+                "result": None,
+                "error": None,
+                "done": False,
+            }
+            self._pending.append(job_id)
+            self._work.notify()
+        return job_id
+
+    def get_result(self, job_id: str) -> dict | None:
+        """Return the result of a completed job (None if unknown or unfinished)."""
+        with self._work:
+            job = self._jobs.get(job_id)
+            if job is None or not job["done"]:
+                return None
+            return dict(job["result"]) if isinstance(job["result"], dict) else job["result"]
+
+    def wait_for_result(self, job_id: str, timeout: Optional[float] = None) -> dict | None:
+        """Block until the job is done and return its result."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        with self._work:
+            while True:
+                job = self._jobs.get(job_id)
+                if job is None:
+                    return None
+                if job["done"]:
+                    return dict(job["result"]) if isinstance(job["result"], dict) else job["result"]
+                if deadline is None:
+                    self._work.wait()
+                else:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return None
+                    self._work.wait(remaining)
+
+    def process_next(self, block: bool = True, timeout: Optional[float] = None) -> str | None:
+        """Process the oldest job. Returns the job_id, or None if nothing was done."""
+        job_id = self._dequeue(block, timeout)
+        if job_id is None:
+            return None
+
+        job = self._jobs[job_id]
+        try:
+            result = self._handler(dict(job["data"]))
+        except Exception as exc:  # noqa: BLE001
+            result = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+
+        with self._work:
+            job["result"] = result
+            job["done"] = True
+            self._work.notify_all()
+        return job_id
+
+    def run_pending(self) -> int:
+        """Drain everything currently queued. Returns the number of jobs processed."""
+        processed = 0
+        while self.process_next(block=False) is not None:
+            processed += 1
+        return processed
+
+    def start(self, num_workers: int = 1) -> None:
+        with self._work:
+            self._shutdown = False
+            for i in range(num_workers):
+                thread = threading.Thread(
+                    target=self._worker_loop, name=f"job-worker-{i}", daemon=True
+                )
+                self._workers.append(thread)
+                thread.start()
+
+    def stop(self, timeout: Optional[float] = None) -> None:
+        with self._work:
+            self._shutdown = True
+            self._work.notify_all()
+        for thread in self._workers:
+            thread.join(timeout)
+        self._workers.clear()
+
+    # ------------------------------------------------------------------ helpers
+
+    @property
+    def pending(self) -> int:
+        with self._work:
+            return len(self._pending)
+
+    def __len__(self) -> int:
+        with self._work:
+            return len(self._jobs)
+
+    def _dequeue(self, block: bool, timeout: Optional[float]) -> Optional[str]:
+        deadline = None if timeout is None else time.monotonic() + timeout
+        with self._work:
+            while True:
+                if self._pending:
+                    return self._pending.popleft()
+                if not block or self._shutdown:
+                    return None
+                if deadline is None:
+                    self._work.wait()
+                else:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return None
+                    self._work.wait(remaining)
+
+    def _worker_loop(self) -> None:
+        while True:
+            if self.process_next(block=True) is None:
+                return
+
+
+def generate_job_id() -> str:
+    return f"job-{uuid.uuid4().hex[:12]}"
+
+
+if __name__ == "__main__":
+    queue = JobQueue(handler=lambda data: {"status": "completed", "echo": data})
+    job_id = queue.add_job("job1", {"task": "process_data"})
+    queue.add_job("job2", {"task": "send_email"})
+
+    queue.run_pending()
+
+    print(queue.get_result("job1"))
+    print(queue.get_result("missing"))
+```
+</content>
