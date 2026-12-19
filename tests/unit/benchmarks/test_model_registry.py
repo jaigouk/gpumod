@@ -106,6 +106,9 @@ EXPECTED_IDS = {
     "qwen4-35b-gsq-iq3xxs-xhigh-mtp",
     # gpumod-t7rl hard-suite pilot: the prod code-mode preset as an evaluated arm
     "swift-qwen4-35b-gsq-iq3xxs-xhigh-code",
+    # gpumod-9gci Muse-Glimmer-1.5-30B screen arms (UD-Q4_K_XL, effort xhigh/low)
+    "mg15-q4xl-xhigh",
+    "mg15-q4xl-low",
 }
 
 

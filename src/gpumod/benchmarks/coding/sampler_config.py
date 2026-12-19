@@ -176,6 +176,22 @@ PI_TRAINING = SamplerConfig(
     repetition_penalty=1.0,
 )
 
+# Muse-Glimmer-1.5 settings (gpumod-9gci). Meta's published defaults
+# (meta-models/Muse-Glimmer-1.5-30B generation_config.json): temp 1.0 /
+# top_p 0.95 / top_k 64, no penalties. Same as GEMMA_CODING except
+# repetition_penalty stays at the card's 1.0 (no house 1.05 runaway-guard —
+# the card value is kept and flagged in the bench README; if a run shows the
+# GEMMA_CODING-style runaway-repetition failure, bump to 1.05 and re-run per
+# the VIBETHINKER/ORNITH precedent).
+MUSE_CODING = SamplerConfig(
+    temperature=1.0,
+    top_p=0.95,
+    top_k=64,
+    min_p=0.0,
+    presence_penalty=0.0,
+    repetition_penalty=1.0,
+)
+
 # Registry of available configs
 _CONFIGS: dict[str, SamplerConfig] = {
     "thinking_coding": THINKING_CODING,
@@ -187,6 +203,7 @@ _CONFIGS: dict[str, SamplerConfig] = {
     "inkling_coding": INKLING_CODING,
     "qwen4_thinking": QWEN4_THINKING,
     "pi_training": PI_TRAINING,
+    "muse_default": MUSE_CODING,
 }
 
 

@@ -20,6 +20,7 @@ from gpumod.benchmarks.coding.sampler_config import (
     GEMMA_CODING,
     INKLING_CODING,
     LAGUNA_CODING,
+    MUSE_CODING,
     NON_THINKING,
     ORNITH_CODING,
     PI_TRAINING,
@@ -742,5 +743,32 @@ REGISTRY: dict[str, ModelSpec] = {
         port=7140,
         service_id="qwen38-27b-pi-q4xl-mtp-q6xl",
         sampler=NON_THINKING,
+    ),
+    # gpumod-9gci: Meta Muse-Glimmer-1.5-30B screen arms vs qwen38-27b-pi-q4xl-mtp.
+    # Dense 29.6B (52 layers, GQA 2 KV heads, SWA 2048 on 39 of 52 layers — tiny
+    # KV), served text-only (no mmproj; vision out of scope). Reasoning effort is a
+    # server-side preset kwarg, not a sampler field, like the Qwen4 -low arm.
+    # Both arms share MUSE_CODING (Meta defaults, PREREG gpumod-9gci).
+    "mg15-q4xl-xhigh": ModelSpec(
+        id="mg15-q4xl-xhigh",
+        name="Muse-Glimmer-1.5-30B UD-Q4_K_XL (effort xhigh)",
+        architecture="dense-30B+swa",
+        repo="unsloth/Muse-Glimmer-1.5-30B-GGUF",
+        quant="UD-Q4_K_XL",
+        file="Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+        port=7143,
+        service_id="mg15-q4xl-xhigh",
+        sampler=MUSE_CODING,
+    ),
+    "mg15-q4xl-low": ModelSpec(
+        id="mg15-q4xl-low",
+        name="Muse-Glimmer-1.5-30B UD-Q4_K_XL (effort low)",
+        architecture="dense-30B+swa",
+        repo="unsloth/Muse-Glimmer-1.5-30B-GGUF",
+        quant="UD-Q4_K_XL",
+        file="Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+        port=7146,
+        service_id="mg15-q4xl-low",
+        sampler=MUSE_CODING,
     ),
 }
