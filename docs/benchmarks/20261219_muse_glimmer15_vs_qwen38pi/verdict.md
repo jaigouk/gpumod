@@ -27,11 +27,21 @@ eligible arm → ADOPT-candidate `mg15-q4xl-low`; no tie-break needed.
 | Levels passed | 24/25 stored¹ | 24/25 | **25/25** |
 | PASS all coding (25/25) | no (stored)¹ | no | **yes** |
 | Tc coding (s) | 5.38 | 81.73 | **10.54** |
+| TTFT, coding (ms) | 744 | 143 | 86 |
 | Decode, coding (t/s) | 69.1 | 55.2 | 56.0 |
+| Prefill, AgentWorld (t/s) | 1146 | 2247 | **2259** |
+| Mean generated tokens, coding | 364 | 4494 | 590 |
 | AgentWorld (n = 14) | 47.5 | **59.64** | 53.57 |
 | Ta AgentWorld (s) | 36.01 | 68.62 | **31.18** |
 | Context / VRAM peak | 163840 / 22938 MiB | 131072 / 15956 MiB | 131072 / 15966 MiB |
 | VRAM free | ~1626 MiB | ~8608 MiB | ~8598 MiB |
+
+Supplement (1M window, gpumod-ztvm — same weights, effort low): needles at
+1048576 prefill ~461 t/s (`--ubatch-size 256`; default OOMs), 262144-slot
+prefill ~1293 t/s; smoke needles @131072 prefill ~1950 t/s. In the screen
+window's AgentWorld prompts the MG arms prefill ~2× pi (2259/2247 vs 1146 t/s)
+and TTFT is 5–8× lower (86/143 vs 744 ms). The xhigh arm's 4494 mean generated
+tokens (12× low's 590) is the Tc 81.7 s — reasoning volume, not decode speed.
 
 Baseline erratum (gpumod-ckpk, annotated per PREREG): the stored 20261205 pi
 screen graded 24/25 with the known extractor artefact (really 25/25 under

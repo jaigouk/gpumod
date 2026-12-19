@@ -15,9 +15,12 @@ final run (15 iterations) is the promotion gate — follow-up ticket filed.
 |---|---:|---:|---:|
 | Coding (5 iters) | 97.0 (24/25)¹ | 95.0 (24/25) | **100.0 (25/25)** |
 | Tc coding | 5.38 s | 81.73 s | 10.54 s |
+| TTFT coding | 744 ms | 143 ms | **86 ms** |
+| Decode coding | 69 t/s | 55 t/s | 56 t/s |
+| Prefill (AW prompts) | 1146 t/s | 2247 t/s | **2259 t/s** |
+| Mean gen tokens, coding | 364 | 4494 | 590 |
 | AgentWorld (n=14) | 47.5 | **59.6** | 53.6 |
 | Ta AgentWorld | 36.0 s | 68.6 s | **31.2 s** |
-| Decode | 69 t/s | 55 t/s | 56 t/s |
 | ctx / peak VRAM | 163840 / 22938 MiB | 131072 / 15956 MiB | 131072 / 15966 MiB |
 
 ¹ Stored grade; gpumod-ckpk erratum (really 25/25 under fence-v2). Stored results
