@@ -109,6 +109,10 @@ EXPECTED_IDS = {
     # gpumod-9gci Muse-Glimmer-1.5-30B screen arms (UD-Q4_K_XL, effort xhigh/low)
     "mg15-q4xl-xhigh",
     "mg15-q4xl-low",
+    # gpumod-6npq bench arms (20261216): Strata Compact + Swift GSQ bench arms
+    "qwen4-35b-a3b-strata-compact",
+    "swift-qwen4-35b-gsq-iq2s-xhigh",
+    "swift-qwen4-35b-gsq-iq3xxs-xhigh-moe",
 }
 
 
@@ -401,7 +405,8 @@ class TestQwen4RetuneEntries:
             assert spec.architecture.startswith("moe-35B-A3B+engram")
 
     def test_strata_entries_identity(self) -> None:
-        ports = {"qwen4-35b-a3b-strata-bal": 7130, "qwen4-35b-a3b-strata-bal-loop": 7136}
+        # 7130 was taken by the iq2s-bench preset; registry-only arms get unique ports.
+        ports = {"qwen4-35b-a3b-strata-bal": 7153, "qwen4-35b-a3b-strata-bal-loop": 7136}
         for key, port in ports.items():
             spec = REGISTRY[key]
             assert spec.port == port
@@ -446,4 +451,5 @@ class TestQwen4RetuneEntries:
             assert spec.port not in preset_ports, spec.id
             checked.append(spec.port)
         # 7136 (strata-bal-loop) is abandoned, hence skipped above.
-        assert sorted(checked) == [7130, 7131, 7132, 7133]
+        # 7130 went to the iq2s-bench preset; strata-bal/strata-compact take 7153/7154.
+        assert sorted(checked) == [7131, 7132, 7133, 7153, 7154]

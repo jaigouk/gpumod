@@ -571,7 +571,7 @@ REGISTRY: dict[str, ModelSpec] = {
         repo="strata-engine/Qwen4-35B-A3B-Strata",
         quant="Strata-Balanced",
         file="Qwen4-35B-A3B-Balanced.strata",
-        port=7130,
+        port=7153,  # 7130 is the iq2s-bench preset's; registry-only arms get their own
         service_id="qwen4-35b-a3b-strata-bal",
         sampler=QWEN4_THINKING,
     ),
@@ -590,7 +590,8 @@ REGISTRY: dict[str, ModelSpec] = {
     # gpumod-6npq bench: Strata Compact pack. Balanced (23.2 GB) overflowed bench
     # RAM on engine load and hung the box; Compact (15.3 GB pack, ~11.5 GB weights)
     # fits the 16 GB card whole, so VRAM-resident with no RAM overflow. Served on
-    # :7131; Strata ignores the request model field; QWEN4_THINKING sampler.
+    # :7154 (7131 is qwen4-35b-a3b-iq4xs-low's, 7140 is q6xl's); Strata ignores the request model
+    # field; QWEN4_THINKING sampler.
     "qwen4-35b-a3b-strata-compact": ModelSpec(
         id="qwen4-35b-a3b-strata-compact",
         name="Qwen4-35B-A3B Strata Compact (thinking)",
@@ -598,7 +599,7 @@ REGISTRY: dict[str, ModelSpec] = {
         repo="strata-engine/Qwen4-35B-A3B-Strata",
         quant="Strata-Compact",
         file="Qwen4-35B-A3B-Compact.strata",
-        port=7131,
+        port=7154,
         service_id="qwen4-35b-a3b-strata-compact",
         sampler=QWEN4_THINKING,
     ),

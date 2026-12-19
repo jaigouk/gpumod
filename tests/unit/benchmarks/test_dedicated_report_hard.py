@@ -39,7 +39,8 @@ from tests.unit.benchmarks.test_dedicated_report import (
     _set_prose,
 )
 
-GOLDEN_E2E_SHA256 = "5b4d3387a0b060fa65f9483dfb807f3b57993b48cfa71187985c6e4b8678ae81"
+# Regenerated after registry port unification (strata-bal 7130->7153, strata-compact 7131->7154).
+GOLDEN_E2E_SHA256 = "6d511366782bab10ae020c415efc7549f370ab86386c581a21b1dd39ed1ccad6"
 HARD_FIXTURE = "tests/fixtures/hard_protocol/hard"
 HARD_PROTOCOL_FIXTURE = "tests/fixtures/hard_protocol/hard_protocol.yaml"
 _DASH = "—"
