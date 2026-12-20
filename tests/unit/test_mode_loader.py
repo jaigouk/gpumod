@@ -232,6 +232,10 @@ class TestProductionModes:
             # without registering it here — PRE-EXISTING exact-set failure on HEAD,
             # registered mechanically while closing gpumod-jvzz (QG4 needs green).
             "bench-code",
+            "code-16gb",  # gpumod-jhz8 (16 GB dGPU host code mode): NEW in
+            # gpumod-jhz8 and registered in the same change (QG4 needs green;
+            # wording corrected per QA Finding 1 — the bench-code case was the
+            # genuinely pre-existing one).
         }
         derived_expected = set(EXPECTED_MODES.keys()) | unparametrized_modes
 
