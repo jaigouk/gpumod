@@ -41,8 +41,21 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PRESETS_ROOT = _REPO_ROOT / "presets"
 _LLM_DIR = _PRESETS_ROOT / "llm"
 
-_QWEN4_BUILD = "$HOME/bin/llama.cpp-v1.1.1/build/bin/llama-server"
-_HS69_BUILD = "$HOME/bin/llama.cpp-v1.1.0/build/bin/llama-server"
+# gpumod-jvzz: presets pin builds by tag; this TEST host map renders them
+# without touching the live ~/.config/gpumod/llamacpp-bins.yaml.
+_QWEN4_BUILD_TAG = "muse-1.1.1"
+_HS69_BUILD_TAG = "v1.1.0"
+_TAG_MAP_SETTINGS: dict[str, Any] = {
+    "llamacpp_bin_map": {
+        "muse-1.1.1": "/opt/test-builds/muse-1.1.1/llama-server",
+        "muse-1.1.1-native": "/opt/test-builds/muse-1.1.1-native/llama-server",
+        "v1.1.0": "/opt/test-builds/v1.1.0/llama-server",
+        "v1.2.0": "/opt/test-builds/v1.2.0/llama-server",
+        "reasoning-5839ba3": "/opt/test-builds/reasoning-5839ba3/llama-server",
+        "latest": "/opt/test-builds/latest/llama-server",
+    },
+    "llamacpp_bin_map_path": "~/.config/gpumod/llamacpp-bins.yaml",
+}
 _MODELS = "$HOME/bin/models"
 _QWEN4_SHARD_1 = f"{_MODELS}/Qwen4-35B-A3B/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
 _PI = "qwen38-27b-pi-q4xl-mtp"
@@ -119,7 +132,7 @@ def _service(preset_id: str) -> Any:
 def _render(preset_id: str) -> str:
     service = _service(preset_id)
     return TemplateEngine().render_service_unit(
-        service, {}, unit_vars=service.extra_config.get("unit_vars")
+        service, _TAG_MAP_SETTINGS, unit_vars=service.extra_config.get("unit_vars")
     )
 
 
@@ -139,13 +152,19 @@ class TestQwen4BenchArmCommonBlock:
     def test_driver_flags_under_unit_vars(self, preset_id: str) -> None:
         raw = _raw(preset_id)
         uv = raw["unit_vars"]
-        for key in ("model_path", "context_size", "n_gpu_layers", "llamacpp_bin", "extra_args"):
+        for key in (
+            "model_path",
+            "context_size",
+            "n_gpu_layers",
+            "llamacpp_bin_tag",
+            "extra_args",
+        ):
             assert key in uv, f"{key} must live under unit_vars (template reads it there)"
         assert uv["jinja"] is True
         assert raw["model_path"] == uv["model_path"] == ARMS[preset_id].model_path
 
-    def test_llamacpp_bin_pinned_to_qwen4_build(self, preset_id: str) -> None:
-        assert _raw(preset_id)["unit_vars"]["llamacpp_bin"] == _QWEN4_BUILD
+    def test_llamacpp_bin_tag_pinned_to_qwen4_build(self, preset_id: str) -> None:
+        assert _raw(preset_id)["unit_vars"]["llamacpp_bin_tag"] == _QWEN4_BUILD_TAG
 
     def test_explicit_full_offload(self, preset_id: str) -> None:
         assert _raw(preset_id)["unit_vars"]["n_gpu_layers"] == _FULL_OFFLOAD
@@ -289,7 +308,7 @@ class TestQwen4ArmSpecificFlags:
             assert pi[key] == twin[key], key
         # gpumod-no7z.2: pi is a loopback member behind llama-swap (LAN :7140), so it
         # no longer sets host (gpumod-lnel's 0.0.0.0 bind is gone), like the bench twin.
-        skip = ("llamacpp_bin", "extra_args")
+        skip = ("llamacpp_bin_tag", "extra_args")
         pi_uv = {k: v for k, v in pi["unit_vars"].items() if k not in skip}
         twin_uv = {k: v for k, v in twin["unit_vars"].items() if k not in skip}
         assert pi_uv == twin_uv
@@ -302,5 +321,5 @@ class TestQwen4ArmSpecificFlags:
     def test_pi_original_preset_untouched(self) -> None:
         raw = _raw(_PI)
         assert raw["port"] == 7121
-        assert raw["unit_vars"]["llamacpp_bin"] == _HS69_BUILD
+        assert raw["unit_vars"]["llamacpp_bin_tag"] == _HS69_BUILD_TAG
         assert _flag(_raw_tokens(_PI), "--alias") == _PI

@@ -145,10 +145,25 @@ def _service(preset_id: str) -> Any:
     return loader.to_service(loader.load_file(_file(preset_id)))
 
 
+# gpumod-jvzz: presets pin builds by tag; this TEST host map renders them
+# without touching the live ~/.config/gpumod/llamacpp-bins.yaml.
+_TAG_MAP_SETTINGS: dict[str, Any] = {
+    "llamacpp_bin_map": {
+        "muse-1.1.1": "/opt/test-builds/muse-1.1.1/llama-server",
+        "muse-1.1.1-native": "/opt/test-builds/muse-1.1.1-native/llama-server",
+        "v1.1.0": "/opt/test-builds/v1.1.0/llama-server",
+        "v1.2.0": "/opt/test-builds/v1.2.0/llama-server",
+        "reasoning-5839ba3": "/opt/test-builds/reasoning-5839ba3/llama-server",
+        "latest": "/opt/test-builds/latest/llama-server",
+    },
+    "llamacpp_bin_map_path": "~/.config/gpumod/llamacpp-bins.yaml",
+}
+
+
 def _render(preset_id: str) -> str:
     service = _service(preset_id)
     return TemplateEngine().render_service_unit(
-        service, {}, unit_vars=service.extra_config.get("unit_vars")
+        service, _TAG_MAP_SETTINGS, unit_vars=service.extra_config.get("unit_vars")
     )
 
 
@@ -368,21 +383,23 @@ class TestSwiftArmSpecific:
         # unit_vars.host 0.0.0.0 + header note); the measured values are unchanged.
         # Re-pinned again with the -nb twin 2026-12-12 for gpumod-ubji: vram_mb 23400 -> 23330
         # from a peak re-measured on driver 580.196.07; args unchanged.
+        # Re-pinned for gpumod-jvzz: the llamacpp_bin: $HOME/... pins became
+        # llamacpp_bin_tag (mechanical migration, args unchanged).
         pinned = {
             "qwen38-27b-pi-q4xl-mtp.yaml": (
-                "10e32a3ef6ce7b26f6160b64898bd3bc4bd2395f89c719866522cb70fcedb33c"
+                "a59b38718c433015c3c6bf4a7c70428e32ee0d464d4c3b1629389cd49b83b8bd"
             ),
             "qwen38-27b-pi-q4xl-mtp-nb.yaml": (
-                "e57b16bfbb2914b28566078abc1b9375221d282ffb696150a683de2ca7ac934a"
+                "7c4e50e0c4bbe7f363978cbf66954608703b125e3a1013213d2544d4ff1148e4"
             ),
             "qwen4-35b-gsq-iq3xxs.yaml": (
-                "8d719fa05ab445257ebc3cc8bf57cefc50c0fae91a167e114d3b92830d77e36a"
+                "0ef2c1b4584e3ccc5609cb5645c2c2f857ad41f354468da8f517caf4f0bca1ee"
             ),
             "qwen4-35b-gsq-iq3xxs-low.yaml": (
-                "25b7aa711fff6e9ef44bf6db935a33c36de6ac73df37b5999a7ada6aaed0d84e"
+                "dcb7eac02b10635ee4311e9739008d02ceb4f8d56836f3c4553c0affa73e0204"
             ),
             "qwen4-35b-gsq-iq3xxs-xhigh.yaml": (
-                "d02213b8d626767680953109b903224d1f5e06956e0955ab916127dcddbf93a2"
+                "35858e06ddc01262fe8f33c51dcea1bc9106df240b4a7c7dd5cc5b2c69076b2a"
             ),
         }
         for name, digest in pinned.items():

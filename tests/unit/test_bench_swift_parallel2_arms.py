@@ -43,8 +43,21 @@ arms = _load_arms()
 def unit_text() -> str:
     loader = PresetLoader()
     service = loader.to_service(loader.load_file(_REPO_ROOT / f"presets/llm/{_CODE_ID}.yaml"))
+    # gpumod-jvzz: the preset pins its build by tag; this TEST host map renders it
+    # without touching the live ~/.config/gpumod/llamacpp-bins.yaml.
+    tag_map_settings = {
+        "llamacpp_bin_map": {
+            "muse-1.1.1": "/opt/test-builds/muse-1.1.1/llama-server",
+            "muse-1.1.1-native": "/opt/test-builds/muse-1.1.1-native/llama-server",
+            "v1.1.0": "/opt/test-builds/v1.1.0/llama-server",
+            "v1.2.0": "/opt/test-builds/v1.2.0/llama-server",
+            "reasoning-5839ba3": "/opt/test-builds/reasoning-5839ba3/llama-server",
+            "latest": "/opt/test-builds/latest/llama-server",
+        },
+        "llamacpp_bin_map_path": "~/.config/gpumod/llamacpp-bins.yaml",
+    }
     return TemplateEngine().render_service_unit(
-        service, {}, unit_vars=service.extra_config.get("unit_vars")
+        service, tag_map_settings, unit_vars=service.extra_config.get("unit_vars")
     )
 
 

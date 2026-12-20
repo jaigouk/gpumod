@@ -22,6 +22,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from gpumod.preflight.base import CheckResult, PreflightCheck
+from gpumod.preflight.binary_check import BinaryCheck, probe_llama_server_version
 from gpumod.preflight.model_file import (
     DiskSpaceChecker,
     DiskSpaceResult,
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
     from gpumod.models import Service
 
 __all__ = [
+    "BinaryCheck",
     "CheckResult",
     "DiskSpaceChecker",
     "DiskSpaceResult",
@@ -53,6 +55,7 @@ __all__ = [
     "TokenizerCheck",
     "VRAMCheck",
     "VRAMSuggestion",
+    "probe_llama_server_version",
     "run_preflight",
 ]
 
@@ -76,8 +79,11 @@ class PreflightRunner:
     def startup_only(cls) -> PreflightRunner:
         """Create a runner safe for ExecStartPre (no network I/O).
 
-        Includes: ModelFileCheck, VRAMCheck, RAMCheck.
+        Includes: ModelFileCheck, BinaryCheck, VRAMCheck, RAMCheck.
         Excludes: TokenizerCheck (hits network via from_pretrained).
+
+        gpumod-jvzz: BinaryCheck is ExecStartPre-safe — the ``--version``
+        probe is CPU-only (no GPU work, no network).
 
         Returns
         -------
@@ -90,6 +96,7 @@ class PreflightRunner:
         return cls(
             checks=[
                 ModelFileCheck(),
+                BinaryCheck(),
                 VRAMCheck(safety_margin_mb=settings.vram_safety_margin_mb),
                 RAMCheck(
                     min_free_mb=settings.ram_min_free_mb,
@@ -115,6 +122,7 @@ class PreflightRunner:
         return cls(
             checks=[
                 ModelFileCheck(),
+                BinaryCheck(),
                 VRAMCheck(safety_margin_mb=settings.vram_safety_margin_mb),
                 RAMCheck(
                     min_free_mb=settings.ram_min_free_mb,

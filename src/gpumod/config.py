@@ -26,6 +26,12 @@ GPUMOD_SLOT_WATCHDOG_STATE_DIR : str
     Slot-progress watchdog state and evidence (``wedges.jsonl``) directory
     (gpumod-4vcz). Default: ``~/.local/state/gpumod/slot-watchdog``. Must
     resolve under ``$HOME`` or ``/tmp``.
+GPUMOD_LLAMACPP_BIN_MAP_PATH : str
+    Per-host llama.cpp build-tag map (gpumod-jvzz). Presets name builds by
+    tag (``unit_vars.llamacpp_bin_tag``); this YAML maps each tag to the
+    host's absolute llama-server path. Missing file = empty map (tags then
+    fail loudly at resolution); malformed content = typed ``LlamaBinMapError``.
+    Default: ``~/.config/gpumod/llamacpp-bins.yaml``
 GPUMOD_LLAMA_SWAP_BIN : str
     The pinned llama-swap binary (gpumod-no7z.1, release v282).
     Default: ``~/bin/llama-swap/llama-swap``
@@ -71,10 +77,13 @@ from __future__ import annotations
 
 import importlib.resources
 import os
+import re
+import shutil
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NamedTuple
 
-from pydantic import Field, SecretStr, ValidationInfo, field_validator
+import yaml
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # ---------------------------------------------------------------------------
@@ -164,6 +173,15 @@ class GpumodSettings(BaseSettings):
     slot_watchdog_state_dir: Path = Field(
         default_factory=lambda: Path.home() / ".local" / "state" / "gpumod" / "slot-watchdog"
     )
+
+    # gpumod-jvzz: per-host llama.cpp build-tag map. Presets name builds by
+    # tag (``unit_vars.llamacpp_bin_tag``); the host maps tags to absolute
+    # paths outside the repo, so no committed preset pins a host-specific
+    # path. See ``load_llamacpp_bin_map`` beside ``get_settings``.
+    llamacpp_bin_map_path: Path = Field(
+        default_factory=lambda: Path.home() / ".config" / "gpumod" / "llamacpp-bins.yaml"
+    )
+    llamacpp_bin_map: dict[str, str] = Field(default_factory=dict)
 
     # gpumod-no7z.1: llama-swap router in front of gpumod units.
     llama_swap_bin: Path = Field(
@@ -287,6 +305,179 @@ class GpumodSettings(BaseSettings):
     def _validate_slot_watchdog_state_dir(cls, v: Path) -> Path:
         """Same rule as db_path (gpumod-4vcz); a leading ``~`` is expanded."""
         return validate_home_or_tmp_path(v.expanduser(), "slot_watchdog_state_dir")
+
+    @model_validator(mode="after")
+    def _load_llamacpp_bin_map(self) -> GpumodSettings:
+        """Load the host's build-tag map into ``llamacpp_bin_map`` (gpumod-jvzz).
+
+        Missing file = empty map; malformed content raises the typed
+        :class:`LlamaBinMapError` (loud, at settings construction — the map is
+        hand-maintained per host, so a typo must be visible immediately).
+        """
+        # Explicit path argument: never go through get_settings() here, this
+        # runs inside settings construction (infinite recursion otherwise).
+        self.llamacpp_bin_map = load_llamacpp_bin_map(self.llamacpp_bin_map_path)
+        return self
+
+
+# ---------------------------------------------------------------------------
+# Per-host llama.cpp build-tag map (gpumod-jvzz)
+# ---------------------------------------------------------------------------
+
+
+_UNSAFE_EXEC_CHARS = re.compile(r'[\s"\'\\%]')
+
+
+class LlamaBinMapError(Exception):
+    """The host's llama.cpp build-tag map is malformed (gpumod-jvzz).
+
+    Typed (not a bare ValueError) so settings construction can surface it
+    unchanged instead of wrapping it in a ValidationError. The map is a
+    hand-edited per-host file; a malformed entry must fail loudly and early,
+    never silently resolve to a partial map.
+    """
+
+
+def load_llamacpp_bin_map(path: Path | None = None) -> dict[str, str]:
+    """Load the host's llama.cpp build-tag map.
+
+    Maps build tags (presets' ``unit_vars.llamacpp_bin_tag``) to the host's
+    absolute llama-server paths. The file is per-host and lives outside the
+    repo (default ``~/.config/gpumod/llamacpp-bins.yaml``, env
+    ``GPUMOD_LLAMACPP_BIN_MAP_PATH``).
+
+    Returns
+    -------
+    dict[str, str]
+        Empty when the file does not exist (a host without a map simply has
+        no tags; tagged presets then fail loudly at resolution, never
+        silently). Values are ``$HOME``/``~``-expanded to ABSOLUTE paths —
+        systemd user units need absolute ExecStart paths.
+
+    Raises
+    ------
+    LlamaBinMapError
+        Malformed YAML, a non-mapping document, a non-string tag or value,
+        or a value that is not absolute after expansion.
+    """
+    resolved = (path if path is not None else get_settings().llamacpp_bin_map_path).expanduser()
+    if not resolved.is_file():
+        return {}
+    try:
+        data: Any = yaml.safe_load(resolved.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        msg = f"{resolved}: invalid YAML in the llama.cpp build-tag map: {exc}"
+        raise LlamaBinMapError(msg) from exc
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        got = type(data).__name__
+        msg = f"{resolved}: expected a mapping of build tag -> path, got {got}"
+        raise LlamaBinMapError(msg)
+    result: dict[str, str] = {}
+    for tag, value in data.items():
+        if not isinstance(tag, str) or not tag.strip():
+            msg = f"{resolved}: build tags must be non-empty strings, got {tag!r}"
+            raise LlamaBinMapError(msg)
+        if not isinstance(value, str) or not value.strip():
+            msg = (
+                f"{resolved}: value for tag {tag!r} must be a non-empty path string, got {value!r}"
+            )
+            raise LlamaBinMapError(msg)
+        expanded = os.path.expandvars(os.path.expanduser(value))
+        if not os.path.isabs(expanded):
+            msg = (
+                f"{resolved}: tag {tag!r} maps to a RELATIVE path {value!r}. A systemd"
+                " user unit needs an absolute ExecStart path (203/EXEC otherwise)."
+                " Fix the map entry to an absolute (or ~/$HOME) path."
+            )
+            raise LlamaBinMapError(msg)
+        # WH M-1 (gpumod-jvzz F2): the template interpolates the resolved path
+        # into ExecStart UNQUOTED, so whitespace, quotes, backslashes and
+        # systemd % specifiers in the value would break (or corrupt) unit
+        # parsing. Reject at load time, mirroring the relative-path rejection.
+        if _UNSAFE_EXEC_CHARS.search(expanded):
+            msg = (
+                f"{resolved}: tag {tag!r} maps to a value unsafe for an unquoted"
+                f" ExecStart path: {expanded!r} contains whitespace, quotes,"
+                " backslash or % (systemd specifier). Fix the map entry."
+            )
+            raise LlamaBinMapError(msg)
+        result[tag] = expanded
+    return result
+
+
+class LlamaBinResolution(NamedTuple):
+    """Result of resolving a preset's llama binary path (gpumod-jvzz).
+
+    ``path`` is set on success; ``error`` (human-readable, names the tag and
+    the map file) is set on failure. Never both, never neither.
+    """
+
+    path: str | None
+    error: str | None
+
+
+def resolve_llamacpp_bin(  # noqa: PLR0911 — one return per resolution branch
+    unit_vars: dict[str, Any],
+    *,
+    bin_map: dict[str, str] | None = None,
+) -> LlamaBinResolution:
+    """Resolve a preset's llama-server path, mirroring llamacpp.service.j2.
+
+    Order (PLAN.md contract, gpumod-jvzz; must NOT drift from the template
+    chain): ``unit_vars.llamacpp_bin`` (absolute-path escape hatch) ->
+    ``unit_vars.llamacpp_bin_tag`` looked up in the per-host map ->
+    ``GPUMOD_LLAMACPP_VULKAN_BIN``/``GPUMOD_LLAMACPP_BIN`` (the settings
+    fallbacks) -> ``shutil.which('llama-server')``.
+    """
+    bin_override = unit_vars.get("llamacpp_bin")
+    if isinstance(bin_override, str) and bin_override.strip():
+        return LlamaBinResolution(
+            path=os.path.expandvars(os.path.expanduser(bin_override)), error=None
+        )
+
+    tag = unit_vars.get("llamacpp_bin_tag")
+    if isinstance(tag, str) and tag.strip():
+        tag_map = load_llamacpp_bin_map() if bin_map is None else bin_map
+        if tag not in tag_map:
+            msg = (
+                f"unknown llamacpp_bin_tag {tag!r}: not in the host llama binary map"
+                " (~/.config/gpumod/llamacpp-bins.yaml, GPUMOD_LLAMACPP_BIN_MAP_PATH);"
+                " add the tag to the host map or fix the preset"
+            )
+            return LlamaBinResolution(path=None, error=msg)
+        return LlamaBinResolution(
+            path=os.path.expandvars(os.path.expanduser(tag_map[tag])), error=None
+        )
+
+    # Env fallbacks mirror the template chain exactly (QA MINOR-4 / gate F3):
+    # vulkan = GPUMOD_LLAMACPP_VULKAN_BIN -> GPUMOD_LLAMACPP_BIN -> PATH;
+    # generic = GPUMOD_LLAMACPP_BIN -> PATH.
+    env_val = os.environ.get(
+        "GPUMOD_LLAMACPP_VULKAN_BIN"
+        if unit_vars.get("backend") == "vulkan"
+        else "GPUMOD_LLAMACPP_BIN"
+    )
+    if env_val:
+        return LlamaBinResolution(path=env_val, error=None)
+    if unit_vars.get("backend") == "vulkan":
+        env_val = os.environ.get("GPUMOD_LLAMACPP_BIN")
+        if env_val:
+            return LlamaBinResolution(path=env_val, error=None)
+
+    which = shutil.which("llama-server")
+    if which:
+        return LlamaBinResolution(path=which, error=None)
+
+    return LlamaBinResolution(
+        path=None,
+        error=(
+            "cannot resolve the llama-server binary: no unit_vars.llamacpp_bin /"
+            " llamacpp_bin_tag, no GPUMOD_LLAMACPP[_VULKAN]_BIN, and no llama-server"
+            " on PATH"
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------

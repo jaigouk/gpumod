@@ -360,6 +360,52 @@ gpumod template install-all --yes --adopt-all
 
 With `--json`, adopted entries carry `"adopted": true` and the `"backup"` path.
 
+### Per-host llama.cpp build-tag map (gpumod-jvzz)
+
+Presets in this repo are shared across hosts, but llama.cpp binaries are not:
+different hosts build into different directories, and a binary transferred
+between hosts can die with `Illegal instruction` on an older CPU. So presets
+do **not** pin binary paths — they name a build by tag:
+
+```yaml
+unit_vars:
+  llamacpp_bin_tag: muse-1.1.1   # the Muse-template-capable v1.1.1 build
+```
+
+Each host resolves tags through its own map file (outside the repo, never
+committed):
+
+```bash
+~/.config/gpumod/llamacpp-bins.yaml        # default
+# override the location with GPUMOD_LLAMACPP_BIN_MAP_PATH
+```
+
+The file is a single YAML mapping of tag to path (`~` and `$HOME` are
+expanded; relative paths are rejected):
+
+```yaml
+muse-1.1.1: ~/bin/llama.cpp-v1.1.1/build/bin/llama-server
+reasoning-5839ba3: ~/bin/llama.cpp/build/bin/llama-server
+```
+
+Documented tags and a copy-per-host example live in
+[`docs/examples/llamacpp-bins.example.yaml`](../examples/llamacpp-bins.example.yaml).
+
+Behavior:
+
+- A preset whose tag is missing from the host map **fails the render loudly**
+  (install-all reports it as `Skipped:`), naming the tag and the map file. It
+  never silently falls back to a different binary.
+- `unit_vars.llamacpp_bin` (absolute path) remains a documented escape hatch
+  that overrides the tag — it must not appear in committed presets.
+- Preflight includes a **BinaryCheck**: the resolved binary must exist, be
+  executable, and `llama-server --version` must run (CPU-only probe). A
+  wrong-arch/unrunnable binary is caught at preflight instead of crashing at
+  start. An optional `unit_vars.llamacpp_build` must appear in the
+  `--version` output when set.
+- If the map file does not exist, the map is empty; only presets WITHOUT a
+  tag render normally.
+
 ## gpumod preflight
 
 Pre-start safety checks. Services with `preflight_required: true` run

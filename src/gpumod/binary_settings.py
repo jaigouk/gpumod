@@ -14,7 +14,7 @@ import os
 import shutil
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from gpumod.db import Database
@@ -95,7 +95,7 @@ def gpumod_self_path() -> str | None:
     return None
 
 
-async def resolve_binary_settings(db: Database) -> dict[str, str]:
+async def resolve_binary_settings(db: Database) -> dict[str, Any]:
     """Resolve binary paths for template rendering.
 
     Precedence, highest first:
@@ -106,7 +106,7 @@ async def resolve_binary_settings(db: Database) -> dict[str, str]:
       3. ``shutil.which(<PATH name>)`` auto-detection (only when a PATH name
          exists)
     """
-    settings: dict[str, str] = {}
+    settings: dict[str, Any] = {}
     for setting_key, binary_name in _BINARY_KEYS.items():
         env_val = os.environ.get(f"GPUMOD_{setting_key.upper()}")
         if env_val:
@@ -119,4 +119,15 @@ async def resolve_binary_settings(db: Database) -> dict[str, str]:
             resolved = shutil.which(binary_name)
             if resolved:
                 settings[setting_key] = resolved
+
+    # gpumod-jvzz: expose the per-host llama.cpp build-tag map (and its file
+    # path, for the loud unknown-tag error) to the llamacpp template so the
+    # tag lookup in unit_vars.llamacpp_bin_tag happens at the single shared
+    # resolution point both render paths already delegate to (gpumod-7gna
+    # anti-drift). An empty map means a tagged preset fails LOUDLY at render
+    # naming the map file — never a silent fallback to a different binary.
+    from gpumod.config import get_settings, load_llamacpp_bin_map
+
+    settings["llamacpp_bin_map"] = load_llamacpp_bin_map()
+    settings["llamacpp_bin_map_path"] = str(get_settings().llamacpp_bin_map_path)
     return settings

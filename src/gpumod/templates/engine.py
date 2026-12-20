@@ -67,16 +67,30 @@ def _resolve_exec_binaries(
 
     driver_key = str(service.driver)
     if driver_key == "llamacpp":
-        if unit_vars.get("backend") == "vulkan":
+        if unit_vars.get("llamacpp_bin"):
+            # Absolute-path escape hatch (or a bare convenience name): the
+            # engine owns its resolution, exactly as before.
+            raw = unit_vars["llamacpp_bin"]
+            resolved["llamacpp_bin"] = absolutize_binary(raw, setting_key="llamacpp_bin")
+        elif unit_vars.get("llamacpp_bin_tag"):
+            # gpumod-jvzz (QA MAJOR-1): a tag-only preset owns its binary via
+            # the template's tag branch (per-host map). Do NOT absolutize a
+            # 'llama-server' PATH fallback here — on a host without a PATH
+            # binary absolutize_binary raises BinaryResolutionError BEFORE the
+            # tag branch is ever reached, breaking exactly the hosts this
+            # feature targets. settings.llamacpp_bin (if any) is left as-is;
+            # the template's tag branch ignores it when a tag is set.
+            pass
+        elif unit_vars.get("backend") == "vulkan":
             raw = (
-                unit_vars.get("llamacpp_bin")
-                or settings.get("llamacpp_vulkan_bin")
+                settings.get("llamacpp_vulkan_bin")
                 or settings.get("llamacpp_bin")
                 or "llama-server"
             )
+            resolved["llamacpp_bin"] = absolutize_binary(raw, setting_key="llamacpp_bin")
         else:
-            raw = unit_vars.get("llamacpp_bin") or settings.get("llamacpp_bin") or "llama-server"
-        resolved["llamacpp_bin"] = absolutize_binary(raw, setting_key="llamacpp_bin")
+            raw = settings.get("llamacpp_bin") or "llama-server"
+            resolved["llamacpp_bin"] = absolutize_binary(raw, setting_key="llamacpp_bin")
     elif driver_key == "vllm":
         raw = unit_vars.get("vllm_bin") or settings.get("vllm_bin") or "vllm"
         resolved["vllm_bin"] = absolutize_binary(raw, setting_key="vllm_bin")

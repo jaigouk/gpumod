@@ -37,7 +37,20 @@ _PRESETS_ROOT = _REPO_ROOT / "presets"
 _LLM_DIR = _PRESETS_ROOT / "llm"
 _PROBES = _REPO_ROOT / "docs/benchmarks/20261205_qwen4_retune_vs_qwen38pi/smoke/probes.jsonl"
 
-_QWEN4_BUILD = "$HOME/bin/llama.cpp-v1.1.1/build/bin/llama-server"
+# gpumod-jvzz: presets pin builds by tag; this TEST host map renders them
+# without touching the live ~/.config/gpumod/llamacpp-bins.yaml.
+_QWEN4_BUILD_TAG = "muse-1.1.1"
+_TAG_MAP_SETTINGS: dict[str, Any] = {
+    "llamacpp_bin_map": {
+        "muse-1.1.1": "/opt/test-builds/muse-1.1.1/llama-server",
+        "muse-1.1.1-native": "/opt/test-builds/muse-1.1.1-native/llama-server",
+        "v1.1.0": "/opt/test-builds/v1.1.0/llama-server",
+        "v1.2.0": "/opt/test-builds/v1.2.0/llama-server",
+        "reasoning-5839ba3": "/opt/test-builds/reasoning-5839ba3/llama-server",
+        "latest": "/opt/test-builds/latest/llama-server",
+    },
+    "llamacpp_bin_map_path": "~/.config/gpumod/llamacpp-bins.yaml",
+}
 _QWEN4_DIR = "$HOME/bin/models/Qwen4-35B-A3B"
 _XS_SHARD_1 = f"{_QWEN4_DIR}/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
 _NL_SHARD_1 = f"{_QWEN4_DIR}/UD-IQ4_NL/Qwen4-35B-A3B-UD-IQ4_NL-00001-of-00002.gguf"
@@ -136,7 +149,7 @@ def _service(preset_id: str) -> Any:
 def _render(preset_id: str) -> str:
     service = _service(preset_id)
     return TemplateEngine().render_service_unit(
-        service, {}, unit_vars=service.extra_config.get("unit_vars")
+        service, _TAG_MAP_SETTINGS, unit_vars=service.extra_config.get("unit_vars")
     )
 
 
@@ -165,13 +178,19 @@ class TestRetuneCommonBlock:
     def test_driver_flags_under_unit_vars(self, preset_id: str) -> None:
         raw = _raw(preset_id)
         uv = raw["unit_vars"]
-        for key in ("model_path", "context_size", "n_gpu_layers", "llamacpp_bin", "extra_args"):
+        for key in (
+            "model_path",
+            "context_size",
+            "n_gpu_layers",
+            "llamacpp_bin_tag",
+            "extra_args",
+        ):
             assert key in uv, key
         assert uv["jinja"] is True
         assert raw["model_path"] == uv["model_path"] == ARMS[preset_id].model_path
 
-    def test_llamacpp_bin_pinned_to_qwen4_build(self, preset_id: str) -> None:
-        assert _raw(preset_id)["unit_vars"]["llamacpp_bin"] == _QWEN4_BUILD
+    def test_llamacpp_bin_tag_pinned_to_qwen4_build(self, preset_id: str) -> None:
+        assert _raw(preset_id)["unit_vars"]["llamacpp_bin_tag"] == _QWEN4_BUILD_TAG
 
     def test_explicit_full_offload(self, preset_id: str) -> None:
         assert _raw(preset_id)["unit_vars"]["n_gpu_layers"] == _FULL_OFFLOAD

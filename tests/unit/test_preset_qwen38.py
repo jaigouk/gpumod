@@ -107,7 +107,7 @@ class TestQwen38Preset:
             "context_size",
             "n_gpu_layers",
             "jinja",
-            "llamacpp_bin",
+            "llamacpp_bin_tag",
             "extra_args",
         ):
             assert key in uv, f"{key} must live under unit_vars (the template reads it there)"
@@ -205,11 +205,11 @@ class TestQwen38Preset:
         assert "flash_attn" not in uv
 
     def test_no_stale_llamacpp_latest_path(self) -> None:
-        """$HOME/bin/llama.cpp-latest (laguna's binary) does NOT exist on this host."""
+        """The preset names its build by TAG; the laguna build's stale tree name
+        ($HOME/bin/llama.cpp-latest, laguna's binary) never leaks into this file."""
         uv = _unit_vars()
-        bin_path = str(uv["llamacpp_bin"])
-        assert "llama.cpp-latest" not in bin_path
-        assert bin_path.endswith("llama.cpp/build/bin/llama-server")
+        assert uv["llamacpp_bin_tag"] == "reasoning-5839ba3"
+        assert "llamacpp_bin" not in uv  # the escape hatch stays unused here
         # Also catch it leaking into extra_args or a header comment.
         assert "llama.cpp-latest" not in _PRESET_FILE.read_text()
 

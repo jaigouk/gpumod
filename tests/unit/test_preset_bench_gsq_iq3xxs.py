@@ -40,7 +40,20 @@ _PRESETS_ROOT = _REPO_ROOT / "presets"
 _LLM_DIR = _PRESETS_ROOT / "llm"
 _PROBES = _REPO_ROOT / "docs/benchmarks/20261210_gsq_iq3xxs_vs_qwen38pi/smoke/probes.jsonl"
 
-_QWEN4_BUILD = "$HOME/bin/llama.cpp-v1.1.1/build/bin/llama-server"
+# gpumod-jvzz: presets pin builds by tag; this TEST host map renders them
+# without touching the live ~/.config/gpumod/llamacpp-bins.yaml.
+_QWEN4_BUILD_TAG = "muse-1.1.1"
+_TAG_MAP_SETTINGS: dict[str, Any] = {
+    "llamacpp_bin_map": {
+        "muse-1.1.1": "/opt/test-builds/muse-1.1.1/llama-server",
+        "muse-1.1.1-native": "/opt/test-builds/muse-1.1.1-native/llama-server",
+        "v1.1.0": "/opt/test-builds/v1.1.0/llama-server",
+        "v1.2.0": "/opt/test-builds/v1.2.0/llama-server",
+        "reasoning-5839ba3": "/opt/test-builds/reasoning-5839ba3/llama-server",
+        "latest": "/opt/test-builds/latest/llama-server",
+    },
+    "llamacpp_bin_map_path": "~/.config/gpumod/llamacpp-bins.yaml",
+}
 _GSQ_DIR = "$HOME/bin/models/Qwen4-35B-A3B/GSQ-RCO"
 _SHARD_1 = f"{_GSQ_DIR}/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
 _NGRAM_Q8 = f"{_GSQ_DIR}/ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf"
@@ -138,7 +151,7 @@ def _service(preset_id: str) -> Any:
 def _render(preset_id: str) -> str:
     service = _service(preset_id)
     return TemplateEngine().render_service_unit(
-        service, {}, unit_vars=service.extra_config.get("unit_vars")
+        service, _TAG_MAP_SETTINGS, unit_vars=service.extra_config.get("unit_vars")
     )
 
 
@@ -167,13 +180,19 @@ class TestGsqCommonBlock:
     def test_driver_flags_under_unit_vars(self, preset_id: str) -> None:
         raw = _raw(preset_id)
         uv = raw["unit_vars"]
-        for key in ("model_path", "context_size", "n_gpu_layers", "llamacpp_bin", "extra_args"):
+        for key in (
+            "model_path",
+            "context_size",
+            "n_gpu_layers",
+            "llamacpp_bin_tag",
+            "extra_args",
+        ):
             assert key in uv, key
         assert uv["jinja"] is True
         assert raw["model_path"] == uv["model_path"] == ARMS[preset_id].model_path
 
-    def test_llamacpp_bin_pinned_to_qwen4_build(self, preset_id: str) -> None:
-        assert _raw(preset_id)["unit_vars"]["llamacpp_bin"] == _QWEN4_BUILD
+    def test_llamacpp_bin_tag_pinned_to_qwen4_build(self, preset_id: str) -> None:
+        assert _raw(preset_id)["unit_vars"]["llamacpp_bin_tag"] == _QWEN4_BUILD_TAG
 
     def test_explicit_full_offload(self, preset_id: str) -> None:
         assert _raw(preset_id)["unit_vars"]["n_gpu_layers"] == _FULL_OFFLOAD
@@ -364,13 +383,13 @@ class TestGsqArmSpecific:
         import hashlib
 
         pinned = """\
-qwen38-27b-pi-q4xl-mtp.yaml 10e32a3ef6ce7b26f6160b64898bd3bc4bd2395f89c719866522cb70fcedb33c
-qwen38-27b-pi-q4xl-mtp-nb.yaml e57b16bfbb2914b28566078abc1b9375221d282ffb696150a683de2ca7ac934a
-qwen4-35b-a3b-iq4xs.yaml c1a2c7b564e43756785ad217b6c9093b0fb3b6a1f79485e4909a5b3803df398a
-qwen4-35b-a3b-iq4xs-low.yaml 0bd91ddb79264acfdefc57c5e7720e4c437467a5c6e3143bc9e07cf3336bfecc
-qwen4-35b-a3b-iq4xs-e8.yaml 803e10e6d3050ebde1a20f5d1ebb7c7ee74cd836d6fa269a7b123bb09284b804
-qwen4-35b-a3b-iq4xs-nothink.yaml 4324e307c82f32a565ec3c2f46b033eaf57a2d27bf67dd003ef85e7c18767eaa
-qwen4-35b-a3b-iq4nl-e8.yaml 6b26690c7f211147df942363cf48c6501ace9dc413ee4651bb9356eedb746aa3
+qwen38-27b-pi-q4xl-mtp.yaml a59b38718c433015c3c6bf4a7c70428e32ee0d464d4c3b1629389cd49b83b8bd
+qwen38-27b-pi-q4xl-mtp-nb.yaml 7c4e50e0c4bbe7f363978cbf66954608703b125e3a1013213d2544d4ff1148e4
+qwen4-35b-a3b-iq4xs.yaml 244239ff105ab94af4ef08f88dbc6e595baf06ba30aa3e70131ae10c2f89eb49
+qwen4-35b-a3b-iq4xs-low.yaml a5415c74f3e68945f120a925d25684d3caf871ea46059a674d4fedb518a85877
+qwen4-35b-a3b-iq4xs-e8.yaml 8139d46c840a8e48217180e65e6fb423b2cef9476de347e96257bc52c707cb13
+qwen4-35b-a3b-iq4xs-nothink.yaml f4bc8243f9c80eb7419a7a40f6d7bb97d0d785b71a92b1ca4e132bec98a2d234
+qwen4-35b-a3b-iq4nl-e8.yaml cd75a5bdb725c2aefd98d59dabcc5e0eac34d8548d1d5a582783858e54985220
         """
         expected = {}
         for line in pinned.splitlines():

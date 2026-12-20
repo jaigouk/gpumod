@@ -37,6 +37,19 @@ _BENCH_ID = "swift-qwen4-35b-gsq-iq3xxs-xhigh"
 _PI_ID = "qwen38-27b-pi-q4xl-mtp"
 _CODE_CTX = 262144
 _CODE_PORT = 7145  # gpumod-no7z.2: loopback member behind llama-swap on LAN :7140
+# gpumod-jvzz: presets pin builds by tag; this TEST host map renders them
+# without touching the live ~/.config/gpumod/llamacpp-bins.yaml.
+_TAG_MAP_SETTINGS: dict[str, Any] = {
+    "llamacpp_bin_map": {
+        "muse-1.1.1": "/opt/test-builds/muse-1.1.1/llama-server",
+        "muse-1.1.1-native": "/opt/test-builds/muse-1.1.1-native/llama-server",
+        "v1.1.0": "/opt/test-builds/v1.1.0/llama-server",
+        "v1.2.0": "/opt/test-builds/v1.2.0/llama-server",
+        "reasoning-5839ba3": "/opt/test-builds/reasoning-5839ba3/llama-server",
+        "latest": "/opt/test-builds/latest/llama-server",
+    },
+    "llamacpp_bin_map_path": "~/.config/gpumod/llamacpp-bins.yaml",
+}
 _LLAMA_SWAP_LISTEN_PORT = 7140
 _R1AV_KVU_PEAK_MIB = 20942
 
@@ -162,7 +175,7 @@ class TestCodeSwiftXhighPreset:
         loader = PresetLoader()
         service = loader.to_service(loader.load_file(_LLM_DIR / f"{_CODE_ID}.yaml"))
         unit = TemplateEngine().render_service_unit(
-            service, {}, unit_vars=service.extra_config.get("unit_vars")
+            service, _TAG_MAP_SETTINGS, unit_vars=service.extra_config.get("unit_vars")
         )
         assert f"--port {_CODE_PORT}" in unit
         assert "--host 127.0.0.1" in unit

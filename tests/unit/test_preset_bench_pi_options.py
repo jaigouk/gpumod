@@ -51,7 +51,20 @@ _PRESETS_ROOT = _REPO_ROOT / "presets"
 _LLM_DIR = _PRESETS_ROOT / "llm"
 _PROBES = _REPO_ROOT / "docs/benchmarks/20261208_pi_options_screen/smoke/probes.jsonl"
 
-_V111_BUILD = "$HOME/bin/llama.cpp-v1.1.1/build/bin/llama-server"
+# gpumod-jvzz: presets pin builds by tag; this TEST host map renders them
+# without touching the live ~/.config/gpumod/llamacpp-bins.yaml.
+_V111_BUILD_TAG = "muse-1.1.1"
+_TAG_MAP_SETTINGS: dict[str, Any] = {
+    "llamacpp_bin_map": {
+        "muse-1.1.1": "/opt/test-builds/muse-1.1.1/llama-server",
+        "muse-1.1.1-native": "/opt/test-builds/muse-1.1.1-native/llama-server",
+        "v1.1.0": "/opt/test-builds/v1.1.0/llama-server",
+        "v1.2.0": "/opt/test-builds/v1.2.0/llama-server",
+        "reasoning-5839ba3": "/opt/test-builds/reasoning-5839ba3/llama-server",
+        "latest": "/opt/test-builds/latest/llama-server",
+    },
+    "llamacpp_bin_map_path": "~/.config/gpumod/llamacpp-bins.yaml",
+}
 _MODELS = "$HOME/bin/models/Qwen3.8-27B"
 _PI = "qwen38-27b-pi-q4xl-mtp"
 _PI_TWIN = "qwen38-27b-pi-q4xl-mtp-nb"
@@ -120,7 +133,7 @@ def _render(preset_id: str) -> str:
     preset = PresetLoader().load_file(_file(preset_id))
     service = PresetLoader().to_service(preset)
     return TemplateEngine().render_service_unit(
-        service, {}, unit_vars=service.extra_config.get("unit_vars")
+        service, _TAG_MAP_SETTINGS, unit_vars=service.extra_config.get("unit_vars")
     )
 
 
@@ -140,13 +153,19 @@ class TestPiOptionsCommonBlock:
     def test_driver_flags_under_unit_vars(self, preset_id: str) -> None:
         raw = _raw(preset_id)
         uv = raw["unit_vars"]
-        for key in ("model_path", "context_size", "n_gpu_layers", "llamacpp_bin", "extra_args"):
+        for key in (
+            "model_path",
+            "context_size",
+            "n_gpu_layers",
+            "llamacpp_bin_tag",
+            "extra_args",
+        ):
             assert key in uv, f"{key} must live under unit_vars (template reads it there)"
         assert uv["jinja"] is True
         assert raw["model_path"] == uv["model_path"] == ARMS[preset_id].model_path
 
-    def test_llamacpp_bin_pinned_to_v111_build(self, preset_id: str) -> None:
-        assert _raw(preset_id)["unit_vars"]["llamacpp_bin"] == _V111_BUILD
+    def test_llamacpp_bin_tag_pinned_to_v111_build(self, preset_id: str) -> None:
+        assert _raw(preset_id)["unit_vars"]["llamacpp_bin_tag"] == _V111_BUILD_TAG
 
     def test_explicit_full_offload(self, preset_id: str) -> None:
         assert _raw(preset_id)["unit_vars"]["n_gpu_layers"] == _FULL_OFFLOAD

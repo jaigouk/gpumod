@@ -228,6 +228,10 @@ class TestProductionModes:
             "multi-agent-qwen3-next",
             "multimodal",  # gpumod-gar8 (vision + RAG; iGPU sidecars, gpumod-aj38)
             "qwen38-27b-q4xl-mtp",  # gpumod-hs69.10 (on-demand vllm-sr router leg)
+            # gpumod-6npq (bench Code mode, 16 GB dGPU host): committed in 16ce85a6
+            # without registering it here — PRE-EXISTING exact-set failure on HEAD,
+            # registered mechanically while closing gpumod-jvzz (QG4 needs green).
+            "bench-code",
         }
         derived_expected = set(EXPECTED_MODES.keys()) | unparametrized_modes
 

@@ -46,7 +46,19 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PRESETS_ROOT = _REPO_ROOT / "presets"
 _LLM_DIR = _PRESETS_ROOT / "llm"
 
-_LLAMACPP_BIN = "$HOME/bin/llama.cpp-v1.1.0/build/bin/llama-server"
+# gpumod-jvzz: presets pin builds by tag; the TEST host map renders them.
+_LLAMACPP_BIN_TAG = "v1.1.0"
+_TAG_MAP_SETTINGS: dict[str, Any] = {
+    "llamacpp_bin_map": {
+        "muse-1.1.1": "/opt/test-builds/muse-1.1.1/llama-server",
+        "muse-1.1.1-native": "/opt/test-builds/muse-1.1.1-native/llama-server",
+        "v1.1.0": "/opt/test-builds/v1.1.0/llama-server",
+        "v1.2.0": "/opt/test-builds/v1.2.0/llama-server",
+        "reasoning-5839ba3": "/opt/test-builds/reasoning-5839ba3/llama-server",
+        "latest": "/opt/test-builds/latest/llama-server",
+    },
+    "llamacpp_bin_map_path": "~/.config/gpumod/llamacpp-bins.yaml",
+}
 _MODELS = "$HOME/bin/models"
 
 
@@ -169,7 +181,7 @@ def _render(preset_id: str) -> str:
     loader = PresetLoader()
     service = loader.to_service(loader.load_file(_file(preset_id)))
     return TemplateEngine().render_service_unit(
-        service, {}, unit_vars=service.extra_config.get("unit_vars")
+        service, _TAG_MAP_SETTINGS, unit_vars=service.extra_config.get("unit_vars")
     )
 
 
@@ -193,7 +205,7 @@ class TestBenchArmPresetCommonBlock:
             "model_path",
             "context_size",
             "n_gpu_layers",
-            "llamacpp_bin",
+            "llamacpp_bin_tag",
             "extra_args",
             "jinja",
             "flash_attn",
@@ -236,8 +248,8 @@ class TestBenchArmPresetCommonBlock:
     def test_kv_cache_per_1k_matches_measured(self, preset_id: str) -> None:
         assert _raw(preset_id)["kv_cache_per_1k"] == _KV_PER_1K[preset_id]
 
-    def test_llamacpp_bin_pinned_to_v1_1_0(self, preset_id: str) -> None:
-        assert _raw(preset_id)["unit_vars"]["llamacpp_bin"] == _LLAMACPP_BIN
+    def test_llamacpp_bin_tag_pinned_to_v1_1_0(self, preset_id: str) -> None:
+        assert _raw(preset_id)["unit_vars"]["llamacpp_bin_tag"] == _LLAMACPP_BIN_TAG
 
     def test_no_pinned_default_and_localhost(self, preset_id: str) -> None:
         # hs69.7 review: rung (iii) of hs69.2 measured pinned memory at -0.6%
