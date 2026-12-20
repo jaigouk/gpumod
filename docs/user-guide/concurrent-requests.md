@@ -13,7 +13,8 @@ means for the context each request can use.*
 
 - **One port, one API.** Every client sends OpenAI-style requests
   (`POST /v1/chat/completions`) to llama-swap on port **7140**, with
-  `"model": "swift-qwen4-35b-gsq-iq3xxs-xhigh-code"`. No client needs its own port.
+  `"model": "code"` — the llama-swap alias of whatever the gpumod `code`
+  mode currently serves. No client needs its own port.
 - **Two requests run at the same time.** The code model has **2 slots**
   (`--parallel 2`). A slot is one request being processed.
 - **More requests wait in line.** Requests 3 to 32 queue and start as soon as a slot frees.
@@ -106,13 +107,18 @@ to a host that needs it. The cost is that fewer very long conversations stay cac
 roughly 2-3 of 80K-150K tokens. See the
 [cache-ram measurement](../benchmarks/20261213_code_cache_ram/README.md).
 
-## Use the exact model name
+## The alias: `code`
 
-llama-swap picks the model from the request's `model` field, and it must be the **exact
-preset id**: `swift-qwen4-35b-gsq-iq3xxs-xhigh-code` for code,
-`qwen38-27b-pi-q4xl-mtp` for pi. There are no aliases. Any other name gets HTTP **404**, and
-the llama-swap log shows only `status=404`, not the name that was sent, so check the
-client's configuration first.
+llama-swap picks the model from the request's `model` field. Clients send the **alias
+`code`** (set as `aliases: [code]` on the preloaded member in `routing/llama-swap*.yaml`);
+the alias routes to whatever the gpumod `code` mode currently serves, so a model change
+needs no client edit. The rollback members (`mg15-q4xl-low-1m`, `swift-qwen4-...`,
+`qwen38-27b-pi-q4xl-mtp`) carry no alias: a client that needs one names the exact preset
+id. Any other name gets HTTP **404**, and the llama-swap log shows only `status=404`, not
+the name that was sent, so check the client's configuration first.
+
+Per-host ceilings differ: the 24 GB host's `code` member runs 3 slots at ~349k tokens;
+the 16 GB host's runs 2 slots at 131,072 each.
 
 ## One model at a time
 
