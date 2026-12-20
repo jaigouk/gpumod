@@ -35,6 +35,7 @@ from gpumod.benchmarks.model_registry import REGISTRY
 from gpumod.preflight.vram_check import VRAMCheck
 from gpumod.templates.engine import TemplateEngine
 from gpumod.templates.presets import PresetLoader
+from tests.unit.bench_port_allowance import assert_no_unallowed_port_collisions
 from tests.unit.egpu_vram_budget import IDLE_FREE_MB_CURRENT_DRIVER, prod_preflight_required_mb
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -187,12 +188,18 @@ class TestQwen4BenchArmCommonBlock:
         assert _raw(preset_id)["kv_cache_per_1k"] == ARMS[preset_id].kv_per_1k
 
     def test_port_unique_across_presets(self, preset_id: str) -> None:
+        """Unique across presets/ EXCEPT the declared bench shared-twin ports
+        (tests/unit/bench_port_allowance.py, gpumod-jbi3 operator ruling)."""
         port = ARMS[preset_id].port
         others = (
             p for p in _PRESETS_ROOT.rglob("*.yaml") if p.resolve() != _file(preset_id).resolve()
         )
-        taken = {yaml.safe_load(p.read_text()).get("port") for p in others}
-        assert port not in taken
+        taken: dict[str, int] = {}
+        for p in others:
+            doc = yaml.safe_load(p.read_text())
+            if isinstance(doc, dict) and isinstance(doc.get("port"), int):
+                taken[p.stem] = doc["port"]
+        assert_no_unallowed_port_collisions(port, preset_id, taken)
 
     def test_alias_matches_id(self, preset_id: str) -> None:
         assert _flag(_raw_tokens(preset_id), "--alias") == preset_id
@@ -238,6 +245,23 @@ class TestQwen4BenchArmCommonBlock:
         rendered = _render(preset_id)
         assert "--host 127.0.0.1" in rendered
         assert 'Environment="GGML_CUDA_NO_PINNED=1"' in rendered
+
+
+def test_allowance_does_not_mask_real_collision() -> None:
+    """gpumod-jbi3 G2: the declared shared-twin allowance must not hide a real
+    collision. A NON-declared sharer on a listed port, an undeclared owner on a
+    listed port, and ANY collision on a port with no declared twins all fail.
+    """
+    with pytest.raises(AssertionError, match="undeclared-intruder"):
+        assert_no_unallowed_port_collisions(
+            7128, "qwen38-27b-pi-q4xl-mtp-nb", {"undeclared-intruder": 7128}
+        )
+    with pytest.raises(AssertionError, match="undeclared-owner"):
+        assert_no_unallowed_port_collisions(
+            7127, "undeclared-owner", {"qwen4-35b-a3b-iq4xs-nothink": 7127}
+        )
+    with pytest.raises(AssertionError, match="NONE"):
+        assert_no_unallowed_port_collisions(9999, "a-preset", {"other-preset": 9999})
 
 
 @pytest.mark.parametrize("preset_id", _QWEN4_IDS)

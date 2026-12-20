@@ -93,8 +93,10 @@ _HOST_HONOURING_DRIVERS: dict[DriverType, str] = {
 _LISTEN_RE = re.compile(r"(?P<host>[A-Za-z0-9.\-]*|\[[0-9A-Fa-f:.]+\]):(?P<port>[0-9]{1,5})")
 # POSIX env var name; a key value (lowercase, '-', '$') can never match.
 _ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,127}")
-# Client-facing model names: no whitespace, no '$' (llama-swap macro syntax).
-_ALIAS_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/\-]{0,127}")
+# Client-facing model names: alnum, '-', '_' only (gpumod-4wpo). No '.' (hence no
+# '..' traversal), no '/' (path syntax), no ':' (collides with v282 macro syntax and
+# host:port), no whitespace, no '$' (llama-swap macro syntax).
+_ALIAS_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_-]{0,127})?")
 # An absolute path safe as one ExecStart argument: no whitespace, '%' or '$'.
 _EXEC_PATH_RE = re.compile(r"/[A-Za-z0-9_.+@=/\-]*")
 

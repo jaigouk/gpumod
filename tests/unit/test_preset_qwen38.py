@@ -41,6 +41,7 @@ from gpumod.preflight.vram_check import (
     MTP_FLAG_MARKER,
 )
 from gpumod.templates.presets import PresetLoader
+from tests.unit.bench_port_allowance import assert_no_unallowed_port_collisions
 
 _PRESETS_DIR = Path(__file__).resolve().parents[2] / "presets" / "llm"
 _PRESET_FILE = _PRESETS_DIR / "qwen38-27b-iq3xxs.yaml"
@@ -245,12 +246,14 @@ class TestQwen38Preset:
         # Tolerate a non-mapping YAML under presets/ (a list, a scalar, an empty file):
         # this test exists to catch a PORT COLLISION, so it must not turn an unrelated
         # stray file into an AttributeError and hide that signal.
-        ports = set()
+        # gpumod-jbi3: uniqueness holds EXCEPT the declared bench shared-twin
+        # ports (tests/unit/bench_port_allowance.py, operator ruling).
+        taken: dict[str, int] = {}
         for other in others:
             doc = yaml.safe_load(other.read_text())
-            if isinstance(doc, dict):
-                ports.add(doc.get("port"))
-        assert _PORT not in ports
+            if isinstance(doc, dict) and isinstance(doc.get("port"), int):
+                taken[other.stem] = doc["port"]
+        assert_no_unallowed_port_collisions(_PORT, _PRESET_FILE.stem, taken)
 
     def test_model_files_referenced_are_consistent(self) -> None:
         """The MTP drafter must sit beside the weights (string-only, never stat())."""

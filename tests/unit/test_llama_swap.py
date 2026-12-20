@@ -237,6 +237,28 @@ def test_reject_unknown_preset_and_duplicate_alias() -> None:
         _routing(members=dup_member)
 
 
+@pytest.mark.parametrize(
+    ("bad_alias"),
+    ["..", "a/b", "a:b", ".x", "a b", "a$b", "a.b"],
+)
+def test_alias_rejects_path_and_protocol_characters(bad_alias: str) -> None:
+    """gpumod-4wpo: client-facing aliases allow only alnum, '_', '-' (info-3).
+
+    '.' (hence '..' traversal), '/' (path syntax) and ':' (v282 macro / host:port
+    collision) must be rejected at the LlamaSwapMember boundary so an odd alias
+    in a future cutover cannot reach the rendered v282 config.
+    """
+    with pytest.raises(ValidationError, match="invalid alias"):
+        _routing(members=[{"preset": "code-a", "aliases": [bad_alias]}, {"preset": "pi-b"}])
+
+
+@pytest.mark.parametrize(("alias"), ["code", "code-1x", "a_b", "a-b_c9"])
+def test_alias_accepts_conservative_charset(alias: str) -> None:
+    """The tracked routing files' 'code' alias style keeps validating."""
+    routing = _routing(members=[{"preset": "code-a", "aliases": [alias]}, {"preset": "pi-b"}])
+    assert routing.members[0].aliases == [alias]
+
+
 def test_preload_must_be_member() -> None:
     with pytest.raises(ValidationError, match="preload"):
         _routing(preload="other")

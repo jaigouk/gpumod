@@ -27,13 +27,43 @@ from typing import TYPE_CHECKING, Any
 
 from gpumod.config import resolve_llamacpp_bin
 from gpumod.preflight.base import CheckResult
+from gpumod.services.unit_ownership import user_unit_dir
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from gpumod.models import Service
 
 logger = logging.getLogger(__name__)
 
 VERSION_PROBE_TIMEOUT_S = 30.0
+
+
+def _execstart_binary_from_unit(unit_path: Path) -> str | None:
+    """First token of the installed unit's ExecStart, if ABSOLUTE (gpumod-lhnu).
+
+    Start-time resolution (``resolve_llamacpp_bin``) runs in the systemd user
+    manager's environment, whose PATH can differ from the render-time shell
+    PATH that baked the absolute binary into ``ExecStart``. When preset/env/PATH
+    resolution fails, the installed unit's own ExecStart is the exact binary
+    the unit will exec — recover it and validate THAT instead of failing.
+    Returns None when the unit file is missing, unreadable, has no ExecStart,
+    or its first token is not an absolute path (bare names stay unresolved:
+    a relative ExecStart is unusable for a validation probe).
+    """
+    try:
+        text = unit_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        stripped = line.strip()
+        # Exact match: ExecStartPre=/... lines must not match this prefix.
+        if not stripped.startswith("ExecStart="):
+            continue
+        value = stripped[len("ExecStart=") :].strip()
+        token = value.split()[0] if value else ""
+        return token if token.startswith("/") else None
+    return None
 
 
 async def probe_llama_server_version(
@@ -105,19 +135,33 @@ class BinaryCheck:
             )
 
         resolved = resolve_llamacpp_bin(unit_vars, bin_map=self._bin_map)
-        if resolved.error is not None:
-            return CheckResult(
-                passed=False,
-                severity="error",
-                message=resolved.error,
-                remediation=(
-                    "Fix the preset's unit_vars.llamacpp_bin_tag / llamacpp_bin, or the"
-                    " host map ~/.config/gpumod/llamacpp-bins.yaml"
-                    " (GPUMOD_LLAMACPP_BIN_MAP_PATH)."
-                ),
-            )
-
         bin_path = resolved.path
+        from_execstart = False
+        if resolved.error is not None:
+            # gpumod-lhnu: the ExecStartPre preflight runs in the systemd user
+            # manager's environment, whose PATH differs from the render-time
+            # shell PATH that already baked an absolute binary into the
+            # installed unit's ExecStart. Before declaring unresolvable,
+            # recover that render-time path and validate the exact binary the
+            # unit will exec.
+            unit_file = user_unit_dir() / (
+                getattr(service, "unit_name", None) or f"{service.id}.service"
+            )
+            fallback = await asyncio.to_thread(_execstart_binary_from_unit, unit_file)
+            if fallback is None:
+                return CheckResult(
+                    passed=False,
+                    severity="error",
+                    message=resolved.error,
+                    remediation=(
+                        "Fix the preset's unit_vars.llamacpp_bin_tag / llamacpp_bin, or the"
+                        " host map ~/.config/gpumod/llamacpp-bins.yaml"
+                        " (GPUMOD_LLAMACPP_BIN_MAP_PATH)."
+                    ),
+                )
+            bin_path = fallback
+            from_execstart = True
+
         assert bin_path is not None  # LlamaBinResolution: error set above when None
         # ASYNC240: probe the filesystem off the event loop (blocking os.path).
         bin_exists = await asyncio.to_thread(os.path.exists, bin_path)
@@ -174,8 +218,13 @@ class BinaryCheck:
                 ),
             )
 
+        source = (
+            " (recovered from the installed unit's ExecStart render-time path)"
+            if from_execstart
+            else ""
+        )
         return CheckResult(
             passed=True,
             severity="info",
-            message=f"llama binary ok: {bin_path} ({first_line})",
+            message=f"llama binary ok: {bin_path} ({first_line}){source}",
         )

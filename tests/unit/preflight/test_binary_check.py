@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from gpumod.preflight import binary_check
 from gpumod.preflight.base import CheckResult
 from gpumod.preflight.binary_check import BinaryCheck, probe_llama_server_version
 
@@ -153,14 +154,105 @@ class TestBinaryCheckFailures:
         assert "12977" in result.message
         assert "version: 9784" in result.message
 
-    async def test_no_resolution_at_all_errors(self, monkeypatch: MonkeyPatch) -> None:
-        """No unit_vars pin, no env, no PATH fallback -> loud error."""
+    async def test_no_resolution_at_all_errors(
+        self, monkeypatch: MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """No unit_vars pin, no env, no PATH fallback, no installed unit -> loud error."""
         import shutil
 
         monkeypatch.setattr(shutil, "which", lambda name: None)
+        # gpumod-lhnu: also isolate from the host's real user unit dir — the
+        # ExecStart fallback would otherwise find an installed unit and flip
+        # this test green on hosts that have one.
+        monkeypatch.setattr(binary_check, "user_unit_dir", lambda: tmp_path)
         result = await BinaryCheck().check(make_service(unit_vars={}))
         assert result.passed is False
         assert "resolve" in result.message
+
+
+class TestExecStartFallback:
+    """gpumod-lhnu: when preset/env/PATH resolution fails, recover the
+    render-time binary from the installed unit's own ExecStart before
+    declaring unresolvable — it validates the exact binary the unit will exec.
+    """
+
+    @staticmethod
+    def _write_unit(unit_dir: Path, execstart: str) -> None:
+        (unit_dir / "test-svc.service").write_text(
+            "[Unit]\nDescription=t\n\n[Service]\nType=simple\n"
+            f"ExecStart={execstart} \\\n    --port 7107\n",
+            encoding="utf-8",
+        )
+
+    async def test_execstart_fallback_recovers_render_time_binary(
+        self, monkeypatch: MonkeyPatch, tmp_path: Path, fake_llama_server: Path
+    ) -> None:
+        """No pin/env/PATH, but the installed unit carries the absolute
+        render-time binary -> check passes using that exact binary."""
+        import shutil
+
+        monkeypatch.setattr(shutil, "which", lambda name: None)
+        monkeypatch.setattr(binary_check, "user_unit_dir", lambda: tmp_path)
+        self._write_unit(tmp_path, str(fake_llama_server))
+        result = await BinaryCheck().check(make_service(unit_vars={}))
+        assert result.passed is True
+        assert str(fake_llama_server) in result.message
+        assert "ExecStart" in result.message
+
+    async def test_execstart_fallback_ignores_relative_binary(
+        self, monkeypatch: MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A bare/relative ExecStart token is not usable -> original error."""
+        import shutil
+
+        monkeypatch.setattr(shutil, "which", lambda name: None)
+        monkeypatch.setattr(binary_check, "user_unit_dir", lambda: tmp_path)
+        self._write_unit(tmp_path, "llama-server")
+        result = await BinaryCheck().check(make_service(unit_vars={}))
+        assert result.passed is False
+        assert "resolve" in result.message
+
+    async def test_execstart_fallback_missing_unit_file_still_errors(
+        self, monkeypatch: MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """No installed unit file -> original error unchanged."""
+        import shutil
+
+        monkeypatch.setattr(shutil, "which", lambda name: None)
+        monkeypatch.setattr(binary_check, "user_unit_dir", lambda: tmp_path)
+        result = await BinaryCheck().check(make_service(unit_vars={}))
+        assert result.passed is False
+        assert "resolve" in result.message
+
+    async def test_execstart_fallback_uses_service_unit_name(
+        self, monkeypatch: MonkeyPatch, tmp_path: Path, fake_llama_server: Path
+    ) -> None:
+        """unit_name, when set, names the unit file (not <id>.service)."""
+        import shutil
+
+        monkeypatch.setattr(shutil, "which", lambda name: None)
+        monkeypatch.setattr(binary_check, "user_unit_dir", lambda: tmp_path)
+        (tmp_path / "custom-name.service").write_text(
+            f"[Service]\nExecStart={fake_llama_server}\n", encoding="utf-8"
+        )
+        svc = make_service(unit_vars={})
+        svc.unit_name = "custom-name.service"
+        result = await BinaryCheck().check(svc)
+        assert result.passed is True
+        assert str(fake_llama_server) in result.message
+
+    async def test_execstart_fallback_binary_missing_on_disk_errors(
+        self, monkeypatch: MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """ExecStart points at a path that no longer exists -> loud error."""
+        import shutil
+
+        monkeypatch.setattr(shutil, "which", lambda name: None)
+        monkeypatch.setattr(binary_check, "user_unit_dir", lambda: tmp_path)
+        self._write_unit(tmp_path, "/nonexistent/llama-server")
+        result = await BinaryCheck().check(make_service(unit_vars={}))
+        assert result.passed is False
+        assert "not found" in result.message or "not found" in (result.remediation or "")
 
     async def test_check_result_is_preflight_result(self, tmp_path: Path) -> None:
         result = await BinaryCheck().check(

@@ -306,6 +306,15 @@ class TestSwiftCommonBlock:
     def test_ramcheck_size_is_the_ple_aware_size(self, preset_id: str) -> None:
         from gpumod.preflight.ram_check import RAMCheck
 
+        # gpumod-jbi3: skip on PARTIAL model state, not only when the total is
+        # unresolvable. _RAMCHECK_MB = shard 1 + the ngram Q8_0 PLE table; hosts
+        # may have the weights without the PLE file (different model-dir layout,
+        # e.g. the ngram table outside GSQ-RCO/), and asserting against a
+        # shard-1-only sum would fail instead of skip. Check each referenced
+        # file before measuring; where both exist the hard equality stays.
+        for referenced in (_SWIFT_SHARD_1, _NGRAM_Q8):
+            if not Path(os.path.expanduser(referenced)).is_file():
+                pytest.skip(f"referenced model file not present on this machine: {referenced}")
         _, size = RAMCheck()._get_model_file_size_mb(_service(preset_id))
         if size is None:
             pytest.skip("model files not present on this machine")
