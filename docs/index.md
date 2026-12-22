@@ -1,7 +1,7 @@
 ---
 title: gpumod - GPU Service Manager for ML Workloads
 description: Manage vLLM, llama.cpp, FastAPI, and Docker inference services on NVIDIA GPUs with VRAM simulation, mode switching, and MCP integration for AI assistants.
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-22
 ---
 
 # gpumod
@@ -73,11 +73,15 @@ and full deployment instructions.
 
 ## Modes and the OpenAI-compatible port
 
-Modes bundle services that switch together. The current eGPU host serves one
-llama.cpp code mode behind [llama-swap](https://github.com/mostlygeek/llama-swap)
+Modes bundle services that switch together. The managed hosts serve their
+coding mode behind [llama-swap](https://github.com/mostlygeek/llama-swap)
 on a single LAN port, **:7140** — OpenAI-compatible clients point there and
-llama-swap routes by model name.
+llama-swap routes by model name. The 16 GB dGPU host (RTX 4060, 30 GiB RAM)
+runs the one-slot `code-16gb` mode plus a local ASR endpoint (:8205); the
+eGPU host (RTX 4090, 24 GB) runs the two-slot `code` mode.
 
+- [One LAN port: the code model via llama-swap](user-guide/llama-swap.md) — the deployed
+  choices on both hosts, and the ASR sidecar
 - [Pick a mode](getting-started/pick-a-mode.md) — which bundled mode fits your workload
 - [Several clients on one port](user-guide/concurrent-requests.md) — what one port and
   its slots mean for concurrent requests

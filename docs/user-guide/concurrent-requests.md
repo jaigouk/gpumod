@@ -1,6 +1,6 @@
 ---
 title: Several clients on one port
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-22
 description: How one OpenAI-compatible port serves many clients at once, how the two code-mode slots share one context pool (-kvu), and the one way two long sessions can fail together.
 ---
 
@@ -8,6 +8,19 @@ description: How one OpenAI-compatible port serves many clients at once, how the
 
 *How code mode serves many apps and agents at the same time on one port, and what that
 means for the context each request can use.*
+
+!!! note "Which host this describes"
+
+    The **two-slot** numbers below are the **eGPU host (RTX 4090, 24 GB VRAM)**
+    code mode (`--parallel 2`, 262144-token unified pool). The **16 GB dGPU
+    host (RTX 4060, 30 GiB RAM)** serves the `code` model name with **one
+    slot** (131072 ctx — under the model's 262144 native max, so the ASR
+    sidecar fits; member `gemma4-12b-qat-mtp-q4`) since 2026-12-22 —
+    one slot keeps a whole window for a single agent and leaves ~4.4 GB
+    free for the `transcribe-cohere-2.0` ASR sidecar (:8205) whose per-request
+    burst fits beside the member. See
+    [One LAN port: the code model through llama-swap](llama-swap.md) for the
+    deployed choices. The queueing and 429 behavior below applies to both.
 
 ## The short version
 

@@ -25,8 +25,11 @@ assistant integration.
 - **Interactive TUI** -- Terminal dashboard with live GPU status
 - **Rich CLI** -- Beautiful output with tables, VRAM bar charts, and JSON mode
 - **Several clients, one port** -- llama-swap serves an OpenAI-compatible API
-  on one LAN port; code mode answers 2 requests at once and queues up to 32
-  (see [Several clients on one port](docs/user-guide/concurrent-requests.md))
+  on one LAN port; the two-slot code mode answers 2 requests at once and
+  queues up to 32, the one-slot 16 GB-card variant co-serves a local ASR
+  endpoint (see
+  [One LAN port: the code model through llama-swap](docs/user-guide/llama-swap.md)
+  and [Several clients on one port](docs/user-guide/concurrent-requests.md))
 - **Host-Stability Doctor** -- Preflight checks (`gpumod doctor sysctl`,
   `gpumod doctor oom-protection`, `gpumod doctor venv`) that catch
   fragmentation-class freezes and operator-disconnect failures BEFORE
@@ -82,20 +85,46 @@ gpumod service start vllm-chat
 See the [Getting Started](https://jaigouk.com/gpumod/getting-started/) guide
 for full setup instructions.
 
-## Mode Switching
+## Modes: Maintaining Combinations of Models
 
-Modes bundle services together and fit them within your VRAM budget.
+A **mode** is a named YAML file under [`modes/`](modes/) that declares a
+combination of models — chat members, embedding/reranking sidecars, ASR —
+to be started, stopped, and VRAM-fitted **as one unit**. `gpumod mode
+switch` computes the diff against what is running and settles the card
+into exactly that combination; the fit check refuses combinations that
+don't fit your GPU.
+
+```yaml
+# modes/code-16gb.yaml — two models co-serving on one 16 GB card:
+services:
+  - gemma4-12b-qat-mtp-q4      # coding member (--parallel 1, :7107)
+  - transcribe-cohere-2.0      # ASR sidecar (:8205, burst VRAM)
+```
 
 ```bash
+gpumod mode list                          # what combinations exist
+
 # Simulate VRAM usage before switching
-gpumod simulate mode code
+gpumod simulate mode code-16gb
 
 # Switch modes (starts/stops services automatically)
-gpumod mode switch code
+gpumod mode switch code-16gb
+
+gpumod mode status                       # what is live right now
 
 # Launch interactive TUI
 gpumod tui
 ```
+
+Bundled examples: `code-16gb` (one coding agent + local speech-to-text on
+a 16 GB card), `code` (two coding slots + iGPU sidecars on a 24 GB card),
+`voice` (speech on iGPU/CPU, GPU left free), `rag`, `hermes-agent`,
+`blank` — the full decision guide is
+[Pick a mode](docs/getting-started/pick-a-mode.md); lifecycle, sleep
+states, and drift recovery are in the
+[Modes deep dive](docs/user-guide/modes-deep-dive.md). To build your own
+combination, copy a mode YAML, edit the service list, and switch — see
+[Create or change a preset or mode](docs/internal/presets-workflow.md).
 
 ## MCP Integration
 
@@ -137,27 +166,128 @@ Key settings include preflight thresholds (RAM/VRAM), LLM backend
 configuration, database path, and MCP rate limits. See
 [Configuration](docs/getting-started/configuration.md) for the full list.
 
+## Documented Hosts (deployment choices)
+
+The bundled modes and routing files encode two reference deployments,
+described by hardware rather than host name:
+
+- **The 16 GB dGPU host** (RTX 4060, 30 GiB RAM) — mode `code-16gb`:
+  one coding agent (Gemma 4 12B IT QAT + MTP, `--parallel 1`, full 131072
+  ctx) **plus** a local speech-to-text endpoint (`transcribe-cohere-2.0`,
+  Cohere Transcribe 2.0 Q8_0, :8205) whose per-request VRAM burst (~2.9 GB,
+  61–62× realtime measured) releases completely at exit. 13 200 MB declared
+  total on a 16 GB card.
+- **The eGPU host** (RTX 4090, 24 GB VRAM over an external link) — mode
+  `code`: two coding slots (Qwen3.8-27B with the pi LoRA, `--parallel 2`,
+  262144-token unified KV pool, 4 GiB RAM slot cache), embedding + reranking
+  sidecars on the iGPU. ~23.4 GB declared total.
+
+Both expose the `code` model on one LAN port (:7140) via llama-swap.
+Details: [One LAN port: the code model through llama-swap](docs/user-guide/llama-swap.md).
+
+## Audio Models
+
+Speech presets live in [`presets/speech/`](presets/speech/) and can run
+standalone or bundled into voice modes. **What is actually in action today**
+— one ASR endpoint across both hosts, not all seven presets:
+
+- **16 GB dGPU host (`code-16gb` mode)** — `transcribe-cohere-2.0` (:8205,
+  per-request burst) co-served beside the coding member. This is the only
+  deployed ASR endpoint.
+- **eGPU host** — **no audio model in action.** The iGPU (Vulkan0) carries
+  only the embedding + rerank sidecars; `whisper-vulkan` + `kokoro-tts`
+  (the `voice` mode) and `qwen3-asr` + `vllm-tts` (the `speak` mode) are
+  designed stacks, not deployed.
+- `moonshine-stt` and `piper-tts` are registered presets only — not part of
+  any deployed mode.
+
+| Kind | Preset | Engine / port | In action today |
+|---|---|---|---|
+| STT | `transcribe-cohere-2.0` | transcribe.cpp CUDA, :8205 | **16 GB dGPU host** — deployed, co-serves with the coding member |
+| STT | `whisper-vulkan` | FastAPI, :8220 | eGPU host — designed for `voice` mode, not deployed |
+| TTS | `kokoro-tts` | FastAPI, :8221 | eGPU host — designed for `voice` mode, not deployed |
+| STT | `qwen3-asr` | FastAPI, :8203 | eGPU host — `speak` mode, not deployed |
+| TTS | `vllm-tts` | vLLM, :8204 | eGPU host — `speak` mode, not deployed |
+| STT | `moonshine-stt` | FastAPI, :8223 | registered, unused |
+| TTS | `piper-tts` | FastAPI, :8222 | registered, unused |
+
+The two serving patterns:
+
+- **Resident sidecar** — the model loads at unit start and holds its VRAM
+  (whisper, kokoro, qwen3-asr, moonshine, piper); right for a dedicated
+  voice mode where the card is otherwise free (whisper's home is the iGPU,
+  so the 4090 stays free for LLM generation).
+- **Per-request burst** — the transcribe.cpp wrapper (`transcribe-asr`)
+  holds ≈0 VRAM at rest and runs the CLI per request; right for
+  co-serving ASR beside a coding member on one GPU.
+
+```bash
+# start the deployed ASR endpoint and transcribe a file
+uv run gpumod service start transcribe-cohere-2.0
+curl -X POST http://localhost:8205/transcribe \
+  -H 'Content-Type: application/json' \
+  -d '{"audio_path": "/path/to/audio.wav", "language": "en"}'
+# -> {"text": "...", "duration_s": 11.0, "realtime_x": 61.0}
+```
+
+Prefer a bundled mode when you want the whole voice stack: `gpumod simulate
+mode voice`, then `gpumod mode switch voice`.
+
 ## Several Clients, One Port
 
 Apps and agents all send OpenAI-style requests (`/v1/chat/completions`) to **one
 port**, 7140, where llama-swap routes them by `model` name to the right
-llama.cpp server. In code mode:
+llama.cpp server. In the two-slot code mode (eGPU host):
 
 - **2 requests run at the same time** (`--parallel 2`); requests 3-32 queue,
   and request 33+ gets HTTP 429.
-- **Both slots share one context pool of 262144 tokens** (`-kvu`). One request
-  can use all of it while the other slot is free; two requests split it.
-- **One caution:** two *long* sessions that are both still generating and
-  together exceed 262144 tokens are **both** stopped with "Context size has been
-  exceeded." Run very long jobs (over ~130K tokens each) one at a time.
-- A paused conversation is kept in a 4 GiB RAM cache (`--cache-ram 4096`), so
-  it resumes in ~4 s instead of re-reading its whole prompt.
+- **Each slot owns exactly 524,288 tokens** of the 1,048,576-token KV pool
+  (`kv_unified false`: the slots preallocate the whole pool and are
+  partitions, not a shared pool). One request cannot use more than its slot's
+  per-request ceiling — a bigger prompt must name the `mg15-q4xl-low-1m`
+  on-demand lane explicitly, which swaps the code member out first
+  (`swap_group`) so it never fails the member's VRAM preflight.
+- **Prompt caches are per-slot** (`kv_unified false`): no cross-slot sharing.
 - Only one model is loaded at a time; asking for another model swaps it in
-  (~60-70 s).
+  (~60 s).
 
-Prove it on demand with `gpumod llama-swap check-concurrency` (16 clients by
-default). The plain-language guide, with the measured numbers, is
-[docs/user-guide/concurrent-requests.md](docs/user-guide/concurrent-requests.md).
+On the 16 GB dGPU host the `code` name serves **one slot** (131072 ctx,
+under the model's 262144 native max so the ASR sidecar fits) — same port,
+same model name, same queueing/429 behavior, half the concurrency.
+
+Worked curl example (both endpoints of the 16 GB dGPU host co-serving): the
+coding model through llama-swap, then the ASR sidecar:
+
+```bash
+# 1. Chat through llama-swap :7140 (model name "code" -> the gemma member)
+curl http://localhost:7140/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "code",
+    "messages": [{"role": "user", "content": "Reply with exactly: OK"}],
+    "max_tokens": 200,
+    "temperature": 0,
+    "chat_template_kwargs": {"enable_thinking": false}
+  }'
+# -> choices[0].message.content == "OK"
+# (with thinking ON — the member's server-side default — a terse prompt
+# spends its tokens in the reasoning phase; disable it per-request as above
+# when you want short direct answers)
+
+# 2. Speech-to-text on the co-resident ASR sidecar (:8205)
+curl -X POST http://localhost:8205/transcribe \
+  -H 'Content-Type: application/json' \
+  -d '{"audio_path": "/path/to/audio.wav", "language": "en"}'
+# -> {"text": "...", "language": "en", "duration_s": 11.0, "realtime_x": 55.0}
+# (audio_bytes_b64 accepted as an alternative to audio_path)
+```
+
+Prove the port's concurrency on demand with `gpumod llama-swap
+check-concurrency` (16 clients by default). The plain-language guide, with
+the measured numbers, is
+[docs/user-guide/concurrent-requests.md](docs/user-guide/concurrent-requests.md);
+the deployed host choices and the ASR design are in
+[docs/user-guide/llama-swap.md](docs/user-guide/llama-swap.md).
 
 ## Host Stability
 

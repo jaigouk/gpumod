@@ -192,8 +192,34 @@ MUSE_CODING = SamplerConfig(
     repetition_penalty=1.0,
 )
 
+# (PatriotOSS Cascade-3 30B-A3B model card): the card's recommended sampling —
+# temp 1.0 / top_p 0.95 / top_k 0 / min_p 0, no penalties. top_k=0 DISABLES
+# top-k in llama.cpp (same convention as NON_THINKING above).
+NEMOTRON_CASCADE = SamplerConfig(
+    temperature=1.0,
+    top_p=0.95,
+    top_k=0,
+    min_p=0.0,
+    presence_penalty=0.0,
+    repetition_penalty=1.0,
+)
+
+# SmolSwarm-9B settings (gpumod-38l2.1). The model card's serving recipe:
+# temp 1.0 / top_p 1.0 / top_k 40 / min_p 0.0, no penalties. Thinking is OFF
+# server-side (`--reasoning off`), not a sampler field — the model was trained
+# and evaluated with thinking disabled.
+SMOLSWARM_CODING = SamplerConfig(
+    temperature=1.0,
+    top_p=1.0,
+    top_k=40,
+    min_p=0.0,
+    presence_penalty=0.0,
+    repetition_penalty=1.0,
+)
+
 # Registry of available configs
 _CONFIGS: dict[str, SamplerConfig] = {
+    "nemotron_cascade": NEMOTRON_CASCADE,
     "thinking_coding": THINKING_CODING,
     "non_thinking": NON_THINKING,
     "gemma_coding": GEMMA_CODING,
@@ -204,6 +230,7 @@ _CONFIGS: dict[str, SamplerConfig] = {
     "qwen4_thinking": QWEN4_THINKING,
     "pi_training": PI_TRAINING,
     "muse_default": MUSE_CODING,
+    "smolswarm_coding": SMOLSWARM_CODING,
 }
 
 

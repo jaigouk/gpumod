@@ -113,6 +113,12 @@ EXPECTED_IDS = {
     "qwen4-35b-a3b-strata-compact",
     "swift-qwen4-35b-gsq-iq2s-xhigh",
     "swift-qwen4-35b-gsq-iq3xxs-xhigh-moe",
+    # gpumod-38l2.1 SmolSwarm-9B declared arm (Q8_0, 4 x 131072, q4_0 KV)
+    "smolswarm-9b-q8-4x131072-kv4",
+    # gpumod-fbx6 challenger arm (20261221_cascade3_vs_mg15 paired run)
+    "cascade3-30b-iq4nl",
+    # gpumod-4eip challenger arm (20261222_mg15_gsq_vs_mg15 paired run)
+    "mg15-gsq-rco-iq3xxs",
 }
 
 

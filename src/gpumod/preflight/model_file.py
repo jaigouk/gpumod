@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from gpumod.preflight.base import CheckResult
 from gpumod.preflight.gguf_shards import (
+    draft_model_paths,
     effective_model_files,
     extra_shard_paths,
     gguf_is_ple_only,
@@ -240,6 +241,35 @@ class ModelFileCheck:
         if extra_failure is not None:
             return extra_failure
 
+        # gpumod-3ha8: a declared drafter file must exist too — llama-server
+        # fails at ExecStart without it (today: silent pass). Then, optionally,
+        # pin its content via unit_vars.expected_sha256_draft.
+        drafts = draft_model_paths(raw_extra if isinstance(raw_extra, str) else None)
+        draft_failure = self._check_extra_files(drafts, "--model-draft")
+        if draft_failure is not None:
+            return draft_failure
+        # shortcut: the pin applies to the FIRST declared drafter only
+        # (llama.cpp uses one drafter); upgrade when multi-drafter presets appear.
+        draft_pin = unit_vars.get("expected_sha256_draft")
+        draft_note: str | None = None
+        if drafts and isinstance(draft_pin, str) and draft_pin:
+            actual = _sha256_file(drafts[0])
+            if actual != draft_pin.lower():
+                return CheckResult(
+                    passed=False,
+                    severity="error",
+                    message=(
+                        f"Draft model file sha256 mismatch: {drafts[0]} "
+                        f"(expected {draft_pin.lower()}, got {actual})"
+                    ),
+                    remediation=(
+                        "Do not trust the existing file: re-download it "
+                        "from HuggingFace and re-verify:\n  "
+                        f"sha256sum {drafts[0]}"
+                    ),
+                )
+            draft_note = f"; draft model sha256 verified: {drafts[0].name}"
+
         # gpumod-ixs1: a split GGUF model_path needs ALL N shards on disk;
         # otherwise llama-server fails at ExecStart with a split error.
         # gpumod-8dk2: except the shards llama.cpp skips behind a PLE-only
@@ -248,14 +278,34 @@ class ModelFileCheck:
         if shards is not None:
             _mapped, skipped = effective_model_files(shards[0], extra)
             ple_file = next((p for p in extra if gguf_is_ple_only(p)), None) if skipped else None
-            return self._check_split_shards(service.model_id, shards, skipped, ple_file)
-
-        return self._check_single_file(service.model_id, unit_vars)
+            shard_pins = unit_vars.get("expected_sha256_shards")
+            pins = shard_pins if isinstance(shard_pins, dict) else None
+            result = self._check_split_shards(service.model_id, shards, skipped, ple_file, pins)
+        else:
+            result = self._check_single_file(service.model_id, unit_vars)
+        if draft_note and result.passed:
+            result.message += draft_note
+        return result
 
     def _check_single_file(self, model_id: str, unit_vars: dict[str, Any]) -> CheckResult:
         """Check ``models_dir/model_file``; on a miss, record download info."""
         models_dir = unit_vars.get("models_dir")
         model_file = unit_vars.get("model_file")
+        # gpumod-i0og: committed presets may only use $HOME/~ placeholders
+        # (PII gate); expand them like _split_shards does for model_path.
+        if isinstance(models_dir, str):
+            models_dir = os.path.expandvars(os.path.expanduser(models_dir))
+
+        # gpumod-i0og: single-model presets pin the file via model_path only
+        # (models_dir is a reserved template key — it flips llamacpp.service.j2
+        # into router mode). Derive models_dir/model_file from a single-file
+        # model_path so the hash enforcement below still runs; splits and
+        # missing files keep the skip.
+        raw_model_path = unit_vars.get("model_path")
+        if (not models_dir or not model_file) and isinstance(raw_model_path, str):
+            resolved = Path(os.path.expandvars(os.path.expanduser(raw_model_path)))
+            if not split_shard_paths(resolved) and resolved.is_file():
+                models_dir, model_file = str(resolved.parent), resolved.name
 
         if not models_dir or not model_file:
             return CheckResult(
@@ -316,8 +366,8 @@ class ModelFileCheck:
         )
 
     @staticmethod
-    def _check_extra_files(extra: list[Path]) -> CheckResult | None:
-        """Fail when any --ple/--shard file is missing; None when all exist."""
+    def _check_extra_files(extra: list[Path], label: str = "--ple/--shard") -> CheckResult | None:
+        """Fail when any declared extra file is missing; None when all exist."""
         missing = [p for p in extra if not p.exists()]
         if not missing:
             return None
@@ -325,7 +375,7 @@ class ModelFileCheck:
         return CheckResult(
             passed=False,
             severity="error",
-            message=f"Missing --ple/--shard file(s): {listed}",
+            message=f"Missing {label} file(s): {listed}",
             remediation="Fetch or rebuild the file(s), or drop the flag from extra_args.",
         )
 
@@ -344,14 +394,41 @@ class ModelFileCheck:
         shards: list[Path],
         skipped: list[Path] | None = None,
         ple_file: Path | None = None,
+        pins: dict[str, str] | None = None,
     ) -> CheckResult:
         """Pass iff every shard of a split GGUF exists, except the ``skipped``
-        ones (covered by the PLE-only ``ple_file``); list the missing ones."""
+        ones (covered by the PLE-only ``ple_file``); list the missing ones.
+
+        ``pins`` (gpumod-3ha8, unit_vars.expected_sha256_shards) maps shard
+        filename to expected sha256; every listed shard that exists and has a
+        pin is hash-compared (fail closed before llama-server opens a tampered
+        shard). Unlisted shards pass unchanged — operators pin what HF exposes,
+        partial pins allowed.
+        """
         total = len(shards)
         optional = skipped or []
         absent = [(i, p) for i, p in enumerate(shards, start=1) if not p.exists()]
         covered = [(i, p) for i, p in absent if p in optional]
         missing = [(i, p) for i, p in absent if p not in optional]
+        if not missing and pins:
+            for shard in shards:
+                expected = pins.get(shard.name)
+                if not isinstance(expected, str) or not expected or not shard.exists():
+                    continue
+                actual = _sha256_file(shard)
+                if actual != expected.lower():
+                    return CheckResult(
+                        passed=False,
+                        severity="error",
+                        message=(
+                            f"GGUF shard sha256 mismatch: {shard} "
+                            f"(expected {expected.lower()}, got {actual})"
+                        ),
+                        remediation=(
+                            "Do not trust the existing shard: re-download it "
+                            f"from HuggingFace and re-verify:\n  sha256sum {shard}"
+                        ),
+                    )
         if not missing and covered:
             indices = ", ".join(f"{i}/{total}" for i, _ in covered)
             return CheckResult(

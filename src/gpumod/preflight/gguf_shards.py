@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
 SPLIT_GGUF_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
 
@@ -55,12 +55,12 @@ _GGUF_STRING = 8
 _GGUF_ARRAY = 9
 
 
-def _extra_shard_flag_values(tokens: list[str]) -> list[str]:
-    """Raw values of ``--ple``/``--shard`` (``FLAG X`` or ``FLAG=X``) in order."""
+def _flag_values(tokens: list[str], flags: Iterable[str]) -> list[str]:
+    """Raw values of the given flags (``FLAG X`` or ``FLAG=X``) in order."""
     values: list[str] = []
     for i, token in enumerate(tokens):
         flag, eq, inline = token.partition("=")
-        if flag not in _EXTRA_SHARD_FLAGS:
+        if flag not in flags:
             continue
         if eq:
             values.append(inline)
@@ -84,7 +84,7 @@ def extra_shard_paths(extra_args: str | None) -> list[Path]:
     except ValueError:  # unbalanced quotes: unparseable, so no extra files
         return []
     paths: list[Path] = []
-    for value in _extra_shard_flag_values(tokens):
+    for value in _flag_values(tokens, _EXTRA_SHARD_FLAGS):
         for item in value.split(","):
             if not item:
                 continue
@@ -164,6 +164,38 @@ def gguf_is_ple_only(path: Path) -> bool:
             return _read_string(f) == _PLE_TENSOR_NAME.encode()
     except (OSError, struct.error, _HeaderTooLargeError, RecursionError):
         return False
+
+
+# gpumod-hs69.1: llama-server flags that declare a separate draft-model file.
+# Add new drafter flags here (Open/Closed) rather than in the detection logic.
+# --spec-draft-model is the canonical name in llama.cpp v1.1.0; -md and
+# --model-draft are its aliases. Moved here from vram_check (gpumod-3ha8) so
+# both vram_check and model_file can share the vocabulary.
+DRAFT_MODEL_FLAGS = frozenset({"-md", "--model-draft", "--spec-draft-model"})
+
+
+def draft_model_paths(extra_args: str | None) -> list[Path]:
+    """Return the drafter files named by ``DRAFT_MODEL_FLAGS`` in ``extra_args``.
+
+    Same expand/dedupe/unparseable-to-[] semantics as ``extra_shard_paths``.
+    Drafter files never participate in ``effective_model_files`` — llama.cpp
+    maps them separately from the backbone.
+    """
+    if not extra_args:
+        return []
+    try:
+        tokens = shlex.split(extra_args)
+    except ValueError:  # unbalanced quotes: unparseable, so no drafter files
+        return []
+    paths: list[Path] = []
+    for value in _flag_values(tokens, DRAFT_MODEL_FLAGS):
+        for item in value.split(","):
+            if not item:
+                continue
+            path = Path(os.path.expandvars(os.path.expanduser(item)))
+            if path not in paths:
+                paths.append(path)
+    return paths
 
 
 def effective_model_files(

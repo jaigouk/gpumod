@@ -1,0 +1,923 @@
+<reasoning_content>
+The user wants me to refactor a job queue into three composable classes in `solution.py` using only the standard library.
+
+Classes needed:
+1. `Job` - dataclass with `id`, `data`, `priority`, `retries`
+2. `RetryPolicy` - with `max_attempts` and `run` method that calls `fn(data)` and retries on exception
+3. `JobQueue` - orchestrates Jobs using RetryPolicy
+
+Let me think about the details:
+
+**Job class:**
+- Dataclass
+- Fields: `id: str`, `data: dict`, `priority: int = 0`, `retries: int = 0`
+- `retries` field needs to track how many retries have occurred. When `RetryPolicy` runs, it should update this? The spec says `RetryPolicy.run` returns `(success, attempts_made)`. It doesn't explicitly say it modifies the job's retries, but since `JobQueue` composes `RetryPolicy`, it might need to update the job's retries count. However, `RetryPolicy.run` signature is `(self, fn: Callable, data) -> tuple[bool, int]`, which only takes `fn` and `data`. So how does it update `retries`? 
+
+Wait, the `RetryPolicy` is composed into `JobQueue`, but `process_job` takes a `processor: Callable`. The `processor` likely takes data. But `Job` has `retries` field. Maybe `process_job` should update the job's `retries` field based on the attempts made?
+
+Actually, looking more carefully: `RetryPolicy.run` calls `fn(data)`. If `fn` is a bound method or closure that has access to the job, maybe? No, the signature is fixed. 
+
+But `JobQueue.process_job(self, job_id: str, processor: Callable) -> bool` - it takes a processor. Probably the processor takes data. The `JobQueue` gets the job, then uses the `RetryPolicy` to run the processor on the job's data. The attempts made could be used to update the job's `retries` field.
+
+However, `RetryPolicy` doesn't know about the `Job` instance. So `JobQueue.process_job` would need to:
+1. Find the job by ID
+2. Call `self.retry_policy.run(processor, job.data)`
+3. Update `job.retries = attempts_made - 1` or something? Actually `retries` in Job defaults to 0. If `run` returns `attempts_made`, that's the number of attempts. The `retries` field might represent how many retries have been used so far. If max_attempts is 4, and it succeeded on 2nd try, attempts_made=2, retries used = 1. So `job.retries += attempts_made - 1` or maybe `job.retries = attempts_made - 1`?
+
+Wait, the `Job` class has `retries: int = 0`. This likely tracks the number of retries attempted so far. When we process a job, if it fails once, `retries` increments. But `RetryPolicy` does the retry logic. So maybe `process_job` should:
+- Get the job
+- Run the processor using RetryPolicy
+- Update the job's retries based on the attempts made
+
+But `RetryPolicy.run` returns `attempts_made`. So after running, we can do `job.retries = attempts_made - 1` (since retries are attempts beyond the first). Or if it failed completely, `job.retries = max_attempts - 1`? Actually if max_attempts is reached, attempts_made = max_attempts. Then retries used = max_attempts - 1 (since first attempt isn't a retry). But if it succeeds immediately, attempts_made = 1, retries = 0. That makes sense.
+
+But wait, what if the job is processed multiple times? The `retries` field should accumulate? The spec says `retries: int = 0`. It's a dataclass field. Maybe it should be updated. But `process_job` only returns `bool`. So maybe `retries` is just a field that gets updated if needed, or maybe it's just part of the data structure.
+
+Actually, re-reading the requirements:
+- `JobQueue.process_job` — must USE RetryPolicy (compose, don't reimplement retry logic).
+- `JobQueue.get_next_job` — return the highest-priority job's (id, data); FIFO within same priority.
+
+`JobQueue` should have internal storage. Probably a dict mapping job_id to Job, plus some ordering. Since we need priority and FIFO within same priority, we can use a dict for storage and a separate list or heap? Actually, we need to return the highest priority job, and among same priority, FIFO (first added). 
+
+We can use a dict of `jobs: dict[str, Job]` and maintain a `next_id` or counter to track insertion order. Or use an `OrderedDict` from collections (standard library). Python 3.7+ dicts maintain insertion order, but we need to get max priority. So we could iterate over dict items and find max priority, then among those with max priority, the first inserted (which is earliest in dict iteration order? Actually in Python 3.7+, dict preserves insertion order. But if we update a job, does it affect order? Probably not, but jobs are unique by ID.
+
+Wait, `get_next_job` should probably return the job and remove it? The description says "return the highest-priority job's (id, data)". It doesn't explicitly say remove it, but typically a job queue `get_next_job` retrieves and removes it. However, `process_job` takes a job_id and processes it. So maybe `get_next_job` is used to peek at the next job to process, and then `process_job` processes it? Or maybe `get_next_job` is just for inspection?
+
+Let me think about how they fit together. `JobQueue` stores jobs. `get_next_job` returns (id, data) of the highest priority job without removing it? Or with removal? The name "get_next_job" suggests it gets the next job to be processed. In many queue implementations, getting the next job removes it from the queue. But then `process_job` takes a job_id and processor. If `get_next_job` removed it, then `process_job` would need to know about it, but it takes job_id. So maybe `get_next_job` just returns the next job to process but doesn't remove it, and then `process_job` processes the specific job by ID.
+
+Alternatively, maybe `get_next_job` is for manual inspection, and `process_job` processes a specific job. The user says `process_job(self, job_id: str, processor: Callable) -> bool` — so you pass the job_id. That means the job must still be in the queue when `process_job` is called, OR `process_job` finds it. But if `get_next_job` removed it, then `process_job` wouldn't find it. So likely `get_next_job` does NOT remove the job, OR `process_job` doesn't require it to be in the queue (but it probably does since it needs data).
+
+Wait, `process_job` takes `job_id` and `processor`. It needs the job's data. So it likely looks up the job by ID from its internal store. Therefore, `get_next_job` probably returns the next job but leaves it in the queue? Or maybe `get_next_job` is a "peek" operation.
+
+But the user says: `get_next_job(self) -> tuple[str, dict] | None` — return the highest-priority job's (id, data); FIFO order within the same priority.
+
+If it just returns id and data, not the Job object, then the caller doesn't get the `retries` field directly. But `process_job` takes `job_id`, so it looks up the job.
+
+So `JobQueue` internal storage could be:
+- `_jobs: dict[str, Job]` — mapping job_id to Job
+- `_order: list[str]` or rely on dict insertion order
+- `_next_job_id: iterator`? No, we need highest priority.
+
+How to efficiently get highest priority with FIFO within same priority?
+Since we need to return highest priority, and among same priority FIFO, we can:
+- Maintain a priority queue where each entry is `(-priority, counter, job_id)`. But Python's `heapq` is standard library. However, if we use a heap, we need to be able to handle updates? We don't need to update priorities. We can push jobs when added, and pop highest priority.
+
+But `get_next_job` doesn't pop? If it pops, then it's consumed. But the return type is just `tuple[str, dict] | None`, not `Job`. If we pop the highest priority job, we remove it from the queue. Then `process_job` with that job_id would fail if called later, but maybe `process_job` is called immediately after `get_next_job`? Actually, `process_job` is probably meant to process a specific job by ID, not necessarily the one from `get_next_job`. The two methods might be independent: `get_next_job` is for seeing what's next, `process_job` processes a given job.
+
+However, typical queue semantics: `get` or `get_next_job` removes the item. But if we remove it, and then `process_job` is called with that job_id, the job might be gone. Unless `process_job` also removes it. But if `process_job` removes it, and `get_next_job` removed it, that's double removal.
+
+Alternatively, maybe `get_next_job` is just a "peek" that doesn't remove, and `process_job` processes and removes it. But then what if you want to process a job that's not the next one? `process_job` takes an arbitrary job_id. It should find the job, process it, and then remove it from the queue. Or maybe it just processes it but leaves it? The spec doesn't explicitly say remove.
+
+Wait, let's look at `process_job` signature: `process_job(self, job_id: str, processor: Callable) -> bool`. It returns bool (success). If it uses `RetryPolicy.run`, which returns `(success, attempts_made)`. So `process_job` returns `success`.
+
+If `process_job` processes a job and then removes it? Probably yes, since once processed, it's done. But if it fails after retries, do we leave it? The `retries` field exists in `Job`. Maybe failed jobs stay with their retries incremented? But the spec doesn't mention rescheduling. It just says `JobQueue` orchestrates Jobs using `RetryPolicy`. 
+
+Actually, looking at the `Job` dataclass: `retries: int = 0`. This suggests that a job can be retried multiple times. The `RetryPolicy` handles retry-with-backoff. But `RetryPolicy.run` retries on any exception until success or max_attempts. If it fails all attempts, `process_job` returns False. What happens to the job? Maybe it remains in the queue? Or maybe it's removed regardless? The spec doesn't say it reschedules. So probably `process_job` processes the job and removes it from the queue (either successfully or after exhausting retries), or maybe it stays if it fails? But `process_job` returns bool indicating success. If it fails, maybe we keep it? The spec doesn't say.
+
+Actually, a safe approach:
+- `add_job` adds a `Job` to internal dict and appends to an ordering list (or uses dict insertion order).
+- `get_next_job` looks at internal storage, finds the job with highest priority, and among those the one added earliest. It returns `(job_id, job.data)`. It does NOT remove it from the queue? Or maybe it removes it? The name "get_next_job" usually implies removal in queue terminology. But since it returns `(id, data)`, not the full Job, maybe it's just a peek.
+
+Wait, maybe `get_next_job` is supposed to pop the highest priority job and return its id and data, and `process_job` takes a job_id and processor, finds the job (maybe the job is still there because get_next_job doesn't pop?), but that seems odd.
+
+Let me reconsider: Maybe `get_next_job` returns the next job to process without removing it, and `process_job` is what actually executes and removes it. But `process_job` takes a specific `job_id`, not necessarily the next one. So you could have:
+```python
+job_id, data = queue.get_next_job()  # peek
+success = queue.process_job(job_id, my_processor)
+```
+
+If `get_next_job` doesn't remove, and `process_job` removes upon processing, that makes sense. But `process_job` should remove the job after processing (success or final failure?). If it fails and returns False, should we remove it? Probably yes, because it exhausted retries. But then `get_next_job` would never return a failed job again.
+
+Alternatively, maybe `get_next_job` is just a utility to look at the queue without side effects, and `process_job` can be called on any job_id regardless of `get_next_job`.
+
+Let's look at the constraints again: "Write only the Python code, no explanations." So I need to produce a `solution.py` content.
+
+I think the cleanest implementation:
+
+**Job**:
+```python
+from dataclasses import dataclass
+
+@dataclass
+class Job:
+    id: str
+    data: dict
+    priority: int = 0
+    retries: int = 0
+```
+
+**RetryPolicy**:
+```python
+from typing import Callable
+
+class RetryPolicy:
+    def __init__(self, max_attempts: int = 4):
+        self.max_attempts = max_attempts
+
+    def run(self, fn: Callable, data) -> tuple[bool, int]:
+        attempts = 0
+        while attempts < self.max_attempts:
+            attempts += 1
+            try:
+                fn(data)
+                return True, attempts
+            except Exception:
+                if attempts >= self.max_attempts:
+                    return False, attempts
+        # unreachable
+        return False, attempts
+```
+
+Wait, the spec says "calls `fn(data)`, retries on any exception until success or `max_attempts` reached, returns `(success, attempts_made)`". So if `fn` raises, we retry. If `fn` succeeds, return True and attempts. If attempts reach max_attempts and still failing, return False and attempts_made. `attempts_made` should be `max_attempts` in failure case, or the number of attempts made.
+
+Also note: "Do NOT actually sleep." So just retry immediately.
+
+**JobQueue**:
+Internal state: we need to store jobs and retrieve highest priority with FIFO within priority.
+
+We can use a dict `_jobs: dict[str, Job]` and a `dict` of counters? Or we can use a list of jobs and scan for max? But that's O(n). With heap, we need to update when job is processed. But since jobs are added once and then processed, we can use a heap.
+
+However, Python's `heapq` doesn't support "peek" without popping. But `get_next_job` might just peek? Actually, if it doesn't pop, we can't easily peek at the max in a heap without popping. We could peek by looking at the heap's root. But if `get_next_job` is supposed to return the next job to process, and `process_job` processes by ID, maybe `get_next_job` should pop and return id/data, and remove the job from storage. Then `process_job` processes a specific job that might have been added but not yet processed. But if `get_next_job` removes it, then `process_job` with that job_id would fail because it's gone.
+
+Unless... `process_job` is meant to be called on the job that `get_next_job` returned, and `process_job` also removes it from storage if it wasn't already? But `get_next_job` returned it, so maybe `get_next_job` doesn't remove it, and `process_job` removes it.
+
+Let's think about typical patterns: In many job queue systems, there is a `pop()` or `get()` that removes the next job. But here the method is `get_next_job`. I think it's safer to assume it does NOT remove the job, because otherwise `process_job` wouldn't find it if called separately. However, `process_job` takes a `job_id`, implying the job is looked up. If `get_next_job` removes it, then `process_job` would need to accept a job_id that might have been removed? No, that doesn't make sense.
+
+Wait, maybe `process_job` doesn't require the job to be in the queue anymore. It could just process the job_id and data that were returned by `get_next_job`. But `process_job` takes `job_id` as first argument, and internally it needs the data. If `get_next_job` returns data, why does `process_job` need job_id? To track which job it's processing. And to look up the `Job` object to update `retries` or remove it.
+
+Actually, `process_job` could just take `job_id` and look up the job in `_jobs`. So the job must be in `_jobs`. Therefore, `get_next_job` should not remove the job from `_jobs`, or if it does, it must also leave it accessible somehow. But `get_next_job` returns only `(id, data)`. It doesn't return the full job object. So maybe it just returns the id and data of the next job without removing it from `_jobs`. Then `process_job(job_id, processor)` looks up `_jobs[job_id]`, runs the processor via retry policy, updates `job.retries`, and then removes the job from `_jobs` (or maybe keeps it if failed?).
+
+But if `get_next_job` doesn't remove, how do we handle the ordering? We need to know which job is the "next" one. We can maintain a heap or sorted structure.
+
+Let's design `JobQueue`:
+
+```python
+import heapq
+from dataclasses import dataclass
+from typing import Callable
+
+@dataclass
+class Job:
+    id: str
+    data: dict
+    priority: int = 0
+    retries: int = 0
+
+class RetryPolicy:
+    def __init__(self, max_attempts: int = 4):
+        self.max_attempts = max_attempts
+
+    def run(self, fn: Callable, data) -> tuple[bool, int]:
+        for attempt in range(1, self.max_attempts + 1):
+            try:
+                fn(data)
+                return True, attempt
+            except Exception:
+                if attempt >= self.max_attempts:
+                    return False, attempt
+        # Should not reach here
+        return False, self.max_attempts
+
+class JobQueue:
+    def __init__(self):
+        self._jobs: dict[str, Job] = {}
+        self._order: list[str] = []
+        self._heap: list[tuple[int, int, str]] = []  # (-priority, seq, job_id)
+        self._seq: int = 0
+        self._retry_policy = RetryPolicy()
+
+    def add_job(self, job_id: str, data: dict, priority: int = 0) -> None:
+        if job_id in self._jobs:
+            raise ValueError(f"Job {job_id} already exists")
+        job = Job(id=job_id, data=data, priority=priority, retries=0)
+        self._jobs[job_id] = job
+        self._order.append(job_id)
+        # heap stores (-priority, seq, job_id)
+        heapq.heappush(self._heap, (-priority, self._seq, job_id))
+        self._seq += 1
+
+    def get_next_job(self) -> tuple[str, dict] | None:
+        # Find the highest priority job without removing it?
+        # Or remove it?
+        # Let's assume it peeks the highest priority job by returning its id and data.
+        # But we need to return FIFO within same priority.
+        # Since we use heap with (-priority, seq, job_id), the root is the highest priority, earliest seq.
+        if not self._heap:
+            return None
+        # But wait: if a job is processed and removed, we need to clean heap.
+        # Since get_next_job might be called without process_job, we might return stale ids if heap not cleaned.
+        # Better: find the actual job in self._jobs and check if it's still valid.
+        # But if we never remove from heap except via get_next_job pop, and get_next_job peeks, we need to validate.
+        # However, if process_job removes jobs from _jobs but not from _heap, the heap might have stale entries.
+        # So we need to keep _heap in sync.
+        
+        # Alternative: don't use heap. Use list of ids and sort.
+        # Given the requirements, maybe we don't need heap. We can just iterate.
+```
+
+Wait, using a heap requires us to remove jobs from `_heap` when they are processed. But `process_job` takes a job_id and a processor, and it's not necessarily the next job. So `process_job` might need to remove an arbitrary job from the heap. Removing from heap by job_id is possible if we track positions, but it's complex.
+
+Alternative approach: Don't use heap. Use a simple approach: maintain a list of jobs in insertion order, and `get_next_job` scans for the one with max priority, and among those with max priority, the first in the list. Since job queues are typically not huge, O(n) is fine, and it's simpler and less error-prone.
+
+```python
+class JobQueue:
+    def __init__(self):
+        self._jobs: dict[str, Job] = {}
+        self._order: list[str] = []
+        self._retry_policy = RetryPolicy()
+
+    def add_job(self, job_id: str, data: dict, priority: int = 0) -> None:
+        if job_id in self._jobs:
+            raise ValueError(f"Job {job_id} already exists")
+        self._jobs[job_id] = Job(id=job_id, data=data, priority=priority, retries=0)
+        self._order.append(job_id)
+
+    def get_next_job(self) -> tuple[str, dict] | None:
+        if not self._order:
+            return None
+        # Find job with highest priority; FIFO within same priority means first added among same priority.
+        # Since _order is insertion order, the first one with max priority is the answer.
+        max_pri = max(job.priority for job in self._jobs.values())
+        # Among those with max_pri, find first in _order
+        for job_id in self._order:
+            job = self._jobs[job_id]
+            if job.priority == max_pri:
+                return job_id, job.data
+        return None  # Should not reach
+
+    def process_job(self, job_id: str, processor: Callable) -> bool:
+        job = self._jobs.get(job_id)
+        if job is None:
+            return False
+        success, attempts = self._retry_policy.run(processor, job.data)
+        job.retries += max(0, attempts - 1)
+        # Remove the job after processing?
+        # If we remove it, we need to remove from both _jobs and _order.
+        # But what if we want to keep it for retries? The retry policy already handles retries internally.
+        # After process_job, the job is done (success or exhausted retries). So remove it.
+        del self._jobs[job_id]
+        # Remove from _order
+        try:
+            self._order.remove(job_id)
+        except ValueError:
+            pass
+        return success
+```
+
+Wait, but `process_job` should probably remove the job from the queue after processing, because it's consumed. However, if `get_next_job` is called before `process_job`, it sees the job. Then `process_job` removes it. That works.
+
+But is `process_job` supposed to remove the job? The spec doesn't explicitly say. It says `process_job` orchestrates Jobs using RetryPolicy. It returns bool. If it doesn't remove, the job stays in the queue and could be processed again. But since `RetryPolicy.run` already attempts up to max_attempts, and `Job.retries` tracks retries, maybe `process_job` should remove it if success, but if failure... maybe it keeps it? The spec doesn't say it requeues. So I'll assume it removes it after `process_job` is called, regardless of success. Or maybe only on success? Let's think.
+
+If the processor fails all attempts, `process_job` returns False. Should the job remain in the queue? The user might want to retry later. But `RetryPolicy` already retried internally. The `retries` field on `Job` is incremented. If we remove the job, the `retries` field is lost. If we keep it, it can be processed again. But the spec doesn't mention requeueing. The `JobQueue` just orchestrates jobs using RetryPolicy. I think it's safer to remove the job after processing, because the job was "processed" (or attempted to be processed). But if it fails, maybe we should leave it? Hmm.
+
+Looking at similar coding tasks: Often `process_job` pops the job, processes it, and returns success/failure. If failure, maybe it stays? But since `RetryPolicy` already exhausted attempts, leaving it would mean it would be retried again by `process_job` next time, which would call `RetryPolicy` again. But `RetryPolicy` has `max_attempts`. So each call to `process_job` gives `max_attempts` attempts. So if we leave it, it could keep failing forever.
+
+Wait, the `RetryPolicy` is part of `JobQueue`. So `JobQueue` has one `RetryPolicy`. `process_job` calls `self._retry_policy.run(processor, job.data)`. The retry policy is stateful? No, it's stateless except for `max_attempts`. It just retries within a single `run` call. So each `process_job` call attempts up to `max_attempts`. So if we leave a failed job in the queue, calling `process_job` again would attempt another `max_attempts` tries. That might be undesirable.
+
+Therefore, `process_job` should probably remove the job after attempting, whether success or failure. The `retries` field on `Job` tracks how many retries were used in that single `process_job` call. Actually, `attempts_made` is the number of attempts. If it failed on all 4, `attempts_made=4`, `retries += 3`. If it succeeded on 2nd, `attempts_made=2`, `retries += 1`. So `job.retries` accumulates across multiple `process_job` calls if we don't remove? But if we remove, it's gone.
+
+Maybe `process_job` does NOT remove the job, but the job is expected to be processed once and then removed by the caller? No, the caller calls `process_job` and it should handle removal.
+
+Let me reconsider: maybe `get_next_job` removes the job from the queue and returns its id and data. Then `process_job` processes a job by ID, but if the job was already removed by `get_next_job`, how does `process_job` get the data? It doesn't need the data if it gets it from the processor? No, the processor takes `data`. So `process_job` needs the data. If `get_next_job` removed the job, `process_job` would need to receive the data or look it up. It can't look it up if it's removed.
+
+Unless... `get_next_job` returns `(id, data)` and also stores the data somewhere for `process_job`? No, that's weird.
+
+Another interpretation: `process_job` takes a `job_id` and a `processor`. It looks up the job from the queue (which hasn't been removed yet). It processes it using `RetryPolicy`. If successful, it removes the job. If unsuccessful, it might keep the job for later? But `RetryPolicy` already handled retries. The `retries` field on `Job` could track how many times it has been retried across multiple `process_job` calls. So maybe `process_job` does NOT remove the job if it fails? But then `get_next_job` would return the same failed job repeatedly.
+
+Actually, maybe `get_next_job` is for retrieving the next job to be processed, and `process_job` is for processing a job that was retrieved (or any job). After `process_job`, the job is removed. But if `process_job` fails, maybe the job is not removed? Let's look at the signature again: `process_job(self, job_id: str, processor: Callable) -> bool`. It doesn't say it removes the job. But it's typical for a job queue to remove jobs upon processing.
+
+Given the ambiguity, I think the best approach is:
+- `add_job` adds to internal structures.
+- `get_next_job` returns the highest priority job (id, data) and removes it from the queue (so it's "gotten").
+- `process_job` takes a job_id and processor, and it should process that specific job. But if `get_next_job` already removed it, then `process_job` can't look it up. Unless `process_job` takes the data as well? No, signature is fixed.
+
+Wait, what if `get_next_job` does NOT remove, but `process_job` removes after processing? Then `process_job` looks up the job by ID, processes it, and removes it. That works. And `get_next_job` is just a peek at the next job to process. This is plausible.
+
+But what if you want to process a job that is not the next one? `process_job(job_id)` processes it and removes it. That leaves a "hole" in the queue order. That's fine.
+
+Alternatively, maybe `process_job` does not remove, and `get_next_job` is purely for observation. But then the queue never shrinks.
+
+I think the most standard interpretation is:
+- `get_next_job` returns the next job to process and removes it from the queue.
+- `process_job` takes a job_id and a processor, and it's meant to be called on a job that is currently in the queue (or maybe it also removes it). But if `get_next_job` already removed it, `process_job` can't find it.
+
+Unless... `process_job` is meant to be called instead of `get_next_job` + manual processing. It finds the job by ID, processes it, and removes it. `get_next_job` is an auxiliary method for getting the next job to process manually? That seems odd.
+
+Let's look at the prompt again: "3. `JobQueue` — orchestrates Jobs using RetryPolicy:
+   - `add_job` ...
+   - `process_job` ... — must USE RetryPolicy (compose, don't reimplement retry logic).
+   - `get_next_job` ... — return the highest-priority job's (id, data); FIFO order within the same priority."
+
+The phrasing "orchestrates Jobs using RetryPolicy" suggests that `JobQueue` composes `RetryPolicy`. `process_job` must use `RetryPolicy`. `get_next_job` just returns the next job.
+
+Maybe `process_job` does NOT require the job to be in the queue? It could be that `process_job` just runs the processor on the job's data. But it needs the job's data. So it must get the job from somewhere. It takes `job_id`, so it looks up `self._jobs[job_id]`. So the job must be there.
+
+I think the cleanest design that satisfies all constraints without overcomplicating is:
+
+- `JobQueue` stores jobs in a dict `_jobs`.
+- `_order` list maintains insertion order for FIFO.
+- `get_next_job` peeks at the highest priority job, returns its id and data, but does NOT remove it from `_jobs` or `_order`. It's just a "next in line" indicator.
+- `process_job` takes `job_id` and `processor`, looks up the job, runs `self._retry_policy.run(processor, job.data)`, updates `job.retries += attempts_made - 1` (capped at max_attempts-1? or just attempts-1), and then removes the job from `_jobs` and `_order` because it's been processed (either successfully or after exhausting retries). Return `success`.
+
+But wait: if `get_next_job` doesn't remove, and `process_job` removes, then between `get_next_job` and `process_job`, the job is still there. That's fine. But `get_next_job` returns `(id, data)` which doesn't include priority. That's okay.
+
+However, if `process_job` removes the job, what if `process_job` is called with a job_id that `get_next_job` returned, but by then it was already removed by another `process_job` call? Then `process_job` returns False because job not found. That's acceptable.
+
+But maybe `get_next_job` should remove the job to prevent it from being returned again. Let's think: if `get_next_job` doesn't remove, and you call it twice, you get the same job twice. That's bad if it's meant to be "next job to be processed". Usually "get_next" implies you take it out. But then `process_job` wouldn't work with that ID.
+
+Unless `process_job` is designed to process a job that is not necessarily in the queue? No, it needs the data.
+
+Another possibility: `get_next_job` removes the job from `_jobs`, but `process_job` takes the `job_id` and `processor`, and uses the `job_id` only for tracking (maybe updating some external state), but it doesn't need the job's data from `_jobs` because it could be that `processor` takes `data` and the caller is supposed to pass the processor that knows about data? No, `RetryPolicy.run` calls `fn(data)`. So the data must come from somewhere. In `process_job`, it calls `self._retry_policy.run(processor, job.data)`. So it needs `job.data`. Therefore, the job must still be in `_jobs` when `process_job` is called.
+
+Therefore, `get_next_job` must NOT remove the job from `_jobs`, because otherwise `process_job` can't access `job.data` via `_jobs[job_id]`. 
+
+So `get_next_job` is a "peek" operation. It returns the next job to be processed, but leaves it in the queue. Then the user can call `process_job(job_id, processor)` to process that specific job.
+
+But wait, if `get_next_job` just peeks, and `process_job` processes and removes, then after `process_job`, the next `get_next_job` will return the new next job. That makes sense.
+
+What about `retries`? The `Job` dataclass has `retries: int = 0`. In `process_job`, after running the retry policy, we should update `job.retries`. Since `RetryPolicy.run` returns `attempts_made`, and we want to increment retries by `attempts_made - 1` (because first attempt isn't a retry), we do `job.retries += max(0, attempts_made - 1)`. But if `attempts_made` is `max_attempts` and it failed, `retries` increases by `max_attempts - 1`. If it succeeded on first try, `attempts_made=1`, `retries += 0`.
+
+But if `process_job` removes the job, then `job.retries` is just for informational purposes (though the job object is discarded). Maybe `process_job` should not remove the job if it failed? But the spec doesn't mention requeueing.
+
+Actually, maybe `process_job` should NOT remove the job automatically. The caller decides. But `process_job` takes a job_id and processor. It processes it. If it returns True, the job is done. If False, maybe the job remains? But then `get_next_job` could return it again. However, `RetryPolicy` already tried `max_attempts` times. So if it failed, calling `process_job` again would try another `max_attempts` times. That could be infinite. So maybe `process_job` should remove it regardless.
+
+But the `retries` field... maybe it's meant to be used if the job stays in the queue? Like if you want to add a delay or something? The spec doesn't say.
+
+I think I'll go with this implementation:
+
+- `JobQueue.__init__` creates `self._retry_policy = RetryPolicy()`, `self._jobs: dict[str, Job] = {}`, `self._order: list[str] = []`.
+- `add_job` adds to dict and list.
+- `get_next_job` finds the highest priority job without removing it. It scans `_order` in order, finds the first one with max priority. Returns `(job_id, job.data)`. Does not remove.
+- `process_job` gets the job from `_jobs`. Calls `self._retry_policy.run(processor, job.data)`. Updates `job.retries`. Then removes the job from `_jobs` and `_order` (if present). Returns `success`.
+
+But wait, if `get_next_job` doesn't remove, and we call it twice, we get the same job. Is that okay? The method is called `get_next_job`, not `peek_next_job`. But in many systems, "get" implies removal. However, given the constraints and the need for `process_job` to look up data, peek makes more sense. But let's see if there's a way to make `get_next_job` remove and still have `process_job` work.
+
+What if `process_job` doesn't look up the job from `_jobs`? What if it takes the `job_id` and just uses the processor, and the `RetryPolicy.run` is called with a closure that retrieves data from somewhere? But `RetryPolicy.run` calls `fn(data)`. The `data` is passed by `process_job`. So `process_job` must have the data. It gets it from `job.data` in `_jobs`. So `job` must exist in `_jobs`.
+
+Unless `process_job` receives the data implicitly via the job_id and some other map? No.
+
+Another idea: maybe `process_job` pops the job from `_jobs` and `_order`, processes it, and returns success/failure. `get_next_job` pops and returns id and data. Then how does `process_job` get the data? It doesn't need to if `processor` is a closure that captures data? But the spec says `run(self, fn: Callable, data) -> tuple[bool, int]` — calls `fn(data)`. So `data` is passed explicitly. In `process_job`, we can call `self._retry_policy.run(processor, job.data)`. So we need `job.data`.
+
+If `get_next_job` removes the job and returns `(id, data)`, then `process_job` cannot be called with that `job_id` later because the job is gone. So either `process_job` is not meant to be called after `get_next_job` for the same job, OR `get_next_job` doesn't remove.
+
+Given that `process_job` takes `job_id` and `processor`, and the queue is the orchestrator, I think the flow is:
+1. `add_job` adds jobs.
+2. `get_next_job` returns the next job to process (highest priority) without removing it.
+3. `process_job(job_id, processor)` processes that specific job and removes it.
+
+This seems the most internally consistent.
+
+But let's check: what if `process_job` is called with a job_id that is not the next one? It processes it and removes it. That leaves the queue with other jobs. `get_next_job` will then return the next highest priority among remaining.
+
+Is there any issue with `get_next_job` not removing and `process_job` removing? No.
+
+However, the prompt says: "Return the highest-priority job's (id, data)". If `get_next_job` just peeks, it's still correct.
+
+But maybe there's a simpler way: use `heapq` but store tuples `( -priority, seq, job_id )` and also keep a mapping from job_id to the heap entry? But removing arbitrary elements from heap is O(n) anyway if we search. And we need to remove from `_jobs` too. Using a list for `_order` and scanning for max priority is O(n) but simple and bug-free.
+
+Let's think about complexity. `get_next_job` needs to find max priority. If we scan all jobs, it's O(N). `process_job` removal from list is O(N). That's fine for a standard library solution without external packages.
+
+Actually, to make `get_next_job` O(1) or O(log N), we could maintain a heap, but since `get_next_job` might not remove, we can just peek at the root. But if `process_job` removes an arbitrary job, we need to invalidate its heap entry. We could mark it as removed in a dict `_removed` and skip removed jobs when peeking. But `get_next_job` returns `(id, data)`, not the job. So we'd need to look up `_jobs[id]` and check if it's still there.
+
+This might be overkill. Let's stick with the simple list-based approach.
+
+Wait, but `get_next_job` returning the highest priority job's (id, data) — if we don't remove it, and the user never calls `process_job`, the job stays forever. But that's the user's problem. The queue implements the methods as specified.
+
+Let me write the code:
+
+```python
+from dataclasses import dataclass
+from typing import Callable
+
+
+@dataclass
+class Job:
+    id: str
+    data: dict
+    priority: int = 0
+    retries: int = 0
+
+
+class RetryPolicy:
+    def __init__(self, max_attempts: int = 4):
+        self.max_attempts = max_attempts
+
+    def run(self, fn: Callable, data) -> tuple[bool, int]:
+        attempts = 0
+        while attempts < self.max_attempts:
+            attempts += 1
+            try:
+                fn(data)
+                return True, attempts
+            except Exception:
+                continue
+        return False, attempts
+
+
+class JobQueue:
+    def __init__(self):
+        self._jobs: dict[str, Job] = {}
+        self._order: list[str] = []
+        self._retry_policy = RetryPolicy()
+
+    def add_job(self, job_id: str, data: dict, priority: int = 0) -> None:
+        if job_id in self._jobs:
+            raise ValueError(f"Job '{job_id}' already exists")
+        self._jobs[job_id] = Job(id=job_id, data=data, priority=priority, retries=0)
+        self._order.append(job_id)
+
+    def get_next_job(self) -> tuple[str, dict] | None:
+        if not self._order:
+            return None
+        max_pri = max(self._jobs[jid].priority for jid in self._order)
+        for jid in self._order:
+            job = self._jobs[jid]
+            if job.priority == max_pri:
+                return jid, job.data
+        return None
+
+    def process_job(self, job_id: str, processor: Callable) -> bool:
+        job = self._jobs.get(job_id)
+        if job is None:
+            return False
+        success, attempts = self._retry_policy.run(processor, job.data)
+        job.retries += max(0, attempts - 1)
+        del self._jobs[job_id]
+        if job_id in self._order:
+            self._order.remove(job_id)
+        return success
+```
+
+But there's a subtlety: `get_next_job` should probably return the job and maybe remove it? The prompt says "return the highest-priority job's (id, data)". It doesn't explicitly say "and remove it". But in queue terminology, "get_next_job" usually means dequeue. However, if it dequeue and doesn't provide a way for `process_job` to access the data, it's impossible. Unless `process_job` is meant to be called on the job that was returned, and the data is returned to the caller, but `process_job` still needs the data to pass to `fn`. Wait, `process_job` calls `RetryPolicy.run(processor, data)`. The `data` must come from the job. If the job is removed from `_jobs`, `process_job` doesn't have the data.
+
+Unless `process_job` is designed to work like this: you call `get_next_job`, get `(job_id, data)`. Then you call `process_job(job_id, processor)`. But `process_job` looks up `self._jobs[job_id]` to get `data`. If `get_next_job` removed it, `_jobs` doesn't have it. So that fails.
+
+What if `get_next_job` removes it from `_order` but not from `_jobs`? Then `process_job` can still look it up in `_jobs`. But `get_next_job` should probably remove from `_jobs` to prevent double processing. Hmm.
+
+Wait, maybe `get_next_job` removes the job from the queue (both `_jobs` and `_order`), and returns `(job_id, data)`. Then `process_job` is a separate method that processes a job that was already retrieved? No, `process_job` takes `job_id` and `processor`. If the job was removed from `_jobs`, `process_job` can't look it up.
+
+Unless `process_job` is called instead of `get_next_job` + manual execution. Like:
+```python
+success = queue.process_job(job_id, processor)
+```
+And `get_next_job` is just for inspection: you want to know what's next without taking it out. So `get_next_job` doesn't remove.
+
+This interpretation seems best. The method name `get_next_job` could mean "get the next job [to process]", implying peek. It's slightly ambiguous but workable.
+
+However, to be safe, maybe I should make `get_next_job` pop the job and return it, and also have `process_job` work on a job that was returned by `get_next_job`. How? What if `process_job` accepts `job_id` and `processor`, and it also retrieves the job from `_jobs`. If `get_next_job` removed it from `_jobs`, `process_job` fails. So `get_next_job` should NOT remove from `_jobs`, only from `_order`? No, that would make the job still in `_jobs` but not in `_order`, which is weird.
+
+Alternatively, `process_job` could be designed to not need the job from `_jobs`. But it needs `job.data`. What if `job_id` maps to data in `_jobs`, and `process_job` pops it? Then `get_next_job` also pops? They can't both pop the same job.
+
+Wait, maybe `process_job` doesn't look up the job by ID at all. Maybe it just takes `job_id` as a key into a `_data` dict, and the `Job` objects are stored separately? No, the spec says `JobQueue` orchestrates Jobs.
+
+I think the best approach is:
+- `get_next_job` returns the highest priority job (id, data) WITHOUT removing it. It's a peek.
+- `process_job` processes a job by ID, and removes it after processing.
+
+But I want to double-check: is there any way to make `get_next_job` remove and `process_job` still work? Only if `process_job` gets the data from the `job_id` argument directly, not from `_jobs`. But `job_id` is just a string. The data is in the `Job` object. So no.
+
+Unless `process_job` takes the `job_id` and uses `self._jobs[job_id].data`. So `_jobs` must contain the job.
+
+Therefore, `get_next_job` should not remove from `_jobs`.
+
+Let's refine `get_next_job` to be more robust. Since we have `_order`, and we want the first one with max priority. We can compute max priority among all jobs in `_jobs`. But `_jobs` might have jobs not in `_order`? No, we add both together.
+
+Wait, if `process_job` removes a job, it removes from `_order` and `_jobs`. So `_jobs` and `_order` stay in sync.
+
+One issue: in `get_next_job`, we compute `max_pri = max(self._jobs[jid].priority for jid in self._order)`. But what if `_order` is empty but `_jobs` is not? That shouldn't happen if we keep them in sync. We always add to both, remove from both.
+
+So `get_next_job`:
+```python
+    def get_next_job(self) -> tuple[str, dict] | None:
+        if not self._order:
+            return None
+        max_pri = max(job.priority for job in self._jobs.values())
+        # FIFO within same priority: return the first in insertion order
+        # since _order is insertion order, we can iterate _order and pick first matching max_pri
+        for jid in self._order:
+            job = self._jobs[jid]
+            if job.priority == max_pri:
+                return jid, job.data
+        # fallback (should not happen)
+        for job in self._jobs.values():
+            if job.priority == max_pri:
+                return job.id, job.data
+        return None
+```
+
+Actually, `max(self._jobs.values(), key=lambda j: j.priority)` would give the max priority job but not FIFO. To get FIFO among same priority, we need to respect insertion order. Since `_order` is insertion order, iterating `_order` and finding first with max priority works.
+
+But what if we have jobs with same priority added in order A, B, C. `_order` = [A, B, C]. `max_pri` = same for all. Iterating `_order`, first match is A. Good.
+
+What if priorities differ: A pri=1, B pri=2, C pri=1. `_order` = [A, B, C]. `max_pri` = 2. Iterating `_order`, B is first with pri=2. Return B. Good.
+
+What if we add D pri=2 after C. `_order` = [A, B, C, D]. `max_pri` = 2. Iterating `_order`, B is first with pri=2. So B is returned (FIFO among highest priority). That's correct: B was added before D.
+
+So this works.
+
+Now, `process_job`: we should probably validate `job_id` exists. If not, return False. But what if the job was already processed? Then it's gone, return False. That's fine.
+
+Should `process_job` use `self._retry_policy`? Yes. We create a `RetryPolicy` in `__init__`. The spec says "must USE RetryPolicy (compose, don't reimplement retry logic)". So we instantiate one `RetryPolicy` and use it for all jobs. That's composition.
+
+One more thing: `JobQueue` should probably accept a `RetryPolicy` in `__init__`? The spec doesn't say. It just says `JobQueue` orchestrates Jobs using RetryPolicy. It could be instantiated with default or accept one. But the spec only lists methods `add_job`, `process_job`, `get_next_job`. It doesn't specify `__init__` parameters. So I can have `__init__(self)` and create `self._retry_policy = RetryPolicy()`. Or I can make `__init__(self, retry_policy: RetryPolicy | None = None)`. But the spec doesn't require it. To keep it simple and standard, I'll just create a default `RetryPolicy()` inside `__init__`. Or maybe allow passing one? The prompt says "composable classes", so maybe JobQueue should accept a RetryPolicy to compose it. But the method signatures given don't include `__init__`. So I can add an `__init__` that takes an optional `retry_policy`.
+
+Actually, `RetryPolicy` is a separate class. `JobQueue` composes it. So `JobQueue.__init__` should probably take a `RetryPolicy` instance. But the prompt doesn't explicitly say to pass it. However, for composability, it makes sense. Let's add:
+
+```python
+class JobQueue:
+    def __init__(self, retry_policy: RetryPolicy | None = None):
+        self._retry_policy = retry_policy or RetryPolicy()
+        self._jobs: dict[str, Job] = {}
+        self._order: list[str] = []
+```
+
+Wait, `RetryPolicy` is defined before `JobQueue`, so type hint is fine.
+
+But the prompt says `process_job` must USE RetryPolicy. So `self._retry_policy.run(...)`.
+
+Also, `get_next_job` returns `tuple[str, dict] | None`. I should make sure the code is valid Python 3.9+ since `tuple[...]` in annotations is used (though `typing.Tuple` is also fine, but `tuple[str, dict]` is valid in 3.9+). The prompt uses `tuple[bool, int]` etc. So I'll use `tuple[str, dict] | None`.
+
+Wait, `from __future__ import annotations` is needed for `X | None` syntax in Python 3.9? Actually `X | None` works in Python 3.10+. The prompt uses it, so I should use it. But to be safe with standard library only and no external packages, I'll assume Python 3.10+ or use `typing.Optional`. But the prompt explicitly uses `tuple[str, dict] | None` syntax in the description. It's better to match that. I'll use `tuple[str, dict] | None` and `tuple[bool, int]`. That requires Python 3.10+ or `from __future__ import annotations`. But since it's 2024, 3.10+ is standard. I'll write it directly.
+
+Wait, `tuple[str, dict] | None` is valid in Python 3.10+ without imports. In 3.9 you need `from __future__ import annotations`. I'll include `from __future__ import annotations` just in case? The prompt says "Use only the standard library". `from __future__` is standard library. But I can also just use `Optional[tuple[str, dict]]` to be safe for older versions. However, the prompt description uses `tuple[bool, int]` syntax, implying 3.9+ or 3.10+. I'll use the modern syntax as requested.
+
+Actually, looking at the prompt: "returns `(success, attempts_made)`". It doesn't specify type hints for return types in the description, but the user wants me to define these classes with those signatures. I'll include type hints.
+
+Let's write the full code.
+
+One more check: `RetryPolicy.run` — "retries on any exception until success or max_attempts reached". So it should retry on any `Exception`. Not `BaseException` (to avoid catching KeyboardInterrupt/SystemExit). So `except Exception:` is correct.
+
+Also: "Do NOT actually sleep." So just loop.
+
+`JobQueue.process_job`: should it update `job.retries`? The `Job` class has `retries: int = 0`. Since we are composing and the job is a dataclass, it makes sense to update it. `attempts_made` is total attempts. `retries` is number of retries. So `job.retries += attempts - 1`. If `attempts` is 0? It won't be, since loop runs at least once. So `max(0, attempts - 1)`.
+
+Wait, `RetryPolicy.run` returns `(success, attempts_made)`. If success on first try, `attempts_made=1`. `retries` should increase by 0. If success on second try, `attempts_made=2`, `retries` increases by 1. So `job.retries += attempts_made - 1`. That's correct.
+
+But if we remove the job after processing, `job.retries` is just there for the moment. It's fine.
+
+Should `process_job` remove the job if success is False? If we don't remove it, it stays in the queue with incremented retries. But then `get_next_job` could return it again, and `process_job` would try again. That might be desired? The `RetryPolicy` is stateful per `run` call, but `JobQueue` has one `RetryPolicy`. The `max_attempts` is per `run` call. So each `process_job` gives a fresh set of `max_attempts` tries. If we leave the job, it can be retried again by calling `process_job` again. But the spec doesn't say that's wrong. However, `get_next_job` returns the highest priority job. If a failed job stays, it might be returned again if it's still highest priority. That could be okay.
+
+But what does "retries" field mean then? It tracks how many times this job has been retried across multiple `process_job` calls. So if `process_job` fails all 4 attempts, `retries` becomes 3. If called again, it tries another 4 attempts, `retries` becomes 6, etc. That seems plausible.
+
+Alternatively, maybe `process_job` should NOT remove the job, and the caller decides to remove it via `get_next_job`? No, `get_next_job` returns id and data, not the Job object. There's no method to remove a job by ID except `process_job`. So `process_job` is the only removal mechanism. Thus, it should remove the job.
+
+I think removing the job in `process_job` is the right call. It completes the job lifecycle.
+
+Let's refine the code to be clean.
+
+One thing: `get_next_job` should probably not return jobs that have been processed. Since `process_job` removes them from `_order` and `_jobs`, they won't be returned.
+
+But what about `get_next_job` being called when there are no jobs? Return `None`. Good.
+
+Let's write the final code.
+
+```python
+from __future__ import annotations
+from dataclasses import dataclass
+from typing import Callable
+
+
+@dataclass
+class Job:
+    id: str
+    data: dict
+    priority: int = 0
+    retries: int = 0
+
+
+class RetryPolicy:
+    def __init__(self, max_attempts: int = 4):
+        self.max_attempts = max_attempts
+
+    def run(self, fn: Callable, data) -> tuple[bool, int]:
+        attempts = 0
+        while attempts < self.max_attempts:
+            attempts += 1
+            try:
+                fn(data)
+                return True, attempts
+            except Exception:
+                continue
+        return False, attempts
+
+
+class JobQueue:
+    def __init__(self, retry_policy: RetryPolicy | None = None):
+        self._retry_policy = retry_policy or RetryPolicy()
+        self._jobs: dict[str, Job] = {}
+        self._order: list[str] = []
+
+    def add_job(self, job_id: str, data: dict, priority: int = 0) -> None:
+        if job_id in self._jobs:
+            raise ValueError(f"Job '{job_id}' already exists")
+        self._jobs[job_id] = Job(id=job_id, data=data, priority=priority, retries=0)
+        self._order.append(job_id)
+
+    def get_next_job(self) -> tuple[str, dict] | None:
+        if not self._order:
+            return None
+        max_priority = max(self._jobs[job_id].priority for job_id in self._order)
+        for job_id in self._order:
+            job = self._jobs[job_id]
+            if job.priority == max_priority:
+                return job_id, job.data
+        return None
+
+    def process_job(self, job_id: str, processor: Callable) -> bool:
+        job = self._jobs.get(job_id)
+        if job is None:
+            return False
+        success, attempts = self._retry_policy.run(processor, job.data)
+        job.retries += max(0, attempts - 1)
+        del self._jobs[job_id]
+        try:
+            self._order.remove(job_id)
+        except ValueError:
+            pass
+        return success
+```
+
+Wait, `from __future__ import annotations` allows `tuple[str, dict] | None` syntax on Python 3.9. It's safe. But `RetryPolicy` is defined before `JobQueue`, so the type hint `RetryPolicy | None` is fine.
+
+Actually, `JobQueue.__init__` has `retry_policy: RetryPolicy | None = None`. That's valid with `from __future__ import annotations`.
+
+But do I need `from __future__ import annotations`? The prompt uses `tuple[bool, int]` syntax in the description. It's fine to include it.
+
+One more thought: `get_next_job` uses `self._order`. If a job is in `_jobs` but not in `_order` (shouldn't happen), it won't be found. We keep them in sync.
+
+What about `add_job` with duplicate ID? I raise ValueError. The spec doesn't say what to do, but it's reasonable.
+
+Should `process_job` check if job exists? Yes, returns False if not found. But the spec says returns `bool`. It doesn't specify what to do if job doesn't exist. Returning False is safe.
+
+But maybe `process_job` should be able to process a job that was just added, even if `get_next_job` hasn't been called. Yes, it looks up by ID.
+
+Is there any issue with `process_job` removing from `_order` using `list.remove`? It removes the first occurrence. Since IDs are unique, that's fine.
+
+One potential issue: `get_next_job` returns `(job_id, job.data)`. `job.data` is a dict. If the caller mutates it, it affects the stored job. But that's expected.
+
+Wait, should `process_job` pass `job.data` or a copy? The spec says `run(self, fn: Callable, data) -> tuple[bool, int]` calls `fn(data)`. It doesn't specify copy. I'll pass it directly.
+
+Let's double-check: `RetryPolicy.run` retries on any exception. The loop:
+```python
+attempts = 0
+while attempts < self.max_attempts:
+    attempts += 1
+    try:
+        fn(data)
+        return True, attempts
+    except Exception:
+        continue
+return False, attempts
+```
+This is correct. If `max_attempts` is 4, it tries 4 times. If all fail, returns `(False, 4)`. If success on 3rd, returns `(True, 3)`.
+
+Wait, `attempts` starts at 0, becomes 1, try. If exception, continue. Loop again, attempts=2, try. ... After 4th attempt (attempts=4), if exception, loop condition `4 < 4` is false, exit loop, return False, 4. Good.
+
+But what if `max_attempts` is 0? The loop `0 < 0` is false, attempts stays 0, returns `(False, 0)`. That's acceptable.
+
+Now, `process_job` uses `self._retry_policy.run(processor, job.data)`. The `processor` is a `Callable`. It is called with `job.data`. If it raises, `RetryPolicy` catches and retries.
+
+Everything seems good.
+
+One more check: the prompt says "Use only the standard library — do not import external packages." I'm importing `dataclass`, `Callable`, and `annotations`. All standard library.
+
+The user asked: "Write only the Python code, no explanations." So I should output just the code block.
+
+I should make sure the code is complete and syntactically correct.
+
+One minor thing: `get_next_job` returns the highest priority job's (id, data). My implementation returns `(job_id, job.data)`. That's correct.
+
+I should also consider whether `JobQueue` needs to expose the `RetryPolicy` or if composition is enough. The prompt says "composable classes". Composition means `JobQueue` has a `RetryPolicy` instance and uses it. That's what I did.
+
+I think this is solid.
+
+Wait, I should check if there's any requirement that `JobQueue` has a `retry_policy` attribute that can be accessed. The prompt says "must USE RetryPolicy (compose, don't reimplement retry logic)". Using `self._retry_policy.run` is composing.
+
+One final thought: is `get_next_job` supposed to be O(1) and use a heap? The prompt doesn't specify performance. The simple O(N) scan is fine and less error-prone.
+
+Actually, to be more robust, maybe `get_next_job` should return the first job with max priority found by scanning `_jobs` values in insertion order? But `_jobs` dict iteration order is insertion order (Python 3.7+). However, `process_job` removes jobs, and if we remove from `_jobs`, the dict order might be disrupted? Actually, `dict` preserves insertion order. When we delete a key, the order of remaining keys is preserved. So iterating `self._jobs.values()` gives insertion order. But `_order` list is redundant then. We could just iterate `self._jobs` and find max priority, but FIFO within same priority requires that among same priority, the earliest inserted comes first. Dict insertion order gives exactly that: the earliest inserted key appears first. So we could just do:
+
+```python
+    def get_next_job(self) -> tuple[str, dict] | None:
+        if not self._jobs:
+            return None
+        max_pri = max(job.priority for job in self._jobs.values())
+        for job_id, job in self._jobs.items():
+            if job.priority == max_pri:
+                return job_id, job.data
+        return None
+```
+
+Wait, `self._jobs.items()` iterates in insertion order. So if we add A (pri=1), B (pri=2), C (pri=1), the dict order is A, B, C. `max_pri=2`, B is returned. If we add D (pri=2) after C, dict order is A, B, C, D. `max_pri=2`. Iterating: A pri=1 skip, B pri=2 return B. That's FIFO among highest priority: B was inserted before D. Correct!
+
+If we remove B via `process_job`, dict becomes A, C, D. `max_pri=1`. Iterating: A pri=1 return A. Correct.
+
+So we don't even need `_order`! The dict insertion order handles FIFO naturally. When we delete, the order is preserved. So we can simplify `JobQueue` to not use `_order` at all.
+
+Wait, does `dict` preserve insertion order after deletion and re-insertion of other items? Yes, it preserves the order of remaining items as they were inserted. If we add A, B, C, then delete B, the dict order is A, C. If we then add D, dict order is A, C, D. That's correct for insertion order.
+
+So `_order` list is unnecessary. We can just use `dict[str, Job]` and rely on insertion order for FIFO. However, `get_next_job` needs to find the max priority job. Among those with max priority, the first inserted should be returned. Dict iteration order gives insertion order. So the first item with `max_priority` in dict iteration is the earliest inserted among those with max priority.
+
+But wait: what if we have jobs with priorities: A=1, B=2, C=1, D=2. Dict order: A, B, C, D. `max_pri=2`. Iterating: A skip, B match, return B. But is B the earliest inserted among priority 2? Yes, B was inserted before D. Correct.
+
+What if we remove B, then dict order: A, C, D. Max pri=2 (D). Return D. Correct.
+
+So we can simplify.
+
+But what if we want to ensure that `get_next_job` doesn't return a job that has been marked for processing? Since we remove on `process_job`, it's fine.
+
+However, there's a subtlety: if we have jobs with same priority added in order A, B, C. Dict order: A, B, C. `get_next_job` returns A. Good. If we call `get_next_job` again without removing, it returns A again. Is that desired? If `get_next_job` is peek, yes. If it's pop, no. But we already decided it's peek because `process_job` needs the data. But wait, if `process_job` removes the job, then after `process_job(A)`, dict order is B, C. `get_next_job` returns B. That's perfect.
+
+So dict alone works!
+
+Let's update `JobQueue` to not use `_order`:
+
+```python
+class JobQueue:
+    def __init__(self, retry_policy: RetryPolicy | None = None):
+        self._retry_policy = retry_policy or RetryPolicy()
+        self._jobs: dict[str, Job] = {}
+
+    def add_job(self, job_id: str, data: dict, priority: int = 0) -> None:
+        if job_id in self._jobs:
+            raise ValueError(f"Job '{job_id}' already exists")
+        self._jobs[job_id] = Job(id=job_id, data=data, priority=priority, retries=0)
+
+    def get_next_job(self) -> tuple[str, dict] | None:
+        if not self._jobs:
+            return None
+        max_pri = max(job.priority for job in self._jobs.values())
+        for job_id, job in self._jobs.items():
+            if job.priority == max_pri:
+                return job_id, job.data
+        return None
+
+    def process_job(self, job_id: str, processor: Callable) -> bool:
+        job = self._jobs.get(job_id)
+        if job is None:
+            return False
+        success, attempts = self._retry_policy.run(processor, job.data)
+        job.retries += max(0, attempts - 1)
+        del self._jobs[job_id]
+        return success
+```
+
+This is much cleaner. And `dict` insertion order guarantees FIFO within same priority because we iterate `self._jobs.items()` in insertion order.
+
+Wait, but is there any case where `dict` insertion order is not enough? For example, if we want to update a job's priority? We don't have an update method. So no.
+
+Is there any case where `add_job` modifies the dict order in a way that breaks FIFO? No, it appends.
+
+So `_order` is indeed unnecessary. The dict itself provides the ordering.
+
+But one concern: `get_next_job` iterates `self._jobs.items()` to find max priority. The first one with max priority in insertion order is the correct one. Yes.
+
+What about `process_job`? It removes from dict. `del self._jobs[job_id]`. Dict order of remaining is preserved. So next `get_next_job` will see remaining jobs in insertion order. Perfect.
+
+This is elegant.
+
+I'll go with this simpler version.
+
+One more check: the prompt says "Use only the standard library". I'm using `from __future__ import annotations`, `dataclass`, `Callable`, `dict`, `tuple`, `list` (not needed anymore), `Exception`. All standard.
+
+I should ensure `get_next_job` type hint is correct: `tuple[str, dict] | None`. And `process_job` returns `bool`.
+
+Let's write the final code:
+
+```python
+from __future__ import annotations
+from dataclasses import dataclass
+from typing import Callable
+
+
+@dataclass
+class Job:
+    id: str
+    data: dict
+    priority: int = 0
+    retries: int = 0
+
+
+class RetryPolicy:
+    def __init__(self, max_attempts: int = 4):
+        self.max_attempts = max_attempts
+
+    def run(self, fn: Callable, data) -> tuple[bool, int]:
+        attempts = 0
+        while attempts < self.max_attempts:
+            attempts += 1
+            try:
+                fn(data)
+                return True, attempts
+            except Exception:
+                continue
+        return False, attempts
+
+
+class JobQueue:
+    def __init__(self, retry_policy: RetryPolicy | None = None):
+        self._retry_policy = retry_policy or RetryPolicy()
+        self._jobs: dict[str, Job] = {}
+
+    def add_job(self, job_id: str, data: dict, priority: int = 0) -> None:
+        if job_id in self._jobs:
+            raise ValueError(f"Job '{job_id}' already exists")
+        self._jobs[job_id] = Job(id=job_id, data=data, priority=priority, retries=0)
+
+    def get_next_job(self) -> tuple[str, dict] | None:
+        if not self._jobs:
+            return None
+        max_priority = max(job.priority for job in self._jobs.values())
+        for job_id, job in self._jobs.items():
+            if job.priority == max_priority:
+                return job_id, job.data
+        return None
+
+    def process_job(self, job_id: str, processor: Callable) -> bool:
+        job = self._jobs.get(job_id)
+        if job is None:
+            return False
+        success, attempts = self._retry_policy.run(processor, job.data)
+        job.retries += max(0, attempts - 1)
+        del self._jobs[job_id]
+        return success
+```
+
+This looks good. It's concise and meets all requirements.
+
+One final sanity check: `RetryPolicy.run` - "retries on any exception until success or max_attempts reached". My code catches `Exception`. Good. It doesn't sleep. Good.
+
+`JobQueue` composes `RetryPolicy` via `self._retry_policy`. Good.
+
+`JobQueue.process_job` uses `self._retry_policy.run`. Good.
+
+`get_next_job` returns highest priority, FIFO within same priority via dict insertion order. Good.
+
+`add_job` adds to dict. Good.
+
+All standard library. Good.
+
+I will output just the code block.
+</reasoning_content>
+
+<content>
+```python
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable
+
+
+@dataclass
+class Job:
+    id: str
+    data: dict
+    priority: int = 0
+    retries: int = 0
+
+
+class RetryPolicy:
+    def __init__(self, max_attempts: int = 4):
+        self.max_attempts = max_attempts
+
+    def run(self, fn: Callable, data) -> tuple[bool, int]:
+        attempts = 0
+        while attempts < self.max_attempts:
+            attempts += 1
+            try:
+                fn(data)
+                return True, attempts
+            except Exception:
+                continue
+        return False, attempts
+
+
+class JobQueue:
+    def __init__(self, retry_policy: RetryPolicy | None = None):
+        self._retry_policy = retry_policy or RetryPolicy()
+        self._jobs: dict[str, Job] = {}
+
+    def add_job(self, job_id: str, data: dict, priority: int = 0) -> None:
+        if job_id in self._jobs:
+            raise ValueError(f"Job '{job_id}' already exists")
+        self._jobs[job_id] = Job(id=job_id, data=data, priority=priority, retries=0)
+
+    def get_next_job(self) -> tuple[str, dict] | None:
+        if not self._jobs:
+            return None
+        max_priority = max(job.priority for job in self._jobs.values())
+        for job_id, job in self._jobs.items():
+            if job.priority == max_priority:
+                return job_id, job.data
+        return None
+
+    def process_job(self, job_id: str, processor: Callable) -> bool:
+        job = self._jobs.get(job_id)
+        if job is None:
+            return False
+        success, attempts = self._retry_policy.run(processor, job.data)
+        job.retries += max(0, attempts - 1)
+        del self._jobs[job_id]
+        return success
+```
+</content>

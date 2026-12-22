@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 from gpumod.preflight.base import CheckResult
+from gpumod.preflight.gguf_shards import DRAFT_MODEL_FLAGS
 
 if TYPE_CHECKING:
     from gpumod.models import Service
@@ -43,11 +44,8 @@ DEFAULT_MTP_OVERHEAD_MB = 1500
 MTP_FLAG_MARKER = "--spec-type draft-mtp"
 _SPEC_TYPE_FLAG = "--spec-type"
 _MTP_SPEC_TYPE = "draft-mtp"
-# gpumod-hs69.1: llama-server flags that declare a separate draft-model file.
-# Add new drafter flags here (Open/Closed) rather than in the detection logic.
-# --spec-draft-model is the canonical name in llama.cpp v1.1.0; -md and
-# --model-draft are its aliases.
-_DRAFT_MODEL_FLAGS = frozenset({"-md", "--model-draft", "--spec-draft-model"})
+# gpumod-3ha8: the drafter flag vocabulary lives in gguf_shards (imported
+# above) so model_file's drafter checks share it; no behavior change here.
 
 
 def _tokenize(extra_args: str) -> list[str] | None:
@@ -90,7 +88,7 @@ def _declares_draft_model(extra_args: str) -> bool:
     tokens = _tokenize(extra_args)
     if tokens is None:
         return False
-    return any(token.split("=", 1)[0] in _DRAFT_MODEL_FLAGS for token in tokens)
+    return any(token.split("=", 1)[0] in DRAFT_MODEL_FLAGS for token in tokens)
 
 
 # ---------------------------------------------------------------------------

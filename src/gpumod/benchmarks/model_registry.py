@@ -21,10 +21,12 @@ from gpumod.benchmarks.coding.sampler_config import (
     INKLING_CODING,
     LAGUNA_CODING,
     MUSE_CODING,
+    NEMOTRON_CASCADE,
     NON_THINKING,
     ORNITH_CODING,
     PI_TRAINING,
     QWEN4_THINKING,
+    SMOLSWARM_CODING,
     THINKING_CODING,
     VIBETHINKER_CODING,
     SamplerConfig,
@@ -813,5 +815,58 @@ REGISTRY: dict[str, ModelSpec] = {
         port=7146,
         service_id="mg15-q4xl-low",
         sampler=MUSE_CODING,
+    ),
+    # gpumod-4eip: Muse-Glimmer-1.5-30B GSQ-RCO challenger arm (ISTA-DASLab
+    # IQ3_XXS, 3.00 bpw, 12.63 GB file; 9.94 GB on GPU at -ngl 99, 2.69 GB BF16
+    # token_embd in system RAM). Same base/dense+SWA arch as the incumbent arms —
+    # sampler MUSE_CODING (the card embeds the base model's template + sampling);
+    # reasoning effort low is the preset kwarg, like mg15-q4xl-low.
+    # Port 7157: first free after 7156.
+    "mg15-gsq-rco-iq3xxs": ModelSpec(
+        id="mg15-gsq-rco-iq3xxs",
+        name="Muse-Glimmer-1.5-30B GSQ-RCO IQ3_XXS (effort low)",
+        architecture="dense-30B+swa",
+        repo="ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF",
+        quant="IQ3_XXS",
+        file="Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf",
+        port=7157,
+        service_id="mg15-gsq-rco-iq3xxs",
+        sampler=MUSE_CODING,
+    ),
+    # gpumod-38l2.1: the ONE declared SmolSwarm-9B arm (PREREG frozen 2026-12-21):
+    # Qwen3.5-9B self-distilled for 4-agent collaboration, served as a 4-slot
+    # swarm — Q8_0 weights (9.53 GB), pool 524288 = 4 x 131072 per-agent slots,
+    # q4_0 K/V, thinking off server-side (--reasoning off), model card sampler.
+    # id == service_id == the frozen preset id.
+    "smolswarm-9b-q8-4x131072-kv4": ModelSpec(
+        id="smolswarm-9b-q8-4x131072-kv4",
+        name="SmolSwarm-9B Q8_0 (4-agent swarm, 131072 per agent)",
+        architecture="qwen35-hybrid-9B",
+        repo="HuggingFaceSwarms/SmolSwarm-9B-GGUF",
+        quant="Q8_0",
+        file="SmolSwarm-9B-Q8_0.gguf",
+        port=7155,
+        service_id="smolswarm-9b-q8-4x131072-kv4",
+        sampler=SMOLSWARM_CODING,
+    ),
+    # gpumod-fbx6: Cascade-3 30B-A3B challenger arm (Patriot imatrix IQ4_NL,
+    # revision 9ef754b4). 52-layer hybrid: 23 Mamba-2 + 23 MoE (128 experts,
+    # top-6) + 6 attention (2 KV heads, head_dim 128) — KV ~6 KiB/token f16,
+    # stays f16 (card requirement). Sampler = the card recipe (NEMOTRON_CASCADE);
+    # thinking ON is the template default (requires >= 4096 max_tokens; both
+    # suites use 32768). Serves text-only; the incumbent arm is mg15-q4xl-low.
+    # Port 7156: the SmolSwarm arm (gpumod-38l2.1) landed on 7155 first; the
+    # 20261221_cascade3_vs_mg15 window was measured at :7155 — port is
+    # transport-only, the errata note in the report records the move.
+    "cascade3-30b-iq4nl": ModelSpec(
+        id="cascade3-30b-iq4nl",
+        name="Nemotron-Labs Cascade-3 30B-A3B IQ4_NL (Patriot imatrix)",
+        architecture="moe-hybrid-mamba2",
+        repo="PatriotOSS/Patriot-Nemotron-Cascade-3-30B-A3B-GGUF",
+        quant="IQ4_NL",
+        file="Patriot-Nemotron-Cascade-3-30B-A3B-IQ4_NL.gguf",
+        port=7156,
+        service_id="cascade3-30b-iq4nl",
+        sampler=NEMOTRON_CASCADE,
     ),
 }

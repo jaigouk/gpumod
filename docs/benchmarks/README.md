@@ -64,6 +64,7 @@ benches:
 | Swift Qwen4-35B-A3B GSQ-RCO (reasoning-efficient post-train; uses the ISTA `ngram/Q8_0` table) | [ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF) | `IQ3_XXS` shards (revision `a8525bde`) |
 | Inkling-2-Mini (two builds) | [unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF), [ggml-org/Inkling-2-Mini-GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF) | `UD-Q4_K_XL`, NVFP4 |
 | Caveling-2-Mini | [caveman-so/caveling-2-mini-GGUF](https://huggingface.co/caveman-so/caveling-2-mini-GGUF) | NVFP4 |
+| SmolSwarm-9B (Qwen3.5-9B self-distilled for 4-agent collaboration) | [HuggingFaceSwarms/SmolSwarm-9B-GGUF](https://huggingface.co/HuggingFaceSwarms/SmolSwarm-9B-GGUF) | `SmolSwarm-9B-Q8_0.gguf` (sha256-pinned; text-only, mmproj omitted via `--no-mmproj`) |
 
 Model files are hash-verified against a pinned revision before every deciding run
 (`smoke/hashes.md` in each bench dir).

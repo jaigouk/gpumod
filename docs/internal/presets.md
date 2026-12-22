@@ -486,6 +486,41 @@ export GPUMOD_UVICORN_BIN=$HOME/bin/audio-venv/bin/uvicorn
 
 See presets/speech/kokoro-tts.yaml for the first consumer.
 
+### `unit_vars.env` (fastapi driver, gpumod-njtb)
+
+`fastapi` presets may declare an optional `env` map inside `unit_vars`; every
+key/value pair renders as one `Environment="KEY=VALUE"` line in the systemd
+unit, placed after the static env block and before the compat/preflight
+`ExecStartPre` hooks. This is the only channel a preset has into the unit
+body today (the auto-installer never passes `extra_env`), so wrapper apps
+that read host-specific config from the environment wire it here:
+
+```yaml
+unit_vars:
+  app_module: gpumod.audio_apps.transcribe_asr:app
+  model_path: $HOME/bin/models/cohere-transcribe-2.0/cohere-transcribe-2.0-Q8_0.gguf
+  env:
+    TRANSCRIBE_BIN: $HOME/bin/transcribe.cpp/build/bin/transcribe-cli
+    TRANSCRIBE_MODEL: $HOME/bin/models/cohere-transcribe-2.0/cohere-transcribe-2.0-Q8_0.gguf
+```
+
+Expansion semantics (pinned by tests/unit/test_preset_transcribe_cohere.py):
+
+- The preset loader (`PresetLoader.load_file`) expands `$HOME`/`$VAR` only in
+  TOP-LEVEL `unit_vars` string values (`model_path`, `app_module`, ...).
+- Nested `unit_vars.env` dict values stay **literal** `$HOME/...` strings in
+  the rendered unit — systemd's `$` expansion inside `Environment=` values is
+  version-dependent, so the consuming app applies `os.path.expandvars` at
+  read time instead. The app's resolver is the single deterministic,
+  unit-tested expansion point (see `gpumod.audio_apps.transcribe_asr`).
+- Rendered values must be systemd-safe: no embedded quotes, no newlines, and
+  no surviving literal `$` EXCEPT a leading literal `$HOME/` prefix, which
+  the consuming app's resolvers expand at read time (the transcribe-asr
+  convention; the unit-test regex enforces the shape).
+
+FastAPI presets WITHOUT an `env` key render byte-identically to before this
+branch existed (QG5 whole-matrix re-render proves it per template ticket).
+
 ## Example: FastAPI embedding preset
 
 ```yaml

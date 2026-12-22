@@ -1,7 +1,7 @@
 ---
 title: Pick a Mode for Your Workload
 description: Decision guide for the bundled gpumod modes — by use case and by how much VRAM your GPU has.
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-22
 ---
 
 # Pick a Mode for Your Workload
@@ -28,6 +28,12 @@ Start with your **primary task**:
       pi LoRA, MTP, single slot, 160K ctx, thinking off (~23.4 GB on the
       GPU), plus embedding and reranker sidecars on the iGPU. Needs a 24 GB
       card; on a smaller one, pick a mode from the table below that fits.
+    - One coding agent + local speech-to-text on a **16 GB card** →
+      **`code-16gb`** — Gemma 4 12B IT QAT + MTP, single slot, 131072 ctx
+      (under the model's 262144 native max, so the ASR sidecar fits), plus
+      the `transcribe-cohere-2.0` ASR sidecar on :8205 that bursts
+      ~2.9 GB per request and releases it (13 200 MB declared total). See
+      [One LAN port: the code model through llama-swap](../user-guide/llama-swap.md).
     - Need 2–3 *concurrent* agents → no bundled mode any more; start the
       multi-slot `gemma4-26b-a4b-q4-multi` service directly. See
       [Multi-agent with cont-batching](../user-guide/multi-agent.md).
@@ -65,6 +71,7 @@ sizes. ✓ = fits with headroom, ⚠ = fits but tight, ✗ = does not fit.
 | `multi-agent-qwen3-next` | 22,000 MB | ✗ | ✗ | ⚠ |
 | `hermes-agent` | 22,000 MB | ✗ | ✗ | ⚠ |
 | `code` | 23,400 MB | ✗ | ✗ | ⚠ |
+| `code-16gb` | 13,200 MB | ✗ | ✓ | ✓ |
 | `nemotron` | 22,500 MB | ✗ | ✗ | ⚠ |
 | `hacker` | 22,500 MB | ✗ | ✗ | ⚠ |
 

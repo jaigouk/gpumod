@@ -3,9 +3,12 @@
 routing/llama-swap-16gb.yaml gives the 16 GB host the same one-port coding
 endpoint the 24 GB host has had since gpumod-f57c: llama-swap (pinned v282)
 owns LAN :7140, clients send ``model: "code"``, and the adopted member is
-gemma4-12b-qat-mtp-q4-multi2 (2x131072 slots; concurrency lives INSIDE the
-member, llama-swap only routes and swaps). routing/llama-swap.yaml is the
-OTHER host's file and is intentionally untouched here.
+gemma4-12b-qat-mtp-q4 (ONE slot at the full 131072 context; gpumod-njtb
+downshifted from the 2-slot multi2 preset to free VRAM for the co-resident
+ASR burst — multi2 stays reserved for modes/hermes-vibe-2x). Concurrency
+lives INSIDE the member, llama-swap only routes and swaps.
+routing/llama-swap.yaml is the OTHER host's file and is intentionally
+untouched here.
 """
 
 from __future__ import annotations
@@ -30,7 +33,12 @@ if TYPE_CHECKING:
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _ROUTING_FILE = _REPO_ROOT / "routing" / "llama-swap-16gb.yaml"
 _PRESETS_DIR = _REPO_ROOT / "presets"
-_MEMBER_PRESET_ID = "gemma4-12b-qat-mtp-q4-multi2"
+_MEMBER_PRESET_ID = "gemma4-12b-qat-mtp-q4"
+# gpumod-38l2.2: the SmolSwarm swarm joins as an OPT-IN member — reachable by
+# its preset id only, NO alias (the "code" alias stays on the incumbent until
+# an explicit ADOPT cutover, which did NOT happen: gpumod-38l2.1 closed KEEP).
+_SMOLSWARM_PRESET_ID = "smolswarm-9b-q8-4x131072-kv4"
+_SMOLSWARM_PORT = 7155
 _ROUTER_PORT = 7140
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -106,7 +114,7 @@ def test_routing_file_is_ignored_by_the_preset_loader() -> None:
         loader.load_file(_ROUTING_FILE)
 
 
-def test_rendered_16gb_config_routes_code_to_the_multi2_member(
+def test_rendered_16gb_config_routes_code_to_the_single_slot_member(
     routing_16gb: LlamaSwapRouting, preset_services: dict[str, Service]
 ) -> None:
     """The rendered v282 config carries the alias and the preloaded member."""
@@ -116,4 +124,33 @@ def test_rendered_16gb_config_routes_code_to_the_multi2_member(
     rendered = yaml.safe_load(render_llama_swap_config(routing_16gb, services))
     member = rendered["models"][_MEMBER_PRESET_ID]
     assert member["aliases"] == ["code"]
+    assert rendered["hooks"]["on_startup"]["preload"] == [_MEMBER_PRESET_ID]
+
+
+def test_smolswarm_member_present_without_alias(routing_16gb: LlamaSwapRouting) -> None:
+    """gpumod-38l2.2: exactly two members; the swarm carries NO alias.
+
+    KEEP outcome (gpumod-38l2.1): ``code`` stays on the incumbent. The swarm
+    is reachable only by its preset id through :7140 — an opt-in member, not
+    a default.
+    """
+    by_preset = {m.preset: m for m in routing_16gb.members}
+    assert set(by_preset) == {_MEMBER_PRESET_ID, _SMOLSWARM_PRESET_ID}, set(by_preset)
+    assert by_preset[_SMOLSWARM_PRESET_ID].aliases == []
+    # Preload unchanged: the incumbent is still the warm default.
+    assert routing_16gb.preload == _MEMBER_PRESET_ID
+
+
+def test_rendered_16gb_config_routes_smolswarm_by_preset_id(
+    routing_16gb: LlamaSwapRouting, preset_services: dict[str, Service]
+) -> None:
+    """The rendered config maps the swarm to loopback :7155, no alias key."""
+    services = list(preset_services.values())
+    rendered = yaml.safe_load(render_llama_swap_config(routing_16gb, services))
+    entry = rendered["models"][_SMOLSWARM_PRESET_ID]
+    # The renderer omits empty alias lists — the swarm must be alias-free.
+    assert "aliases" not in entry or not entry["aliases"], entry.get("aliases")
+    assert entry["proxy"] == f"http://127.0.0.1:{_SMOLSWARM_PORT}", entry["proxy"]
+    # The incumbent's route is untouched.
+    assert rendered["models"][_MEMBER_PRESET_ID]["proxy"] == "http://127.0.0.1:7107"
     assert rendered["hooks"]["on_startup"]["preload"] == [_MEMBER_PRESET_ID]

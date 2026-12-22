@@ -273,7 +273,10 @@ class TestProductionModes:
             for p in presets
             if p.id in code_mode.services and not preset_loader.to_service(p).uses_discrete_gpu
         )
-        assert 20000 <= vram - igpu <= 24000
+        # Floor 15000: a full-size LLM member (was 23140 UD-Q4_K_XL 3x349k;
+        # now 18978 GSQ-RCO IQ3_XXS 2x524288, gpumod-4eip cutover) — catches
+        # accidentally leaving only sidecars in the mode.
+        assert 15000 <= vram - igpu <= 24000
 
         speak_mode = next(m for m in modes if m.id == "speak")
         vram = mode_loader.calculate_vram(speak_mode, presets)

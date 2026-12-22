@@ -9,10 +9,10 @@ loopback ports behind it.
 
 | | |
 |---|---|
-| **Model** | Muse-Glimmer-1.5-30B UD-Q4_K_XL (dense 29.6B + SWA, text-only), llama.cpp v1.1.1 |
-| **Model name on :7140** | `code` (alias of `mg15-q4xl-low-3x349k`, the `modes/code.yaml` member) |
-| **Concurrency** | **3 concurrent requests** (3 fixed slots over one 1,048,576-token KV pool, `kv_unified false`) |
-| **Per-request context ceiling** | **349,696 tokens** (llama.cpp rounded 1048576/3 up) — enforced server-side; oversize prompts get a clean 400 `exceed_context_size_error` naming both numbers |
+| **Model** | Muse-Glimmer-1.5-30B **GSQ-RCO IQ3_XXS** (dense 29.6B + SWA, text-only), llama.cpp v1.1.1 |
+| **Model name on :7140** | `code` (alias of `mg15-gsq-rco-iq3xxs-2x524288`, the `modes/code.yaml` member) |
+| **Concurrency** | **2 concurrent requests** (2 fixed 524,288-token slots over one 1,048,576-token KV pool, `kv_unified false`) |
+| **Per-request context ceiling** | **524,288 tokens** (1048576/2, exact) — enforced server-side; oversize prompts get a clean 400 `exceed_context_size_error` naming both numbers |
 | **Sampler** | muse_default (Meta defaults: temp 1.0, top_p 0.95, top_k 64), reasoning effort low server-side. The model reasons before answering even at temp 0 — give requests ≥ 512 max_tokens or the cap eats the answer |
 | **VRAM** | declared 23,140 MiB, measured peak 23,132 MiB; usable is 23,649 MiB (902 MiB driver Reserved bucket) |
 | **Prompt cache** | per-slot (no cross-slot sharing); reruns of the same prompt re-read ~0 tokens |
@@ -44,7 +44,8 @@ short pause between stop and start (seen in the f57c rehearsal).
 
 | Member | Alias / name | Concurrency | Context | Cutover | Evidence |
 |---|---|---:|---|---|---|
-| **Muse-Glimmer-1.5-30B 3x349k** | `code` | 3 × 349,696 | 1M pool | gpumod-f57c (2026-12-19) | [smoke](benchmarks/20261220_mg15_cutover_smoke/), [final run ADOPT](benchmarks/20261219_mg15_final_vs_qwen38pi/README.md) |
+| **Muse-Glimmer-1.5-30B GSQ-RCO IQ3_XXS 2x524288** | `code` | 2 × 524,288 | 1M pool | gpumod-4eip cutover (2026-12-22) | [quant-only paired run ADOPT](benchmarks/20261222_mg15_gsq_vs_mg15/README.md) |
+| Muse-Glimmer-1.5-30B 3x349k (UD-Q4_K_XL, rollback) | service name | 3 × 349,696 | 1M pool | gpumod-f57c (2026-12-19) | [smoke](benchmarks/20261220_mg15_cutover_smoke/), [final run ADOPT](benchmarks/20261219_mg15_final_vs_qwen38pi/README.md) | [smoke](benchmarks/20261220_mg15_cutover_smoke/), [final run ADOPT](benchmarks/20261219_mg15_final_vs_qwen38pi/README.md) |
 | Swift Qwen4-35B-A3B GSQ-RCO xhigh | service name | 2 (shared 262144 pool) | 262,144 | gpumod-oic2 (2026-12-12) | [report](benchmarks/20261212_swift_gsq_iq3xxs_vs_qwen38pi/REPORT.md) |
 | Qwen3.8-27B + pi LoRA MTP | service name | 1 | 163,840 | gpumod-4us0 | [screen](benchmarks/20261205_qwen4_retune_vs_qwen38pi/README.md) |
 

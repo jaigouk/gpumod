@@ -109,6 +109,14 @@ means it should have been two tickets.
    block parsed as 11 gates. `/launch-team` must materialise `gates/<ticket-id>.md`
    from the JSON field, never from the rendered view.
 
+9. **Re-materialising a ledger wipes its earned boxes.** Regenerating
+   `gates/<ticket-id>.md` from the ticket's Gates section mid-wave (e.g. after a
+   groom or review adds a gate) resets every `- [x]` to `- [ ]` and every
+   EVIDENCE to `pending` — the old boxes are gone, and counts claimed from
+   memory are lies. Measured 2026-12-20 (gpumod-i0og): one mid-wave Gates edit
+   cost a full ledger re-run. Rule: after ANY ticket Gates edit, re-run the
+   ledger before claiming counts.
+
 ## Running the checker
 
 ```bash

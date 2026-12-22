@@ -10,11 +10,12 @@ Tests cover:
 from __future__ import annotations
 
 import struct
-from typing import TYPE_CHECKING
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from gpumod.preflight.gguf_shards import draft_model_paths
 from gpumod.preflight.model_file import (
     DiskSpaceChecker,
     DownloadAbortedError,
@@ -23,9 +24,6 @@ from gpumod.preflight.model_file import (
     ModelDownloader,
     ModelFileCheck,
 )
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -181,6 +179,56 @@ class TestModelFileCheck:
         result = await ModelFileCheck().check(mock_service)
         assert result.passed is True
 
+    # gpumod-i0og: committed presets may only use $HOME/~ placeholders (PII
+    # gate), so a single-file model_path must resolve (and feed the hash
+    # check) without any absolute home path in the preset.
+
+    _PLACEHOLDER_PATHS = [
+        "$HOME/bin/models/Caveling-2-Mini/Caveling-2-Mini-NVFP4.gguf",
+        "~/bin/models/Caveling-2-Mini/Caveling-2-Mini-NVFP4.gguf",
+    ]
+
+    @staticmethod
+    def _model_path_only_service(model_path: str) -> MagicMock:
+        service = MagicMock()
+        service.id = "test-home-placeholder"
+        service.driver_type = "llamacpp"
+        service.model_id = "unsloth/Caveling-2-Mini"
+        service.extra_config = {"unit_vars": {"model_path": model_path}}
+        return service
+
+    @pytest.mark.parametrize("model_path", _PLACEHOLDER_PATHS)
+    async def test_check_passes_when_sha256_matches_home_placeholder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model_path: str
+    ) -> None:
+        """$HOME/~ model_path resolves and a matching pin passes."""
+        service = self._model_path_only_service(model_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        model_file = tmp_path / "bin" / "models" / "Caveling-2-Mini" / "Caveling-2-Mini-NVFP4.gguf"
+        model_file.parent.mkdir(parents=True)
+        content = b"fake gguf content"
+        model_file.write_bytes(content)
+        service.extra_config["unit_vars"]["expected_sha256"] = self._sha256(content)
+        result = await ModelFileCheck().check(service)
+        assert result.passed is True
+        assert "sha256" in result.message.lower()
+
+    @pytest.mark.parametrize("model_path", _PLACEHOLDER_PATHS)
+    async def test_check_fails_when_sha256_mismatches_home_placeholder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model_path: str
+    ) -> None:
+        """$HOME/~ model_path resolves and a stale pin fails preflight."""
+        service = self._model_path_only_service(model_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        model_file = tmp_path / "bin" / "models" / "Caveling-2-Mini" / "Caveling-2-Mini-NVFP4.gguf"
+        model_file.parent.mkdir(parents=True)
+        model_file.write_bytes(b"tampered")
+        service.extra_config["unit_vars"]["expected_sha256"] = self._sha256(b"original")
+        result = await ModelFileCheck().check(service)
+        assert result.passed is False
+        assert result.severity == "error"
+        assert "sha256" in result.message.lower()
+
     # gpumod-ixs1: split GGUF (model_path names shard 1 of N)
 
     @staticmethod
@@ -330,6 +378,137 @@ class TestModelFileCheck:
         assert result.severity == "error"
         assert result.remediation is not None
         assert str(shard2) in result.remediation
+
+    # gpumod-3ha8: drafter files declared via -md / --model-draft must be
+    # existence-checked and sha256-pinnable, like the --ple/--shard extras.
+
+    async def test_check_fails_when_draft_missing(self, tmp_models_dir: Path) -> None:
+        """A declared drafter file that is not on disk fails, naming it."""
+        shard1 = tmp_models_dir / "M-IQ4_XS-00001-of-00002.gguf"
+        shard1.write_bytes(b"a")
+        (tmp_models_dir / "M-IQ4_XS-00002-of-00002.gguf").write_bytes(b"b")
+        missing_draft = tmp_models_dir / "dspark-Q8_0.gguf"
+
+        check = ModelFileCheck()
+        result = await check.check(self._ple_service(shard1, f"--model-draft {missing_draft}"))
+
+        assert result.passed is False
+        assert result.severity == "error"
+        assert "Missing --model-draft file(s)" in result.message
+        assert str(missing_draft) in result.message
+
+    async def test_check_draft_sha256_match(self, tmp_models_dir: Path) -> None:
+        """A matching expected_sha256_draft pin passes."""
+        shard1 = tmp_models_dir / "M-IQ4_XS-00001-of-00002.gguf"
+        shard1.write_bytes(b"a")
+        (tmp_models_dir / "M-IQ4_XS-00002-of-00002.gguf").write_bytes(b"b")
+        draft = tmp_models_dir / "dspark-Q8_0.gguf"
+        content = b"draft content"
+        draft.write_bytes(content)
+        service = self._ple_service(shard1, f"--model-draft {draft}")
+        service.extra_config["unit_vars"]["expected_sha256_draft"] = self._sha256(content)
+
+        result = await ModelFileCheck().check(service)
+
+        assert result.passed is True
+        assert "sha256" in result.message.lower()
+
+    async def test_check_draft_sha256_mismatch(self, tmp_models_dir: Path) -> None:
+        """A stale expected_sha256_draft pin fails with re-download remediation."""
+        shard1 = tmp_models_dir / "M-IQ4_XS-00001-of-00002.gguf"
+        shard1.write_bytes(b"a")
+        (tmp_models_dir / "M-IQ4_XS-00002-of-00002.gguf").write_bytes(b"b")
+        draft = tmp_models_dir / "dspark-Q8_0.gguf"
+        draft.write_bytes(b"tampered")
+        service = self._ple_service(shard1, f"--model-draft {draft}")
+        service.extra_config["unit_vars"]["expected_sha256_draft"] = self._sha256(b"original")
+
+        result = await ModelFileCheck().check(service)
+
+        assert result.passed is False
+        assert result.severity == "error"
+        assert "sha256" in result.message.lower()
+        assert str(draft) in result.message
+        assert result.remediation is not None
+        assert "sha256sum" in result.remediation
+
+    async def test_split_shard_sha256_match(self, tmp_models_dir: Path) -> None:
+        """Matching per-shard expected_sha256_shards pins pass."""
+        shard1 = tmp_models_dir / "M-IQ4_XS-00001-of-00002.gguf"
+        shard2 = tmp_models_dir / "M-IQ4_XS-00002-of-00002.gguf"
+        shard1.write_bytes(b"a")
+        shard2.write_bytes(b"b")
+        service = self._split_service(shard1)
+        service.extra_config["unit_vars"]["expected_sha256_shards"] = {
+            shard1.name: self._sha256(b"a"),
+            shard2.name: self._sha256(b"b"),
+        }
+
+        result = await ModelFileCheck().check(service)
+
+        assert result.passed is True
+        assert "All 2 GGUF shards present" in result.message
+
+    async def test_split_shard_sha256_mismatch(self, tmp_models_dir: Path) -> None:
+        """A tampered listed shard with a pin fails, naming the shard."""
+        shard1 = tmp_models_dir / "M-IQ4_XS-00001-of-00002.gguf"
+        shard2 = tmp_models_dir / "M-IQ4_XS-00002-of-00002.gguf"
+        shard1.write_bytes(b"a")
+        shard2.write_bytes(b"tampered")
+        service = self._split_service(shard1)
+        service.extra_config["unit_vars"]["expected_sha256_shards"] = {
+            shard1.name: self._sha256(b"a"),
+            shard2.name: self._sha256(b"b"),
+        }
+
+        result = await ModelFileCheck().check(service)
+
+        assert result.passed is False
+        assert result.severity == "error"
+        assert str(shard2) in result.message
+        assert "sha256" in result.message.lower()
+        assert result.remediation is not None
+
+
+# ---------------------------------------------------------------------------
+# draft_model_paths Tests (gpumod-3ha8)
+# ---------------------------------------------------------------------------
+
+
+class TestDraftModelPaths:
+    """Drafter path extraction mirrors extra_shard_paths semantics."""
+
+    @pytest.mark.parametrize(
+        "extra_args",
+        [
+            "--model-draft /models/draft.gguf",
+            "-md=/models/draft.gguf",
+            "--spec-draft-model /models/draft.gguf",
+        ],
+    )
+    def test_draft_model_paths_three_flag_spellings(self, extra_args: str) -> None:
+        """-md, --model-draft and --spec-draft-model all yield the same file."""
+        assert draft_model_paths(extra_args) == [Path("/models/draft.gguf")]
+
+    @pytest.mark.parametrize(
+        "extra_args",
+        ["--model-draft $HOME/models/draft.gguf", "--model-draft ~/models/draft.gguf"],
+    )
+    def test_draft_model_paths_expands_home(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_args: str
+    ) -> None:
+        """$HOME and ~ placeholders expand like extra_shard_paths does."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        assert draft_model_paths(extra_args) == [tmp_path / "models" / "draft.gguf"]
+
+    def test_draft_model_paths_dedupes_repeats(self) -> None:
+        """The same drafter named twice yields one path, first-seen order."""
+        extra = "--spec-type draft-dspark --model-draft /m/d.gguf -md /m/d.gguf"
+        assert draft_model_paths(extra) == [Path("/m/d.gguf")]
+
+    def test_draft_model_paths_unparseable_returns_empty(self) -> None:
+        """Unbalanced quotes yield [] instead of raising."""
+        assert draft_model_paths("--model-draft '/oops") == []
 
 
 # ---------------------------------------------------------------------------

@@ -25,10 +25,11 @@ RTX_4090_VRAM_MB = 24000
 
 EXPECTED_MODES: dict[str, dict[str, object]] = {
     "code": {
-        # gpumod-f57c cutover (operator decision 2026-12-19, after the
-        # gpumod-ysa9 ADOPT): single member, sidecars dropped.
+        # gpumod-4eip cutover (operator decision 2026-12-22, after the
+        # GSQ-RCO ADOPT): single member, sidecars dropped. Was
+        # mg15-q4xl-low-3x349k (gpumod-f57c, now rollback).
         "services": [
-            "mg15-q4xl-low-3x349k",
+            "mg15-gsq-rco-iq3xxs-2x524288",
         ],
         # Description is a long YAML folded-scalar — not a single line. We
         # assert structural properties instead in TestModeDescriptions.
@@ -139,13 +140,14 @@ class TestModeServiceLists:
         """Code mode serves Muse-Glimmer-1.5 3x349k on :7149, alias "code"
         (gpumod-f57c).
 
-        Operator decision 2026-12-19, after the gpumod-ysa9 ADOPT (was Swift
-        xhigh, gpumod-oic2; before that pi, gpumod-4us0). Sidecars dropped from
-        the mode (same decision); no pi member and no Gemma preset (the Gemma
-        -multi model file is absent on the eGPU host).
+        Operator decision 2026-12-22, after the gpumod-4eip GSQ-RCO ADOPT
+        (was the UD-Q4_K_XL 3x349k member, gpumod-f57c; before that Swift
+        xhigh, gpumod-oic2; before that pi, gpumod-4us0). Sidecars dropped
+        from the mode (same decision); no pi member and no Gemma preset (the
+        Gemma-multi model file is absent on the eGPU host).
         """
         code = _load_mode_yaml("code")
-        assert "mg15-q4xl-low-3x349k" in code["services"]
+        assert "mg15-gsq-rco-iq3xxs-2x524288" in code["services"]
         assert "swift-qwen4-35b-gsq-iq3xxs-xhigh-code" not in code["services"]
         assert "qwen38-27b-pi-q4xl-mtp" not in code["services"]
         assert "gguf-embedding-code-igpu" not in code["services"]
@@ -187,11 +189,11 @@ class TestModeVramFit:
         )
 
     EXPECTED_VRAM: dict[str, int] = {
-        # Declared: mg15-q4xl-low-3x349k (23140, 3 slots kv_unified false,
-        # measured 2026-12-19 f57c smoke: peak 23132). The 4090 sees all of it.
-        # Was 23350 with Swift + iGPU sidecars (gpumod-oic2); sidecars dropped
-        # from the mode by gpumod-f57c (they were never on the 4090 anyway).
-        "code": 23140,
+        # Declared: mg15-gsq-rco-iq3xxs-2x524288 (18978, 2 slots kv_unified
+        # false, same pool as the measured r1_349696 rung peak 18668 + 310;
+        # gpumod-4eip). The 4090 sees all of it. Was 23140 with the
+        # UD-Q4_K_XL 3x349k member (gpumod-f57c).
+        "code": 18978,
         "rag": 7500,
         "hacker": 22500,
         "speak": 22000,

@@ -1,7 +1,7 @@
 ---
 title: Modes Deep Dive
 description: How mode switching works under the hood — lifecycle ordering, VRAM release, sleep states, and drift recovery.
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-22
 ---
 
 # Modes Deep Dive
@@ -10,8 +10,15 @@ last_reviewed: 2026-12-13
 the database and the real world disagree.*
 
 A **mode** is a named bundle of services defined in a YAML file under
-`modes/` (e.g. `code.yaml` lists `swift-qwen4-35b-gsq-iq3xxs-xhigh-code` plus two iGPU
-sidecars, `gguf-embedding-code-igpu` and `bge-reranker-v2-m3`). Switching modes is the primary day-to-day operation:
+`modes/` — the operator-facing way to maintain a **combination of models**
+(chat members, embedding/reranking/ASR sidecars) that starts, stops, and
+VRAM-fits as one unit. For example, `code.yaml` lists
+`swift-qwen4-35b-gsq-iq3xxs-xhigh-code` plus two iGPU sidecars
+(`gguf-embedding-code-igpu`, `bge-reranker-v2-m3`), and
+`code-16gb.yaml` lists **two** services on a 16 GB card: the single-slot
+coding member `gemma4-12b-qat-mtp-q4` (:7107) and the ASR sidecar
+`transcribe-cohere-2.0` (:8205) whose per-request VRAM burst co-serves
+with the member. Switching modes is the primary day-to-day operation:
 gpumod computes the difference between what's running and what the target
 mode needs, then stops, starts, or wakes services accordingly.
 

@@ -221,6 +221,14 @@ class TestBenchArmPresetCommonBlock:
         assert _flag(_raw_tokens(preset_id), "--cache-type-v") == _ADOPTED[preset_id].kv
         assert "--flash-attn on" in _render(preset_id)
 
+    def test_rendered_single_model_mode(self, preset_id: str) -> None:
+        # gpumod-i0og review: llamacpp.service.j2 branches on models_dir —
+        # defined renders --models-dir and NO --model, which would break these
+        # single-model dspark arms (extra_args still carries --model-draft).
+        rendered = _render(preset_id)
+        assert "--model " in rendered
+        assert "--models-dir" not in rendered
+
     def test_adopted_ctx_kv_parallel_1(self, preset_id: str) -> None:
         adopted = _ADOPTED[preset_id]
         raw = _raw(preset_id)
